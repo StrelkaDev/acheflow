@@ -36,7 +36,8 @@ the selected channel cannot send.
 Media status polls every five seconds while idle and every 500 ms while running.
 Interaction/chat status polls every second when a channel is registered, including
 while media is stopped, and every five seconds otherwise. Unreachable services
-back off up to 30 seconds. Connection logs record state transitions, rather than
+back off up to 30 seconds. A successful integration refresh clears the connection
+notice and preserves command errors. Connection logs record state transitions, rather than
 every successful status poll. Provider-specific discovery/retry policy stays in
 the extension.
 

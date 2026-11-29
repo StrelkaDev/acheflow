@@ -255,6 +255,32 @@ async fn format_settings_and_lifecycle_preserve_the_other_format() {
     ));
     until(|| horizontal_frames.load(Ordering::Relaxed) > frames).await;
     assert_eq!(runtime.saved_state().1.unwrap().vertical.outputs.len(), 1);
+    let stop_output = |output| {
+        let request = serde_json::from_value(serde_json::json!({
+            "workspace_id": workspace_id, "action": "stop", "output": output,
+        }))
+        .unwrap();
+        live::manage_outputs(State(runtime.clone()), Json(request))
+    };
+    assert!(stop_output(serde_json::Value::Null).await.is_err());
+    assert!(
+        stop_output(serde_json::json!({"orientation": "vertical", "index": 1}))
+            .await
+            .is_err()
+    );
+    let stopped = stop_output(serde_json::json!({"orientation": "vertical", "index": 0}))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(stopped.formats.len(), 2);
+    assert_eq!(
+        stopped.formats[1].applied_scene.as_ref().unwrap().id,
+        vertical_scene
+    );
+    assert_eq!(
+        stopped.formats[1].outputs[0].state,
+        acheflow_media_api::live::OutputState::Stopped
+    );
     runtime.close().await;
 }
 
@@ -1238,6 +1264,41 @@ async fn output_pipeline(encoder: &str) {
     })
     .await;
     until(|| colors(&sink, "blue", "red") && colors(&recovered, "blue", "red")).await;
+    let target = Some(OutputTarget {
+        orientation: Orientation::Horizontal,
+        index: 2,
+    });
+    let change_output = |action| {
+        live::manage_outputs(
+            State(runtime.clone()),
+            Json(ManageOutputsRequest {
+                workspace_id: workspace.id.clone(),
+                action,
+                output: target,
+            }),
+        )
+    };
+    let before_stop = runtime.status().await;
+    for _ in 0..2 {
+        let status = change_output(OutputAction::Stop).await.unwrap().0;
+        assert!(status.stop_output_supported);
+        assert_eq!(
+            status.formats[0].applied_scene,
+            before_stop.formats[0].applied_scene
+        );
+        assert_eq!(status.formats[0].outputs[0].state, OutputState::Streaming);
+        assert_eq!(status.formats[0].outputs[1].state, OutputState::Stopped);
+        assert_eq!(status.formats[0].outputs[1].bitrate_kbps, 0.);
+    }
+    until(|| {
+        !recovered.inputs.lock().unwrap()[&1]
+            .connected
+            .load(Ordering::Relaxed)
+    })
+    .await;
+    let _ = change_output(OutputAction::Start).await.unwrap();
+    until(|| retrying_output.lock().unwrap().state == OutputState::Streaming).await;
+    until(|| colors(&recovered, "blue", "red")).await;
     recovered.close().await;
     recovered_task.await.unwrap();
     until(|| {
@@ -1245,14 +1306,14 @@ async fn output_pipeline(encoder: &str) {
         output.reconnect_attempt.is_some()
     })
     .await;
-    let _ = live::stop(
-        State(runtime.clone()),
-        Json(acheflow_media_api::live::ControlRequest {
-            workspace_id: workspace.id.clone(),
-        }),
-    )
-    .await;
-    assert!(runtime.status().await.formats.is_empty());
+    let healthy_bytes = healthy_output.lock().unwrap().sent_bytes;
+    let status = change_output(OutputAction::Stop).await.unwrap().0;
+    assert_eq!(status.formats.len(), before_stop.formats.len());
+    assert_eq!(
+        status.formats[0].applied_scene,
+        before_stop.formats[0].applied_scene
+    );
+    assert_eq!(status.formats[0].outputs[1].reconnect_attempt, None);
     assert_eq!(
         retrying_output.lock().unwrap().state,
         acheflow_media_api::live::OutputState::Stopped
@@ -1274,6 +1335,19 @@ async fn output_pipeline(encoder: &str) {
         .is_err(),
         "the stopped destination reconnected"
     );
+    let status = runtime.status().await;
+    assert!(status.formats[0].frames > before_stop.formats[0].frames);
+    assert!(status.formats[0].outputs[0].sent_bytes > healthy_bytes);
+    assert_eq!(status.formats[0].outputs[0].state, OutputState::Streaming);
+    let _ = live::stop(
+        State(runtime.clone()),
+        Json(acheflow_media_api::live::ControlRequest {
+            workspace_id: workspace.id.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(runtime.status().await.formats.is_empty());
     let _ = red.kill().await;
     let _ = red.wait().await;
     let _ = blue.kill().await;

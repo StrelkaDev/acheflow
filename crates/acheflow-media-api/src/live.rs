@@ -90,6 +90,7 @@ pub struct OutputTarget {
 pub enum OutputAction {
     Start,
     Restart,
+    Stop,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -540,6 +541,8 @@ pub struct RestartOutputRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveStatus {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_output_supported: bool,
     #[serde(default)]
     pub activated: bool,
     #[serde(default)]
@@ -700,6 +703,7 @@ pub struct AppliedScene {
 }
 
 pub const ENCODED_PREVIEW_SNAPSHOT_FPS: u32 = 15;
+pub const PREVIEW_FRAME_ID_HEADER: &str = "x-frame-id";
 
 /// Public framing and encoder settings for a configured output.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

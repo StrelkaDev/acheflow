@@ -138,15 +138,18 @@ pub async fn start(
                 }
             }
         }
-        let mut status = status.lock().unwrap();
-        status.state = OutputState::Stopped;
-        status.reconnect_attempt = None;
-        status.error = None;
-        status.bitrate_kbps = 0.;
-        status.encoding_fps = None;
-        status.realtime_speed = None;
-        status.track_timing = None;
+        mark_stopped(&mut status.lock().unwrap());
     }))
+}
+
+pub(crate) fn mark_stopped(status: &mut OutputStatus) {
+    status.state = OutputState::Stopped;
+    status.reconnect_attempt = None;
+    status.error = None;
+    status.bitrate_kbps = 0.;
+    status.encoding_fps = None;
+    status.realtime_speed = None;
+    status.track_timing = None;
 }
 
 struct AttemptFailure {

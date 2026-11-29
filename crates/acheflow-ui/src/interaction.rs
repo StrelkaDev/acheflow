@@ -16,6 +16,7 @@ pub fn Notice() -> Element {
     let client = use_context::<ControlClient>();
     let live = use_context::<LiveClient>();
     rsx! {
+        crate::control_client::ConnectionNotice {}
         if let Some(error)=client.error.read().as_ref(){p{class:"field-error",role:"alert","{error}"}}
         if (client.sync_conflict)() && try_consume_context::<crate::workspace_sync::WorkspaceSync>().is_none() {
             div{class:"panel-note row",
@@ -23,8 +24,10 @@ pub fn Notice() -> Element {
                 button{disabled:(client.busy)() || (live.busy)(),onclick:move |_|client.resolve_sync_conflict(false),"Keep local edits"}
             }
         }
-        if client.state.read().as_ref().is_none_or(|s|s.workspace_id.as_deref()!=Some(client.project.read().id.as_str())) {
-            div{class:"panel-note row",p{"Apply this workspace to connect its chat and extensions."}button{disabled:(live.busy)(),onclick:move |_|live.command(Action::Apply),"Apply workspace"}}
+        if client.connection.read().is_none() && client.state.read().as_ref().is_some_and(|s|s.workspace_id.as_deref()!=Some(client.project.read().id.as_str())) {
+            div{class:"panel-note row",p{"Apply this workspace to connect its chat and extensions."}
+                if Action::Apply.allowed() {button{disabled:live.media_controls_disabled(),onclick:move |_|live.command(Action::Apply),"Apply workspace"}}
+            }
         }
     }
 }
@@ -391,7 +394,7 @@ pub fn ExtensionsPage() -> Element {
             Notice {}
             if !crate::server_access::allows(acheflow_media_api::access::Permission::ExtensionsConfigure) {ServerProviders {}}
             if scope()==1 {crate::client_authorization::server_settings::ServerSettings {}}
-            if client.state.read().is_none(){p{class:"form-help","Connecting to the selected server…"}}
+            if client.state.read().is_none() && client.connection.read().is_none(){p{class:"form-help","Connecting to the selected server…"}}
             if client.state.read().is_some() && extensions.is_empty() {p{class:"form-help","No logic extensions are installed on this server."}}
             for status in extensions {
                 ExtensionCard {key:"server:{server}:{workspace.id}:{status.id}", id:status.id, name:status.name, busy:(live.busy)()}

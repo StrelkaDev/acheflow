@@ -58,9 +58,14 @@ receive a display projection without stream keys or transport URLs. See
    already on the server.
    Choosing a different scene opens its draft preview. **Take live** switches
    the program for that format to the saved scene. In a preview-only session,
-   the same action is called **Use scene**.
-   **Restart output** reconnects one destination, and **Restart all outputs**
-   reconnects all enabled destinations in the running formats. Each active output
+   the same action is called **Use scene**. On narrow screens, the scene
+   switching bar stays above the scrollable Studio view. It shows the Program
+   and next scene for each running format.
+   **Stop output** stops one destination and cancels its automatic retries
+   while Program and other destinations continue. **Start output** starts it
+   again. **Restart output** reconnects one destination. **Restart all outputs**
+   asks for confirmation and lists the enabled destinations in running formats,
+   including stopped destinations that will start. Each active output
    gets an independent FFmpeg process that scales and encodes frames from the
    shared renderer for its format. Each destination has its own protocol, codec,
    encoder, resolution, bitrate and CBR/VBR mode. Settings cards expand/collapse and support removal. CBR uses matching
@@ -88,11 +93,17 @@ receive a display projection without stream keys or transport URLs. See
    composition and incoming publishers.
 
 Sources show connection state, decoded frame count, native frame dimensions,
-reported FPS when available, audio availability and input errors. Studio shows
-each output's starting, reconnecting, streaming or failed state and FFmpeg progress frame count.
+reported FPS when available, audio availability and input errors. Studio counts
+outputs on air, starting, reconnecting, failed or stopped for each format.
+The Program view shows **On air** once an output reports streaming. Each
+destination shows its state, FFmpeg progress frame count and available diagnostics.
 It also lists each selected scene source as receiving video or waiting for input,
 so an active compositor with disconnected inputs is not mistaken for a frozen preview.
 Reloading the GUI does not stop a server-side live session.
+If Studio loses contact with the server, it keeps the last confirmed program
+and output status visible with the time of that update. Start, stop, restart
+and scene-take controls wait for the server's current status. Studio also
+refreshes the status when one of those commands returns an unknown result.
 Studio and Overview show up to 60 seconds of CPU, RAM and GPU history.
 CPU and RAM normally sample every 250 ms. Device metrics sample about once
 per second when available:
@@ -123,7 +134,12 @@ separate video and audio timings.
 from 1 to 60 FPS (default 10). Studio samples at up to the configured FPS of
 the format. Each format renders once, at its own FPS, and shares the frames
 between preview and the destination encoders. Actual preview FPS depends on
-render speed, image encoding and the connection.
+render speed, image encoding and the connection. When a preview request fails,
+Studio keeps the last received frame and marks it **Preview frozen** until a new
+frame arrives. Changing preview targets or losing access clears the previous
+frame. Program and encoded previews also show **Preview frozen** when successful
+responses keep reporting the same frame for three seconds. New frames have
+distinct IDs even if the scene is still.
 
 In Studio, **Preview profile** switches between the scene canvas and the
 destinations configured for the running format, including disabled destinations.
@@ -529,7 +545,7 @@ and extension configure/run permissions because it replaces their configuration.
   one existing output at the expected workspace revision. The response returns
   the new revision. Running output status reports `restart_required` while
   that encoder uses older settings.
-- `POST /api/live/outputs`: `{ "workspace_id": "<workspace id>", "action": "start" }` starts stopped or failed enabled outputs in the running formats. Use `"action": "restart"` to restart active outputs too. The optional `output` target uses the same orientation and zero-based index as the start request. The response reports individual destination errors in each output's status.
+- `POST /api/live/outputs` requires Media Manage permission. `{ "workspace_id": "<workspace id>", "action": "start" }` starts stopped or failed enabled outputs in the running formats. Use `"action": "restart"` to restart active outputs too. The `output` target uses the same orientation and zero-based index as the start request and is required for `"action": "stop"`. Stop cancels retries for that destination and can be repeated safely. Servers that support stop report `stop_output_supported` in live status. The response reports individual destination errors in each output's status.
 - `POST /api/live/mixer` validates and saves a batch of track or bus edits for the current workspace revision. The response acknowledges the new revision. A revision conflict preserves the local draft.
 - `POST /api/live/sources` saves an edit for one source at the current workspace
   revision. Capture changes restart only the affected input while active.
@@ -546,6 +562,9 @@ and extension configure/run permissions because it replaces their configuration.
 - `POST /api/live/stop`: `{ "workspace_id": "..." }`. Idempotent for the matching workspace.
 - `DELETE /api/live/config`: same control body; stop and unregister inputs.
 - `GET /api/live/preview/horizontal.jpg` and `vertical.jpg`: composed previews.
+  Use the `x-frame-id` response header to tell whether a Program or encoded
+  preview has advanced. Repeated responses for the same frame have the same ID.
+  This header is optional when using an older server.
   Optional `output` selects a zero-based destination index in that format
   and returns a JPEG at the destination resolution up to a 4K pixel budget.
   Add `mode=lossless` for a PNG from the shared canvas or the selected

@@ -6,9 +6,10 @@ use crate::project::{Orientation, Output, OutputProtocol, Resolution, Workspace}
 use crate::scene_canvas::Canvas;
 use crate::server_settings::ActionButton;
 use crate::video_preview::VideoPreview;
+use acheflow_media_api::access::Permission as P;
 use acheflow_media_api::live::{
-    FormatSettingsEdit, MeterTarget, OutputAction, OutputProfile, OutputState, OutputTarget,
-    SourceEdit,
+    FormatSettingsEdit, LiveStatus, MeterTarget, OutputAction, OutputProfile, OutputState,
+    OutputStatus, OutputTarget, SourceEdit,
 };
 use acheflow_media_api::{MediaCapabilities, workspace::BitrateMode};
 use dioxus_native::prelude::*;
@@ -51,7 +52,7 @@ pub fn Live(
         div {class:"live-pages",
             for name in ["Analytics","Sources","Scenes","Mixer","Studio","Chat","Interactive","Settings"] {
                 div {key:"{name}",class:if visible && !showing_source && tab()==name {"tab-scroll active"}else{"tab-scroll"},"aria-hidden":if visible && !showing_source && tab()==name {"false"}else{"true"},
-                    div {class:"live-content",
+                    div {class:if name=="Studio" {"studio-tab-content"}else{"live-content"},
                         if name=="Analytics" {Analytics {}}
                         if name=="Sources" {Sources {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && tab()==name}}
                         if name=="Scenes" {Scenes {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && tab()==name}}
@@ -240,10 +241,12 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
             }
         }
         div {class:"source-actions row",
-            if !activated {
-                button {disabled:(client.busy)(),onclick:move |_|client.command(Action::Apply),"Activate workspace sources"}
+            if !activated && Action::Apply.allowed() {
+                button {disabled:client.media_controls_disabled(),onclick:move |_|client.command(Action::Apply),"Activate workspace sources"}
             }
-            button {disabled:(client.busy)() || !activated,onclick:move |_|client.command(Action::Deactivate),"Deactivate sources"}
+            if Action::Deactivate.allowed() {
+                button {disabled:client.media_controls_disabled() || !activated,onclick:move |_|client.command(Action::Deactivate),"Deactivate sources"}
+            }
             span {class:"form-help",if let Some(state)=client.status.read().as_ref(){"RTMP listener: {state.rtmp_address}"}}
         }
         if project.read().sources.is_empty(){div {class:"panel empty-state",h3 {"No sources yet"}p {"Add a source to make it available in scenes."}}}
@@ -875,6 +878,10 @@ fn PrimaryViewportEditor(
 #[component]
 fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     let client = use_context::<LiveClient>();
+    let status_unknown = client.status_unconfirmed();
+    let controls_disabled = client.media_controls_disabled();
+    let can_control_media = crate::server_access::allows(P::MediaManage);
+    let can_start_program = crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT);
     let status = if client.owns() {
         client.status.read().clone()
     } else {
@@ -903,6 +910,14 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     let can_start_selected =
         start_scenes == initial_scenes && start_scenes.iter().any(Option::is_some);
     let running = client.running();
+    let formats = Orientation::ALL.map(|orientation| {
+        status.as_ref().and_then(|status| {
+            status
+                .formats
+                .iter()
+                .find(|format| format.orientation == orientation)
+        })
+    });
     let outputs = || {
         status
             .iter()
@@ -910,6 +925,8 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
             .flat_map(|format| &format.outputs)
     };
     let publishing = outputs().any(|output| output_is_active(output.state));
+    let mut restart_confirmation = use_signal(|| None::<Vec<RestartDestination>>);
+    let restart_destinations = publishing.then(|| restart_destinations(status.as_ref()));
     let can_start_all = if running {
         outputs().any(|output| !output_is_active(output.state))
     } else {
@@ -929,36 +946,62 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                 })
     };
     rsx! {
-        div {class:"page-heading",div {h1 {"Studio"}p {"Compose both formats and publish to your RTMP and SRT destinations."}}
-            div {class:"row",
-                if running {
-                    button {class:"stop-button",disabled:(client.busy)(),onclick:move |_|client.command(Action::Stop),if publishing {"Stop live"}else{"Stop program preview"}}
-                } else {
-                    button {disabled:(client.busy)() || !can_start_selected,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes:start_scenes}),"Start program preview"}
-                }
-                button {class:"primary",disabled:(client.busy)() || !can_start_all,
-                    onclick:move |_|client.command(if running {Action::Outputs(OutputAction::Start,None)} else {Action::Start {output:None,preview_only:false,scenes:start_scenes}}),
-                    "Start all outputs"
-                }
-                if publishing {
-                    button {disabled:(client.busy)(),onclick:move |_|client.command(Action::Outputs(OutputAction::Restart,None)),"Restart all outputs"}
+        if can_start_program && running {
+            nav {class:"studio-take-bar", "aria-label":"Scene switching",
+                for (index, orientation) in Orientation::ALL.into_iter().enumerate() {
+                    if let Some(format)=formats[index] {
+                        StudioTakeRow {key:"{orientation.label()}",project, orientation,
+                            selection:preview_selection[index], program:format.applied_scene.clone(), status_unknown,
+                            publishing:format.outputs.iter().any(|out|output_is_active(out.state))}
+                    }
                 }
             }
         }
-        if running {crate::video_preview::PreviewRate {compact:true}}
-        if visible {ServerLoadPanel {}}
-        p {class:"studio-help form-help","Use Start program preview to run the server composition. Start an output to go live."}
-        if visible {crate::source_settings::StudioSourcePreview {project}}
-        div {class:"studio-grid",for (index,o) in Orientation::ALL.into_iter().enumerate() {
-            section {key:"{o.label()}-{project.read().id}-{project.read().server_url}",class:"panel",div {class:"panel-heading",h2 {"{o.label()}"}
-                span {class:"badge",if let Some(format)=status.as_ref().and_then(|s|s.formats.iter().find(|f|f.orientation==o)) {
-                    if format.outputs.iter().any(|out|out.state==OutputState::Streaming){"Broadcasting"}else if format.outputs.iter().any(|out|out.reconnect_attempt.is_some()){"Reconnecting"}else if format.outputs.iter().any(|out|out.state==OutputState::Starting){"Starting"}else if format.outputs.iter().any(|out|out.state==OutputState::Failed){"Output failed"}else{"Preview only"}
-                }else{"Offline"}}
-                if status.as_ref().is_some_and(|s| s.formats.iter().any(|f| f.orientation==o)) {
-                    button {class:"stop-button",disabled:(client.busy)(),onclick:move |_|client.command(Action::StopFormat(o)),"Stop format"}
+        div {class:"studio-scroll",
+        div {class:"live-content",
+        div {class:"page-heading",div {h1 {"Studio"}p {"Compose both formats and publish to your RTMP and SRT destinations."}}
+            div {class:"row",
+                if running && can_control_media {
+                    button {class:"stop-button",disabled:controls_disabled,onclick:move |_|client.command(Action::Stop),if publishing {"Stop live"}else{"Stop program preview"}}
+                } else if !running && can_start_program {
+                    button {disabled:controls_disabled || !can_start_selected,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes:start_scenes}),"Start program preview"}
+                }
+                if (running && can_control_media) || (!running && can_start_program) {
+                    button {class:"primary",disabled:controls_disabled || !can_start_all,
+                    onclick:move |_|client.command(if running {Action::Outputs(OutputAction::Start,None)} else {Action::Start {output:None,preview_only:false,scenes:start_scenes}}),
+                    "Start all outputs"
+                    }
+                }
+                if can_control_media && let Some(destinations)=restart_destinations.as_ref() {
+                    ActionButton {id:"review-restart-outputs",disabled:controls_disabled,expanded:Some(restart_confirmation.read().is_some()),onclick:{
+                        let destinations=destinations.clone();
+                        move |_|restart_confirmation.set(Some(destinations.clone()))
+                    },"Restart all outputs"}
                 }
             }
-                if let Some(format)=status.as_ref().and_then(|s|s.formats.iter().find(|f|f.orientation==o)) {
+        }
+        if can_control_media && let Some(destinations)=restart_confirmation.read().clone() {
+            RestartOutputsConfirmation {destinations, disabled:controls_disabled,
+                confirmation:restart_confirmation, current:restart_destinations.clone()}
+        }
+        if running {crate::video_preview::PreviewRate {compact:true}}
+        if visible {ServerLoadPanel {}}
+        if can_start_program {
+            p {class:"studio-help form-help","Use Start program preview to run the server composition. Start an output to go live."}
+        }
+        if visible {crate::source_settings::StudioSourcePreview {project}}
+        div {class:"studio-grid",for (index,o) in Orientation::ALL.into_iter().enumerate() {
+            section {key:"{o.label()}-{project.read().id}-{project.read().server_url}",class:"panel",div {class:"panel-heading studio-format-heading",h2 {"{o.label()}"}
+                span {class:"badge studio-format-status",role:"status",
+                    "data-attention":(!status_unknown && formats[index].is_some_and(|format| format.outputs.iter().any(|out| OutputPhase::of(out).needs_attention()))).to_string(),
+                    if status_unknown {"Status unconfirmed"}else if let Some(format)=formats[index] {
+                    {output_summary(&format.outputs)}
+                }else{"Offline"}}
+                if can_control_media && formats[index].is_some() {
+                    button {class:"stop-button",disabled:controls_disabled,onclick:move |_|client.command(Action::StopFormat(o)),"Stop format"}
+                }
+            }
+                if let Some(format)=formats[index] {
                     div {class:"studio-preview-pair",
                     StudioSceneSelector {
                         project, orientation:o, visible, running:true, selection:preview_selection[index],
@@ -968,7 +1011,7 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                     div {class:"studio-program",
                     if let Some(scene)=&format.applied_scene {
                         div {class:"panel-heading",
-                            h3 {if format.outputs.iter().any(|out|output_is_active(out.state)) {"On air"}else{"Program preview"}}
+                            h3 {if status_unknown {"Last confirmed program"}else if format.outputs.iter().any(|out|out.state==OutputState::Streaming) {"On air"}else{"Program preview"}}
                             span {"{scene.name}"}
                         }
                     }
@@ -983,12 +1026,23 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                     }
 
                     for out in &format.outputs {
-                        div {key:"{out.index}",class:"output-status",strong {"{out.name}"}span {class:"badge","{out.protocol.label()}"}span {class:"badge",role:"status",if let Some(attempt)=out.reconnect_attempt {"Reconnecting · attempt {attempt}"}else{"{out.state:?}"}}span {"{out.frames} frames · {out.bitrate_kbps:.0} kbps"}
-                            button {disabled:(client.busy)(),onclick:{
+                        div {key:"{out.index}",class:"output-status",strong {"{out.name}"}span {class:"badge","{out.protocol.label()}"}span {class:"badge studio-output-state",role:"status",
+                            if status_unknown {"Last reported: "}
+                            {OutputPhase::of(out).label()}
+                            if out.state==OutputState::Starting && let Some(attempt)=out.reconnect_attempt {" · attempt {attempt}"}
+                        }span {"{out.frames} frames · {out.bitrate_kbps:.0} kbps"}
+                            if can_control_media {
+                                ActionButton {disabled:controls_disabled,onclick:{
                                 let target=OutputTarget {orientation:o,index:out.index};
                                 let action=if output_is_active(out.state) {OutputAction::Restart} else {OutputAction::Start};
                                 move |_|client.command(Action::Outputs(action,Some(target)))
-                            },if output_is_active(out.state) {"Restart output"} else {"Start output"}}
+                                },if output_is_active(out.state) {"Restart output"} else {"Start output"}}
+                                if status.as_ref().is_some_and(|status| status.stop_output_supported) && output_is_active(out.state) {
+                                    ActionButton {class:"stop-button studio-stop-output",disabled:controls_disabled,aria_label:Some(format!("Stop output {}", out.name)),
+                                        onclick:{let target=OutputTarget {orientation:o,index:out.index};move |_|client.command(Action::Outputs(OutputAction::Stop,Some(target)))},
+                                        "Stop output"}
+                                }
+                            }
                             if let Some(fps)=out.encoding_fps {span {"FFmpeg {fps:.1} FPS"}}
                             if let Some(speed)=out.realtime_speed {span {"{speed:.2}× real time"}}
                             if let Some(timing)=out.track_timing.as_ref() {
@@ -1014,7 +1068,7 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                     }
                 }else {
                     StudioSceneSelector {project,orientation:o,visible,selection:preview_selection[index]}
-                    if let Some(scene_id) = start_scenes[index] {
+                    if can_start_program && let Some(scene_id) = start_scenes[index] {
                         {
                             let scenes = std::array::from_fn(|i| (i == index).then_some(scene_id));
                             let destinations = {
@@ -1024,21 +1078,93 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                                     .map(|(index, output)| (index, output.name.clone())).collect::<Vec<_>>()
                             };
                             rsx! {
-                                button {disabled:(client.busy)(),onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes}),"Start format preview"}
+                                button {disabled:controls_disabled,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes}),"Start format preview"}
                                 for (output_index,name) in destinations {
                                     div {key:"{output_index}",class:"output-status",strong {"{name}"}
-                                        button {disabled:(client.busy)(),onclick:move |_|client.command(Action::Start {output:Some(OutputTarget {orientation:o,index:output_index}),preview_only:false,scenes}),"Start output"}
+                                        button {disabled:controls_disabled,onclick:move |_|client.command(Action::Start {output:Some(OutputTarget {orientation:o,index:output_index}),preview_only:false,scenes}),"Start output"}
                                     }
                                 }
                             }
                         }
-                    } else if initial_scenes[index].is_some() {
+                    } else if can_start_program && initial_scenes[index].is_some() {
                         p {class:"form-help","Save the selected scene to start its program preview or outputs."}
                     }
                     crate::studio_mixer::StudioMixer {project,orientation:o,visible,preview_scene:Some(initial_scenes[index])}
                 }
             }
         }}
+        }}
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct RestartDestination {
+    orientation: Orientation,
+    index: usize,
+    name: String,
+    active: bool,
+}
+
+fn restart_destinations(status: Option<&LiveStatus>) -> Vec<RestartDestination> {
+    status
+        .into_iter()
+        .flat_map(|status| &status.formats)
+        .flat_map(|format| {
+            format.outputs.iter().map(|out| RestartDestination {
+                orientation: format.orientation,
+                index: out.index,
+                name: out.name.clone(),
+                active: output_is_active(out.state),
+            })
+        })
+        .collect()
+}
+
+#[component]
+fn RestartOutputsConfirmation(
+    destinations: Vec<RestartDestination>,
+    current: Option<Vec<RestartDestination>>,
+    mut confirmation: Signal<Option<Vec<RestartDestination>>>,
+    disabled: bool,
+) -> Element {
+    let client = use_context::<LiveClient>();
+    let changed = current
+        .as_ref()
+        .is_some_and(|current| *current != destinations);
+    rsx! {
+        section {class:"panel padded studio-restart-confirmation","aria-labelledby":"restart-outputs-heading",
+            onkeydown:move|event| if event.key()==Key::Named(NamedKey::Escape) {confirmation.set(None);},
+            h3 {id:"restart-outputs-heading","Restart these outputs?"}
+            p {"Restarting interrupts transmission on the listed outputs."}
+            ul {
+                for destination in &destinations {
+                    li {key:"{destination.orientation.label()}-{destination.index}",
+                        "{destination.orientation.label()} · {destination.name}"
+                        if !destination.active {" · will start"}
+                    }
+                }
+            }
+            if changed {p {role:"status","Output status changed. Review the updated list before restarting."}}
+            div {class:"row",
+                ActionButton {id:"cancel-restart-outputs",onclick:move |_|confirmation.set(None),"Cancel"}
+                ActionButton {id:"confirm-restart-outputs",class:"primary",disabled:disabled || current.is_none(),onclick:move |_| {
+                    if client.media_controls_disabled() || !client.owns() {
+                        return;
+                    }
+                    let latest = restart_destinations(client.status.peek().as_ref());
+                    if !latest.iter().any(|out| out.active) {
+                        confirmation.set(None);
+                        return;
+                    }
+                    if latest != destinations {
+                        confirmation.set(Some(latest));
+                        return;
+                    }
+                    confirmation.set(None);
+                    client.command(Action::Outputs(OutputAction::Restart,None));
+                },if changed {"Review updated outputs"}else{"Restart listed outputs"}}
+            }
+        }
     }
 }
 
@@ -1122,6 +1248,57 @@ fn studio_scene(
 }
 
 #[component]
+fn StudioTakeRow(
+    project: Signal<Workspace>,
+    orientation: Orientation,
+    selection: Signal<Option<Option<u32>>>,
+    program: Option<acheflow_media_api::live::AppliedScene>,
+    status_unknown: bool,
+    publishing: bool,
+) -> Element {
+    let workspace = project.read();
+    let program_id = program.as_ref().map(|scene| scene.id);
+    let next = studio_scene(&workspace, orientation, selection(), program_id)
+        .filter(|scene| Some(*scene) != program_id)
+        .and_then(|id| workspace.scenes.iter().find(|scene| scene.id == id));
+    let current_name = program.as_ref().map_or("—", |scene| scene.name.as_str());
+    let next_name = next.map_or("—", |scene| scene.name.as_str());
+    let scene_id = next.map(|scene| scene.id);
+    let sync = try_consume_context::<crate::workspace_sync::WorkspaceSync>();
+    let can_take =
+        scene_id.is_some_and(|id| sync.is_some_and(|sync| sync.can_take_scene(orientation, id)));
+    rsx! {
+        div {class:"studio-take-row", "aria-label":orientation.label(),
+            div {class:"studio-take-scenes",
+                strong {"{orientation.label()}"}
+                span {title:current_name,if status_unknown {"Last confirmed: "}else{"Program: "}"{current_name}"}
+                span {title:next_name,"Next: {next_name}"}
+            }
+            SceneTakeButton {orientation, scene_id, can_take, publishing, class:"studio-mobile-take"}
+        }
+    }
+}
+
+#[component]
+fn SceneTakeButton(
+    orientation: Orientation,
+    scene_id: Option<u32>,
+    can_take: bool,
+    publishing: bool,
+    class: String,
+) -> Element {
+    let client = use_context::<LiveClient>();
+    let label = if publishing { "Take live" } else { "Use scene" };
+    rsx! {
+        ActionButton {class:format!("primary {class}"), disabled:!can_take || client.media_controls_disabled() || (client.scoped_pending)(),
+            aria_label:Some(format!("{label} · {}", orientation.label())),
+            onclick:move |_| if let Some(scene_id)=scene_id { client.take_scene(orientation,scene_id); },
+            "{label}"
+        }
+    }
+}
+
+#[component]
 fn StudioSceneSelector(
     project: Signal<Workspace>,
     orientation: Orientation,
@@ -1156,6 +1333,7 @@ fn StudioSceneSelector(
         .is_some_and(|state| state.changed);
     let can_edit = !client.owns()
         || crate::server_access::allows(acheflow_media_api::access::Permission::ScenesManage);
+    let can_manage_program = crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT);
     let editing_current = can_edit && current.is_some() && editing() == current;
     let draft = current.filter(|id| !running || Some(*id) != program || changed || editing_current);
     let switching = draft.is_some_and(|id| Some(id) != program);
@@ -1192,16 +1370,14 @@ fn StudioSceneSelector(
                         h3 {"Draft preview"}
                         div {class:"row",
                             if changed {SaveSceneButton {scene_id}}
-                            if switching {
-                                ActionButton {class:"primary",disabled:!can_take || (client.busy)() || (client.scoped_pending)(),
-                                    onclick:move |_|client.take_scene(orientation,scene_id),
-                                    if publishing {"Take live"}else{"Use scene"}
-                                }
+                            if switching && can_manage_program {
+                                SceneTakeButton {orientation,scene_id:Some(scene_id),can_take,publishing,
+                                    class:if running {"studio-desktop-take"}else{""}}
                             }
                         }
                     }
                 }
-                if switching && !can_take {
+                if switching && can_manage_program && !can_take {
                     p {class:"padded form-help","Save this scene and its sources before taking it live."}
                 }
                 if !running && visible {DraftPreviewInputs {project,scene_id}}
@@ -1263,10 +1439,11 @@ fn scene_on_air(client: LiveClient, scene_id: u32) -> Option<bool> {
             .is_some_and(|scene| scene.id == scene_id)
     })?;
     Some(
-        format
-            .outputs
-            .iter()
-            .any(|output| output_is_active(output.state)),
+        !client.status_unconfirmed()
+            && format
+                .outputs
+                .iter()
+                .any(|output| output.state == OutputState::Streaming),
     )
 }
 
@@ -1278,12 +1455,14 @@ fn SaveSceneButton(scene_id: u32) -> Element {
     let Some(state) = save_state.filter(|_| client.owns()) else {
         return rsx! {span {class:"form-help","Local draft"}};
     };
-    let label = if scene_on_air(client, scene_id) == Some(true) {
-        "Update on air"
-    } else if state.saved {
-        "Save scene"
-    } else {
-        "Add scene to server"
+    if !crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT) {
+        return rsx! {};
+    }
+    let label = match scene_on_air(client, scene_id) {
+        Some(true) => "Update on air",
+        Some(false) => "Update program",
+        None if state.saved => "Save scene",
+        None => "Add scene to server",
     };
     rsx! {
         if !state.available {
@@ -1300,6 +1479,67 @@ fn output_is_active(state: OutputState) -> bool {
     matches!(state, OutputState::Starting | OutputState::Streaming)
 }
 
+#[derive(Clone, Copy)]
+enum OutputPhase {
+    OnAir,
+    Starting,
+    Reconnecting,
+    Failed,
+    Stopped,
+}
+
+impl OutputPhase {
+    const ALL: [Self; 5] = [
+        Self::OnAir,
+        Self::Starting,
+        Self::Reconnecting,
+        Self::Failed,
+        Self::Stopped,
+    ];
+
+    fn of(output: &OutputStatus) -> Self {
+        match output.state {
+            OutputState::Streaming => Self::OnAir,
+            OutputState::Starting if output.reconnect_attempt.is_some() => Self::Reconnecting,
+            OutputState::Starting => Self::Starting,
+            OutputState::Failed => Self::Failed,
+            OutputState::Stopped => Self::Stopped,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OnAir => "On air",
+            Self::Starting => "Starting",
+            Self::Reconnecting => "Reconnecting",
+            Self::Failed => "Failed",
+            Self::Stopped => "Stopped",
+        }
+    }
+
+    fn needs_attention(self) -> bool {
+        matches!(self, Self::Reconnecting | Self::Failed)
+    }
+}
+
+fn output_summary(outputs: &[OutputStatus]) -> String {
+    if outputs.is_empty() {
+        return "Preview only".into();
+    }
+    let mut counts = [0; OutputPhase::ALL.len()];
+    for output in outputs {
+        counts[OutputPhase::of(output) as usize] += 1;
+    }
+    OutputPhase::ALL
+        .into_iter()
+        .filter_map(|phase| {
+            let count = counts[phase as usize];
+            (count > 0).then(|| format!("{count} {}", phase.label().to_ascii_lowercase()))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 #[component]
 fn StudioPreview(
     orientation: Orientation,
@@ -1311,7 +1551,6 @@ fn StudioPreview(
     let client = use_context::<LiveClient>();
     let mut selected = use_signal(|| None::<usize>);
     let mut encoded = use_signal(|| false);
-    let mut notice = use_signal(|| Some("Starting encoded preview…"));
     let active = profiles
         .iter()
         .find(|profile| Some(profile.index) == selected());
@@ -1330,9 +1569,6 @@ fn StudioPreview(
         || format!("{url}{mode_query}"),
         |profile| format!("{url}&output={}{mode_query}", profile.index),
     );
-    let path = active
-        .map(|profile| profile.index.to_string())
-        .unwrap_or_else(|| "canvas".into());
     let mut choices = vec!["Scene canvas".to_owned()];
     choices.extend(
         profiles
@@ -1350,7 +1586,6 @@ fn StudioPreview(
                 crate::extension_panel::PanelSelect {label:"Preview profile",value:selected_label,options:choices.clone(),onselect:move |label:String|{
                     if let Some(choice)=choices.iter().position(|choice| choice == &label) {
                         selected.set(choice.checked_sub(1).and_then(|choice|indices.get(choice)).copied());
-                        notice.set(Some("Starting encoded preview…"));
                     }
                 }}
                 if let Some(profile)=active {
@@ -1361,16 +1596,12 @@ fn StudioPreview(
                         button {class:if show_encoded {"selected"}else{""},"aria-pressed":show_encoded.to_string(),onclick:move |_| {
                             if !encoded() {
                                 encoded.set(true);
-                                notice.set(Some("Starting encoded preview…"));
                             }
                         },"After encoding"}
                         button {class:if show_encoded {""}else{"selected"},"aria-pressed":(!show_encoded).to_string(),onclick:move |_|encoded.set(false),"Before encoding"}
                     }
                     if show_encoded {
-                        p {class:"form-help studio-preview-notice",role:"status",
-                            if visible && let Some(message)=notice() { "{message}" }
-                            else { "Local video encode · snapshots up to {acheflow_media_api::live::ENCODED_PREVIEW_SNAPSHOT_FPS} FPS" }
-                        }
+                        p {class:"form-help","Local video encode · snapshots up to {acheflow_media_api::live::ENCODED_PREVIEW_SNAPSHOT_FPS} FPS"}
                     } else if u64::from(profile.resolution.width) * u64::from(profile.resolution.height) > 3840 * 2160 {
                         p {class:"form-help","The preview is scaled down to fit the 4K pixel budget."}
                     }
@@ -1380,7 +1611,7 @@ fn StudioPreview(
         div {class:"canvas-wrap",div {
             class:if orientation==Orientation::Vertical{"live-preview-frame portrait"}else{"live-preview-frame"},
             style:format!("aspect-ratio: {} / {};",size.width,size.height),
-            if visible {VideoPreview {key:"{path}-{show_encoded}",url,max_fps:Some(render_fps),notice:show_encoded.then_some(notice)}}
+            if visible {VideoPreview {url,max_fps:Some(render_fps),encoded:show_encoded}}
         }}
     }
 }
@@ -2036,6 +2267,238 @@ mod studio_selection_tests {
         project: Cell<Option<Signal<Workspace>>>,
     }
 
+    struct StatusHarness {
+        workspace: Workspace,
+        client: Cell<Option<LiveClient>>,
+        session: Cell<Option<Signal<Option<acheflow_media_api::access::Session>>>>,
+    }
+
+    fn status_app() -> Element {
+        let harness = consume_context::<Rc<StatusHarness>>();
+        let project = use_signal(|| harness.workspace.clone());
+        let session = use_signal(|| {
+            use acheflow_media_api::access::{Device, Session, User};
+            Some(Session {
+                user: User {
+                    id: "operator".into(),
+                    name: "Operator".into(),
+                },
+                server_id: "server".into(),
+                device: Device {
+                    id: "device".into(),
+                    user_id: "operator".into(),
+                    name: "Device".into(),
+                    expires_at_ms: u64::MAX,
+                    permissions: P::ALL.into(),
+                },
+            })
+        });
+        let access = crate::server_access::AccessState {
+            session,
+            error: use_signal(String::new),
+        };
+        use_context_provider(|| access);
+        harness.session.set(Some(session));
+        harness
+            .client
+            .set(Some(crate::live_client::use_live_client(project)));
+        let histories = use_scene_histories(project);
+        use_context_provider(|| histories);
+        rsx! {
+            style {{include_str!("dashboard.css")}}
+            div {style:"position:relative; height:100vh",
+                div {class:"tab-scroll active",
+                    div {class:"studio-tab-content",Studio {project, visible:false}}
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn studio_distinguishes_on_air_outputs_from_starting_and_failed_outputs() {
+        use acheflow_media_api::live::{AppliedScene, FormatStatus, LiveStatus};
+
+        let mut workspace = Workspace {
+            server_url: "invalid-test-endpoint".into(),
+            ..Default::default()
+        };
+        let scene = workspace.add_scene(Orientation::Horizontal);
+        let next = workspace.add_scene(Orientation::Horizontal);
+        workspace
+            .scenes
+            .iter_mut()
+            .find(|scene| scene.id == next)
+            .unwrap()
+            .name = "Next scene".into();
+        let output = |index: usize, state: OutputState, reconnect_attempt: Option<u8>| {
+            serde_json::from_value::<OutputStatus>(serde_json::json!({
+                "name": format!("Destination {}", index + 1), "index": index,
+                "state": state, "reconnect_attempt": reconnect_attempt, "frames": 0,
+            }))
+            .unwrap()
+        };
+        let mut status = LiveStatus {
+            stop_output_supported: true,
+            workspace_id: Some(workspace.id.clone()),
+            formats: vec![FormatStatus {
+                applied_scene: Some(AppliedScene {
+                    id: scene,
+                    name: "Program scene".into(),
+                }),
+                orientation: Orientation::Horizontal,
+                time_seconds: 0.0,
+                renderer: None,
+                error: None,
+                frames: 0,
+                outputs: vec![
+                    output(0, OutputState::Starting, None),
+                    output(1, OutputState::Starting, Some(2)),
+                    output(2, OutputState::Failed, None),
+                    output(3, OutputState::Stopped, None),
+                ],
+                preview_profiles: vec![],
+                audio_buses: vec![],
+                audio_sync: vec![],
+                render_load: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let harness = Rc::new(StatusHarness {
+            workspace,
+            client: Cell::new(None),
+            session: Cell::new(None),
+        });
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(status_app).with_root_context(harness.clone()),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        doc.inner.borrow_mut().set_viewport(Viewport {
+            window_size: (390, 800),
+            ..Default::default()
+        });
+        settle(&mut doc);
+        let mut client = harness.client.get().unwrap();
+        client.connection.set(None);
+        client.status.set(Some(status.clone()));
+        settle(&mut doc);
+        let text = |doc: &DioxusDocument, selector: &str| {
+            let dom = doc.inner.borrow();
+            let id = dom.query_selector(selector).unwrap().unwrap();
+            dom.get_node(id).unwrap().text_content()
+        };
+        let summary = ".studio-grid > section:first-child > .panel-heading .badge";
+        assert_eq!(text(&doc, ".studio-program h3"), "Program preview");
+        assert_eq!(
+            text(&doc, summary),
+            "1 starting · 1 reconnecting · 1 failed · 1 stopped"
+        );
+        assert_eq!(text(&doc, ".page-heading .stop-button"), "Stop live");
+        assert_eq!(
+            text(&doc, ".output-status + .output-status .studio-output-state"),
+            "Reconnecting · attempt 2"
+        );
+        let count = |doc: &DioxusDocument, selector| {
+            doc.inner
+                .borrow()
+                .query_selector_all(selector)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(&doc, ".studio-stop-output"), 2);
+        click(&mut doc, "#review-restart-outputs");
+        assert_eq!(count(&doc, ".studio-restart-confirmation li"), 4);
+        assert!(text(&doc, ".studio-restart-confirmation").contains("Destination 4 · will start"));
+        status.formats[0].outputs[3].name = "Renamed destination".into();
+        client.status.set(Some(status.clone()));
+        settle(&mut doc);
+        assert_eq!(
+            text(&doc, "#confirm-restart-outputs"),
+            "Review updated outputs"
+        );
+        click(&mut doc, "#confirm-restart-outputs");
+        assert!(
+            text(&doc, ".studio-restart-confirmation").contains("Renamed destination · will start")
+        );
+        assert!(!(client.busy)());
+        click(&mut doc, "#cancel-restart-outputs");
+        assert_eq!(count(&doc, ".studio-restart-confirmation"), 0);
+        assert_eq!(count(&doc, ".studio-tab-content > .studio-take-bar"), 1);
+        assert!(text(&doc, ".studio-take-bar").contains("Program: Program scene"));
+        click(&mut doc, ".studio-draft .field button:nth-of-type(2)");
+        assert!(text(&doc, ".studio-take-bar").contains("Next: Next scene"));
+        assert_eq!(count(&doc, ".studio-mobile-take[disabled]"), 1);
+        doc.inner.borrow_mut().set_viewport(Viewport {
+            window_size: (390, 500),
+            ..Default::default()
+        });
+        settle(&mut doc);
+        {
+            let mut inner = doc.inner.borrow_mut();
+            let bar = inner.query_selector(".studio-take-bar").unwrap().unwrap();
+            let scroll = inner.query_selector(".studio-scroll").unwrap().unwrap();
+            let bar_position = inner.get_node(bar).unwrap().absolute_position(0., 0.);
+            assert!(inner.get_node(bar).unwrap().final_layout().size.height > 0.);
+            inner.scroll_node_by(scroll, 0., -140., |_| {});
+            let pane = inner.get_node(scroll).unwrap();
+            assert!(
+                pane.scroll_offset().y > 0.,
+                "Studio content must scroll in its own pane: {:?}",
+                pane.final_layout()
+            );
+            assert_eq!(
+                inner.get_node(bar).unwrap().absolute_position(0., 0.),
+                bar_position
+            );
+        }
+        assert_eq!(
+            client.status.peek().as_ref().unwrap().formats[0]
+                .applied_scene
+                .as_ref()
+                .unwrap()
+                .id,
+            scene
+        );
+
+        status.formats[0].outputs[0].state = OutputState::Streaming;
+        status.formats[0].outputs[3].state = OutputState::Streaming;
+        client.status.set(Some(status.clone()));
+        settle(&mut doc);
+        assert_eq!(text(&doc, ".studio-program h3"), "On air");
+        assert_eq!(text(&doc, summary), "2 on air · 1 reconnecting · 1 failed");
+
+        client
+            .connection
+            .set(Some("Fixture connection loss".into()));
+        settle(&mut doc);
+        assert_eq!(text(&doc, ".studio-program h3"), "Last confirmed program");
+        assert_eq!(text(&doc, summary), "Status unconfirmed");
+        assert!(text(&doc, ".studio-take-bar").contains("Last confirmed: Program scene"));
+
+        harness
+            .session
+            .get()
+            .unwrap()
+            .write()
+            .as_mut()
+            .unwrap()
+            .device
+            .permissions = [P::StudioView].into();
+        settle(&mut doc);
+        client.connection.set(None);
+        client.status.set(Some(status));
+        settle(&mut doc);
+        assert_eq!(text(&doc, ".studio-program h3"), "On air");
+        assert_eq!(count(&doc, ".output-status button"), 0);
+        assert_eq!(
+            count(
+                &doc,
+                "#review-restart-outputs, .studio-grid .stop-button, .page-heading button"
+            ),
+            0
+        );
+    }
+
     fn app() -> Element {
         let harness = consume_context::<Rc<Harness>>();
         let project = use_signal(|| harness.workspace.clone());
@@ -2059,6 +2522,40 @@ mod studio_selection_tests {
             }
         }
         panic!("Studio scene selector did not settle");
+    }
+
+    fn click(doc: &mut DioxusDocument, selector: &str) {
+        let point = {
+            let inner = doc.inner.borrow();
+            let id = inner.query_selector(selector).unwrap().unwrap();
+            inner.get_node(id).unwrap().absolute_position(4., 4.)
+        };
+        let pointer = |pressed| BlitzPointerEvent {
+            id: BlitzPointerId::Mouse,
+            is_primary: true,
+            coords: PointerCoords {
+                page_x: point.x,
+                page_y: point.y,
+                screen_x: point.x,
+                screen_y: point.y,
+                client_x: point.x,
+                client_y: point.y,
+            },
+            button: MouseEventButton::Main,
+            buttons: if pressed {
+                MouseEventButtons::Primary
+            } else {
+                MouseEventButtons::None
+            },
+            mods: Modifiers::empty(),
+            details: Default::default(),
+            element: Default::default(),
+            active_pointers: Default::default(),
+        };
+        doc.handle_ui_event(UiEvent::PointerMove(pointer(false)));
+        doc.handle_ui_event(UiEvent::PointerDown(pointer(true)));
+        doc.handle_ui_event(UiEvent::PointerUp(pointer(false)));
+        settle(doc);
     }
 
     #[tokio::test]

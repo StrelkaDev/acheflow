@@ -1,4 +1,6 @@
 use crate::project::{Orientation, Workspace};
+use crate::server_access::{AccessState, UnverifiedSession};
+use acheflow_media_api::access::Permission as P;
 use acheflow_media_api::audio::{MAX_MIXER_EDITS, MixerAck, MixerEdit, MixerRequest};
 use acheflow_media_api::live::{
     ApiError, ControlRequest, FormatSettingsAck, FormatSettingsEdit, FormatSettingsRequest,
@@ -22,6 +24,9 @@ pub struct LiveClient {
     pub busy: Signal<bool>,
     pub error: Signal<Option<String>>,
     pub connection: Signal<Option<String>>,
+    last_confirmed: Signal<Option<web_time::SystemTime>>,
+    unverified_session: Option<UnverifiedSession>,
+    access: Option<AccessState>,
     pub traffic: Signal<crate::traffic::History>,
     pub(crate) scoped_pending: Signal<bool>,
     scoped_edits: Signal<Vec<ScopedEdit>>,
@@ -51,6 +56,20 @@ pub enum Action {
     DeactivateActive,
 }
 
+impl Action {
+    pub(crate) fn allowed(self) -> bool {
+        crate::server_access::allows_all(self.permissions())
+    }
+
+    fn permissions(self) -> &'static [P] {
+        match self {
+            Self::Apply | Self::Start { .. } => &P::WORKSPACE_MANAGEMENT,
+            Self::Stop | Self::StopFormat(_) | Self::Outputs(..) => &[P::MediaManage],
+            Self::Deactivate | Self::DeactivateActive => &P::WORKSPACE_DEACTIVATION,
+        }
+    }
+}
+
 pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
     let telemetry = try_consume_context::<LiveTelemetryInterval>();
     let mut client = LiveClient {
@@ -61,6 +80,9 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
         busy: use_signal(|| false),
         error: use_signal(|| None),
         connection: use_signal(|| None),
+        last_confirmed: use_signal(|| None),
+        unverified_session: try_consume_context::<UnverifiedSession>(),
+        access: try_consume_context::<AccessState>(),
         traffic: use_signal(crate::traffic::History::default),
         scoped_pending: use_signal(|| false),
         scoped_edits: use_signal(Vec::new),
@@ -73,16 +95,25 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
         (
             workspace.id.clone(),
             workspace.server_url.clone(),
-            crate::server_access::identity(),
+            // Retain only the display identity during a transport failure.
+            // Media commands still fence against the current session.
+            crate::server_access::identity().or_else(|| {
+                client
+                    .unverified_session
+                    .and_then(|session| session.identity())
+            }),
         )
     });
     let mut previous_owner = use_signal(|| None);
     use_resource(move || {
         let owner = identity();
         let foreground = telemetry.and_then(|interval| (interval.0)());
-        if previous_owner.peek().as_ref() != Some(&owner) {
+        let session_unverified = client.session_unverified();
+        let owner_changed = previous_owner.peek().as_ref() != Some(&owner);
+        if owner_changed {
             previous_owner.set(Some(owner.clone()));
             client.status.set(None);
+            client.last_confirmed.set(None);
             client.telemetry.set(None);
             client.server_load.set(Vec::new());
             client.traffic.set(Default::default());
@@ -90,6 +121,13 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
             client
                 .connection
                 .set(Some("Connecting to workspace server…".into()));
+        }
+        if session_unverified {
+            client
+                .connection
+                .set(Some("Waiting to verify the workspace session.".into()));
+        }
+        if owner_changed || session_unverified {
             client.busy.set(false);
             client.scoped_pending.set(false);
             client.scoped_edits.write().clear();
@@ -97,6 +135,9 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
             *client.generation.write() += 1;
         }
         async move {
+            if session_unverified {
+                return;
+            }
             let mut failures = 0u8;
             loop {
                 let started = web_time::Instant::now();
@@ -114,6 +155,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
                     if owner == identity()
                         && generation == *client.generation.peek()
                         && !*client.busy.peek()
+                        && !client.session_unverified()
                     {
                         match response {
                             Ok(status) => {
@@ -121,16 +163,10 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
                                 if foreground.is_none() || client.traffic.peek().sample_due() {
                                     client.traffic.write().record(&status, &workspace);
                                 }
-                                if client.status.peek().as_ref() != Some(&status) {
-                                    client.status.set(Some(status));
-                                }
-                                if client.connection.peek().is_some() {
-                                    client.connection.set(None);
-                                }
+                                client.confirm_status(status);
                             }
                             Err(error) => {
                                 failures = failures.saturating_add(1);
-                                client.status.set(None);
                                 if client.connection.peek().as_ref() != Some(&error) {
                                     client.connection.set(Some(error));
                                 }
@@ -313,7 +349,12 @@ impl LiveClient {
     }
 
     pub(crate) fn take_scene(mut self, orientation: Orientation, scene_id: u32) {
-        if *self.busy.peek() || *self.scoped_pending.peek() {
+        if self.media_controls_disabled()
+            || *self.scoped_pending.peek()
+            || !self
+                .access
+                .is_some_and(|access| access.allows_all(&P::WORKSPACE_MANAGEMENT))
+        {
             return;
         }
         let Some(sync) = try_consume_context::<crate::workspace_sync::WorkspaceSync>()
@@ -334,12 +375,17 @@ impl LiveClient {
         *self.generation.write() += 1;
         let generation = *self.generation.peek();
         spawn(async move {
-            let result: Result<TakeSceneAck, String> = match serde_json::to_value(&request) {
+            let result = match serde_json::to_value(&request) {
                 Ok(body) => {
-                    request_media(&target, reqwest::Method::POST, "/api/live/take", Some(body))
-                        .await
+                    request_media_command::<TakeSceneAck>(
+                        &target,
+                        reqwest::Method::POST,
+                        "/api/live/take",
+                        body,
+                    )
+                    .await
                 }
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(error.to_string().into()),
             };
             if generation != *self.generation.peek()
                 || self.project.peek().id != target.id
@@ -353,7 +399,7 @@ impl LiveClient {
                 Ok(_) => self.error.set(Some(
                     "Program scene changed on the server. Refreshing workspace state.".into(),
                 )),
-                Err(error) => self.error.set(Some(error)),
+                Err(error) => self.report_command_error(error),
             }
             self.busy.set(false);
         });
@@ -610,8 +656,50 @@ impl LiveClient {
                 .as_ref()
                 .is_some_and(|s| !s.formats.is_empty())
     }
+
+    pub(crate) fn media_controls_disabled(&self) -> bool {
+        (self.busy)() || self.status_unconfirmed()
+    }
+
+    pub(crate) fn status_unconfirmed(&self) -> bool {
+        self.connection.read().is_some() || self.session_unverified()
+    }
+
+    fn session_unverified(&self) -> bool {
+        self.unverified_session
+            .is_some_and(|session| session.pending())
+    }
+
+    fn confirm_status(mut self, status: LiveStatus) {
+        if self.status.peek().as_ref() != Some(&status) {
+            self.status.set(Some(status));
+        }
+        self.last_confirmed.set(Some(web_time::SystemTime::now()));
+        if self.connection.peek().is_some() {
+            self.connection.set(None);
+        }
+    }
+
+    fn report_command_error(mut self, error: MediaRequestError) {
+        if error.outcome_unknown {
+            self.connection.set(Some(
+                "Checking the result of the last media command…".into(),
+            ));
+            self.error.set(Some(format!(
+                "The media command result is unknown. Check the refreshed status before trying again. {}",
+                error.message
+            )));
+        } else {
+            self.error.set(Some(error.message));
+        }
+    }
+
     pub fn command(mut self, action: Action) {
-        if (self.busy)() {
+        if self.media_controls_disabled()
+            || !self
+                .access
+                .is_some_and(|access| access.allows_all(action.permissions()))
+        {
             return;
         }
         if *self.scoped_pending.peek() && matches!(action, Action::Apply | Action::Start { .. }) {
@@ -630,6 +718,7 @@ impl LiveClient {
                     "Starting outputs"
                 }
                 Action::Outputs(OutputAction::Restart, _) => "Restarting outputs",
+                Action::Outputs(OutputAction::Stop, _) => "Stopping output",
                 Action::Stop | Action::StopFormat(_) => "Stopping stream",
                 Action::Deactivate | Action::DeactivateActive => "Deactivating workspace",
             },
@@ -659,7 +748,6 @@ impl LiveClient {
                         "Follow the server workspace and save the selected scenes before starting."
                             .into(),
                     ));
-                    self.connection.set(None);
                     return;
                 }
                 Some(request)
@@ -756,9 +844,9 @@ impl LiveClient {
                     }),
                 ),
             };
-            let result: Result<LiveStatus, String> = match body {
-                Ok(body) => request_media(&target, method, path, Some(body)).await,
-                Err(e) => Err(e.to_string()),
+            let result = match body {
+                Ok(body) => request_media_command::<LiveStatus>(&target, method, path, body).await,
+                Err(e) => Err(e.to_string().into()),
             };
             if generation != *self.generation.peek()
                 || self.project.peek().id != target.id
@@ -791,10 +879,9 @@ impl LiveClient {
                             self.project.write().edit_revision = status.edit_revision;
                         }
                     }
-                    self.status.set(Some(status));
-                    self.connection.set(None);
+                    self.confirm_status(status);
                 }
-                Err(error) => self.error.set(Some(error)),
+                Err(error) => self.report_command_error(error),
             }
             self.busy.set(false);
         });
@@ -941,40 +1028,75 @@ async fn request_media<T: serde::de::DeserializeOwned>(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<T, String> {
-    request_media_at(method, &crate::media::server_url(workspace, path)?, body).await
+    request_media_at(method, &crate::media::server_url(workspace, path)?, body)
+        .await
+        .map_err(|error| error.message)
+}
+
+struct MediaRequestError {
+    message: String,
+    outcome_unknown: bool,
+}
+
+impl From<String> for MediaRequestError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            outcome_unknown: false,
+        }
+    }
+}
+
+async fn request_media_command<T: serde::de::DeserializeOwned>(
+    workspace: &Workspace,
+    method: reqwest::Method,
+    path: &str,
+    body: serde_json::Value,
+) -> Result<T, MediaRequestError> {
+    request_media_at(
+        method,
+        &crate::media::server_url(workspace, path)?,
+        Some(body),
+    )
+    .await
 }
 
 async fn request_media_at<T: serde::de::DeserializeOwned>(
     method: reqwest::Method,
     url: &str,
     body: Option<serde_json::Value>,
-) -> Result<T, String> {
+) -> Result<T, MediaRequestError> {
     let mut request =
         crate::server_access::request(method, url)?.timeout(std::time::Duration::from_secs(15));
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("Media server is unreachable: {e}"))?;
+    let response = request.send().await.map_err(|e| MediaRequestError {
+        message: format!("Media server is unreachable: {e}"),
+        outcome_unknown: true,
+    })?;
     if !response.status().is_success() {
         let status = response.status();
-        let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-        if let Ok(error) = serde_json::from_slice::<ApiError>(&bytes) {
-            return Err(error.error);
-        }
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
-            && let Some(message) = value["error"]["message"].as_str()
-        {
-            return Err(message.to_owned());
-        }
-        return Err(format!("Media API rejected the request ({status})"));
+        let message = match response.bytes().await {
+            Ok(bytes) => serde_json::from_slice::<ApiError>(&bytes)
+                .map(|error| error.error)
+                .ok()
+                .or_else(|| {
+                    let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+                    value["error"]["message"].as_str().map(str::to_owned)
+                })
+                .unwrap_or_else(|| format!("Media API rejected the request ({status})")),
+            Err(error) => error.to_string(),
+        };
+        return Err(MediaRequestError {
+            message,
+            outcome_unknown: status.is_server_error(),
+        });
     }
-    response
-        .json()
-        .await
-        .map_err(|e| format!("Invalid media response: {e}"))
+    response.json().await.map_err(|e| MediaRequestError {
+        message: format!("Invalid media response: {e}"),
+        outcome_unknown: true,
+    })
 }
 pub(crate) fn polling_delay(active: bool, failures: u8, active_ms: u32) -> u32 {
     if failures > 0 {
@@ -1053,11 +1175,36 @@ mod tests {
 #[component]
 pub fn LiveNotice() -> Element {
     let client = use_context::<LiveClient>();
+    let connection_error = client.connection.read();
+    let connection = connection_error.as_deref().or_else(|| {
+        client
+            .session_unverified()
+            .then_some("Waiting to verify the workspace session.")
+    });
+    let last_confirmed = connection.and_then(|_| {
+        let time = (*client.last_confirmed.read())?;
+        let elapsed = time.duration_since(web_time::SystemTime::UNIX_EPOCH).ok()?;
+        let date = chrono::DateTime::from_timestamp(elapsed.as_secs() as i64, 0)?;
+        Some(date.format("%H:%M:%S UTC").to_string())
+    });
     rsx! {
-        if let Some(error)=client.connection.read().as_ref() {p {class:"live-notice",role:"status","{error}"}}
+        if let Some(error)=connection {
+            p {class:"live-notice",role:"status",
+                if let Some(time)=last_confirmed {
+                    strong {"Live status unconfirmed. "}
+                    "Last confirmed at {time}. {error}"
+                } else {
+                    "{error}"
+                }
+            }
+        }
         if let Some(error)=client.error.read().as_ref() {p {class:"live-notice field-error",role:"alert","{error}"}}
         if !client.owns() && client.status.read().as_ref().is_some_and(|s|s.workspace_id.is_some()) {
-            div {class:"live-notice row",span {"The server is configured for another workspace."}button {disabled:(client.busy)(),onclick:move |_|client.command(Action::DeactivateActive),"Stop & deactivate active workspace"}}
+            div {class:"live-notice row",span {if connection.is_some() {"The server was last configured for another workspace."} else {"The server is configured for another workspace."}}
+                if Action::DeactivateActive.allowed() {
+                    crate::server_settings::ActionButton {disabled:client.media_controls_disabled(),onclick:move |_|client.command(Action::DeactivateActive),"Stop & deactivate active workspace"}
+                }
+            }
         }
     }
 }

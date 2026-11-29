@@ -8,10 +8,10 @@ use acheflow_media_api::{
     live::{
         ApiError, ControlRequest, FormatSettingsAck, FormatSettingsEdit, FormatSettingsRequest,
         LiveStatus, ManageOutputsRequest, MediaTelemetry, MeterReading, MeterTarget, OutputAction,
-        OutputProfileAck, OutputProfileRequest, RestartOutputRequest, SceneEdit, SceneSettingsAck,
-        SceneSettingsRequest, SourceCapture, SourcePreviewRequest, SourceSettingsAck,
-        SourceSettingsRequest, StartRequest, StartSavedRequest, StopFormatRequest, TakeSceneAck,
-        TakeSceneRequest,
+        OutputProfileAck, OutputProfileRequest, PREVIEW_FRAME_ID_HEADER, RestartOutputRequest,
+        SceneEdit, SceneSettingsAck, SceneSettingsRequest, SourceCapture, SourcePreviewRequest,
+        SourceSettingsAck, SourceSettingsRequest, StartRequest, StartSavedRequest,
+        StopFormatRequest, TakeSceneAck, TakeSceneRequest,
     },
     workspace::{Output, Resolution, Workspace},
 };
@@ -106,6 +106,7 @@ impl Runtime {
             })
             .collect();
         LiveStatus {
+            stop_output_supported: true,
             activated: self.activated.load(Ordering::Acquire),
             edit_revision: workspace.map_or(0, |workspace| workspace.edit_revision),
             workspace_id,
@@ -1147,6 +1148,20 @@ pub async fn manage_outputs(
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
     check_owner(&runtime, &request.workspace_id)?;
+    if matches!(request.action, OutputAction::Stop) {
+        let target = request
+            .output
+            .ok_or_else(|| invalid("Select one output to stop".into()))?;
+        {
+            let mut formats = runtime.formats.lock().await;
+            let format = formats
+                .iter_mut()
+                .find(|format| format.orientation == target.orientation)
+                .ok_or_else(|| invalid("This format is not running".into()))?;
+            format.stop_output(target.index).await.map_err(invalid)?;
+        }
+        return Ok(Json(runtime.status().await));
+    }
     let capabilities = runtime.capabilities.lock().await.clone();
     {
         let mut formats = runtime.formats.lock().await;
@@ -1339,7 +1354,7 @@ async fn image_response(
         return StatusCode::NOT_FOUND.into_response();
     };
     match encode_preview(frame, resolution, SnapshotFormat::Jpeg).await {
-        Some(snapshot) => snapshot.response(),
+        Some(snapshot) => snapshot.response(None),
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1358,7 +1373,7 @@ struct PreviewSnapshot {
 }
 
 impl PreviewSnapshot {
-    fn response(&self) -> Response {
+    fn response(&self, frame_id: Option<u64>) -> Response {
         let mut response = (
             [
                 (
@@ -1379,13 +1394,24 @@ impl PreviewSnapshot {
         response
             .headers_mut()
             .insert("x-frame-height", self.height.into());
+        if let Some(frame_id) = frame_id {
+            response
+                .headers_mut()
+                .insert(PREVIEW_FRAME_ID_HEADER, frame_id.into());
+        }
         response
     }
+}
+
+pub(crate) fn next_preview_frame_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Default)]
 pub(crate) struct PreviewCache {
     frame: Weak<image::RgbImage>,
+    frame_id: u64,
     snapshots: VecDeque<PreviewSnapshot>,
 }
 
@@ -1415,16 +1441,17 @@ impl PreviewCache {
         if !self.frame.ptr_eq(&identity) {
             self.snapshots.clear();
             self.frame = identity;
+            self.frame_id = next_preview_frame_id();
         }
         if let Some(snapshot) = self.snapshots.iter().find(|snapshot| {
             snapshot.format == format && (snapshot.width, snapshot.height) == dimensions
         }) {
-            return snapshot.response();
+            return snapshot.response(Some(self.frame_id));
         }
         let Some(snapshot) = encode_preview(frame, resolution, format).await else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        let response = snapshot.response();
+        let response = snapshot.response(Some(self.frame_id));
         if self.snapshots.len() == 4 {
             self.snapshots.pop_front();
         }
@@ -1821,19 +1848,29 @@ mod tests {
     async fn format_snapshot_cache_reuses_the_frame_and_expires_on_publish() {
         let (tx, rx) = tokio::sync::watch::channel(Arc::new(image::RgbImage::new(32, 24)));
         let mut cache = PreviewCache::default();
-        assert_eq!(
-            cache
-                .response(&rx, None, SnapshotFormat::Jpeg)
-                .await
-                .status(),
-            StatusCode::OK
-        );
+        let first = cache.response(&rx, None, SnapshotFormat::Jpeg).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let frame_id = first.headers()["x-frame-id"].clone();
         let previous = cache.snapshots[0].bytes.clone();
         let response = cache.response(&rx, None, SnapshotFormat::Jpeg).await;
+        assert_eq!(response.headers()["x-frame-id"], frame_id);
         let reused = axum::body::to_bytes(response.into_body(), 16 * 1024)
             .await
             .unwrap();
         assert_eq!(previous.as_ptr(), reused.as_ptr());
+        tx.send_replace(Arc::new(image::RgbImage::new(32, 24)));
+        let next = cache.response(&rx, None, SnapshotFormat::Jpeg).await;
+        assert_ne!(
+            next.headers()["x-frame-id"],
+            frame_id,
+            "new frames can have identical pixels"
+        );
+        assert_eq!(
+            axum::body::to_bytes(next.into_body(), 16 * 1024)
+                .await
+                .unwrap(),
+            previous
+        );
         tx.send_replace(Arc::new(image::RgbImage::from_pixel(
             32,
             24,

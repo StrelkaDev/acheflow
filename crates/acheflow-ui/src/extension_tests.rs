@@ -41,6 +41,7 @@ fn test_app(include_clients: bool) -> Element {
             })
         }),
         error: use_signal(|| None),
+        connection: use_signal(|| None),
         extension_errors: use_signal(std::collections::BTreeMap::new),
         busy: use_signal(|| false),
         sync_conflict: use_signal(|| false),
@@ -499,6 +500,7 @@ fn local_client_fixture(enabled: bool) -> Element {
         project,
         state: use_signal(|| None),
         error: use_signal(|| None),
+        connection: use_signal(|| None),
         extension_errors: use_signal(Default::default),
         busy: use_signal(|| false),
         sync_conflict: use_signal(|| false),
@@ -1032,12 +1034,17 @@ async fn server_tab_labels_the_selected_server_and_hides_its_notices_from_local_
     settle(&mut doc);
     let mut client = harness.client.get().unwrap();
     client.project.write().server_url = "http://127.0.0.1:12341".into();
-    client.error.set(Some("Selected server is offline".into()));
+    client
+        .connection
+        .set(Some("Selected server is offline".into()));
     settle(&mut doc);
-    assert!(!exists(&doc, "#extensions-panel-client [role='alert']"));
+    assert!(!exists(
+        &doc,
+        "#extensions-panel-client .control-connection-notice"
+    ));
     assert!(exists(
         &doc,
-        "#extensions-panel-server[hidden] [role='alert']"
+        "#extensions-panel-server[hidden] .control-connection-notice[role='status']"
     ));
     select_scope(&mut doc, "server");
     let context = doc

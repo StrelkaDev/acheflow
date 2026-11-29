@@ -210,6 +210,7 @@ mod tests {
             project,
             state: use_signal(|| None),
             error: use_signal(|| None),
+            connection: use_signal(|| None),
             extension_errors: use_signal(Default::default),
             busy: use_signal(|| false),
             sync_conflict: use_signal(|| false),

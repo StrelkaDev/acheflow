@@ -13,6 +13,28 @@ pub(crate) struct AccessState {
     pub session: Signal<Option<Session>>,
     pub error: Signal<String>,
 }
+
+impl AccessState {
+    pub(crate) fn allows_all(&self, permissions: &[P]) -> bool {
+        self.session.read().as_ref().is_some_and(|session| {
+            permissions
+                .iter()
+                .all(|p| session.device.permissions.contains(p))
+        })
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) struct UnverifiedSession(Signal<Option<String>>);
+
+impl UnverifiedSession {
+    pub(crate) fn identity(&self) -> Option<String> {
+        self.0.read().clone()
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.0.read().is_some()
+    }
+}
 #[cfg(target_arch = "wasm32")]
 thread_local! {static TOKENS:std::cell::RefCell<std::collections::HashMap<String,String>>=Default::default();}
 
@@ -63,33 +85,55 @@ fn base(endpoint: &str) -> Result<String, String> {
     Ok(format!("{}{path}", url.origin().ascii_serialization()))
 }
 pub(crate) fn provide(project: Signal<Workspace>) {
+    provide_session(project, restore_session);
+}
+
+async fn restore_session(endpoint: String) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::native_credentials::run(move || acheflow_client::access::restore(&endpoint))
+            .await
+            .err()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = endpoint;
+        None
+    }
+}
+
+pub(crate) fn provide_session<F>(
+    project: Signal<Workspace>,
+    restore: impl Fn(String) -> F + Copy + 'static,
+) -> AccessState
+where
+    F: std::future::Future<Output = Option<String>> + 'static,
+{
     let mut state = AccessState {
         session: use_signal(|| None),
         error: use_signal(String::new),
     };
     use_context_provider(|| state);
+    let mut unverified = use_signal(|| None);
+    use_context_provider(|| UnverifiedSession(unverified));
     let target = use_memo(move || crate::media::server_url(&project.read(), "/api/access/session"));
     use_resource(move || {
         let endpoint = target();
         state.session.set(None);
+        unverified.set(None);
         async move {
             let Ok(endpoint) = endpoint else {
                 return;
             };
-            #[cfg(not(target_arch = "wasm32"))]
-            let storage_error = {
-                let endpoint = endpoint.clone();
-                crate::native_credentials::run(move || acheflow_client::access::restore(&endpoint))
-                    .await
-                    .err()
-            };
-            #[cfg(target_arch = "wasm32")]
-            let storage_error: Option<String> = None;
+            let storage_error = restore(endpoint.clone()).await;
             loop {
                 match get_session(&endpoint).await {
                     Ok(Some(session)) => {
                         if state.session.peek().as_ref() != Some(&session) {
                             state.session.set(Some(session));
+                        }
+                        if unverified.peek().is_some() {
+                            unverified.set(None);
                         }
                         state.error.set(String::new());
                     }
@@ -97,35 +141,45 @@ pub(crate) fn provide(project: Signal<Workspace>) {
                         if state.session.peek().is_some() {
                             state.session.set(None);
                         }
+                        if unverified.peek().is_some() {
+                            unverified.set(None);
+                        }
                         state.error.set(storage_error.clone().unwrap_or_default());
                     }
-                    Err(message) => {
-                        state.session.set(None);
-                        state.error.set(message);
+                    Err(error) => {
+                        if !error.unavailable {
+                            unverified.set(None);
+                        } else if let Some(identity) =
+                            state.session.peek().as_ref().and_then(session_identity)
+                        {
+                            unverified.set(Some(identity));
+                        }
+                        if state.session.peek().is_some() {
+                            state.session.set(None);
+                        }
+                        state.error.set(error.message);
                     }
                 }
                 crate::scene_preview::pause(2000).await;
             }
         }
     });
+    state
 }
+
 pub(crate) fn identity() -> Option<String> {
-    try_consume_context::<AccessState>().and_then(|state| {
-        state
-            .session
-            .read()
-            .as_ref()
-            .and_then(|s| serde_json::to_string(s).ok())
-    })
+    try_consume_context::<AccessState>()
+        .and_then(|state| state.session.read().as_ref().and_then(session_identity))
+}
+fn session_identity(session: &Session) -> Option<String> {
+    serde_json::to_string(session).ok()
 }
 pub(crate) fn allows(permission: P) -> bool {
-    try_consume_context::<AccessState>().is_some_and(|state| {
-        state
-            .session
-            .read()
-            .as_ref()
-            .is_some_and(|session| session.device.permissions.contains(&permission))
-    })
+    allows_all(&[permission])
+}
+
+pub(crate) fn allows_all(permissions: &[P]) -> bool {
+    try_consume_context::<AccessState>().is_some_and(|state| state.allows_all(permissions))
 }
 pub(crate) async fn decode<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
@@ -153,16 +207,37 @@ pub(crate) async fn get<T: serde::de::DeserializeOwned>(endpoint: &str) -> Resul
     )
     .await
 }
-async fn get_session(endpoint: &str) -> Result<Option<Session>, String> {
-    let response = request(reqwest::Method::GET, endpoint)?
+struct SessionProbeError {
+    message: String,
+    unavailable: bool,
+}
+
+async fn get_session(endpoint: &str) -> Result<Option<Session>, SessionProbeError> {
+    let response = request(reqwest::Method::GET, endpoint)
+        .map_err(|message| SessionProbeError {
+            message,
+            unavailable: false,
+        })?
         .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
-        .map_err(|_| "Cannot reach the server.")?;
+        .map_err(|_| SessionProbeError {
+            message: "Cannot reach the server.".into(),
+            unavailable: true,
+        })?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Ok(None);
     }
-    decode(response).await.map(Some)
+    let status = response.status();
+    // A successful header with an unreadable body cannot verify the session.
+    let unavailable = status.is_success() || status.is_server_error();
+    decode(response)
+        .await
+        .map(Some)
+        .map_err(|message| SessionProbeError {
+            message,
+            unavailable,
+        })
 }
 async fn pair_device(endpoint: &str, code: String, name: String) -> Result<Session, String> {
     let url = url::Url::parse(endpoint).map_err(|_| "Invalid server address.")?;

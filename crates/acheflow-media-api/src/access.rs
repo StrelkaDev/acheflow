@@ -20,6 +20,19 @@ pub enum Permission {
     AccessManage,
 }
 impl Permission {
+    pub const WORKSPACE_MANAGEMENT: [Self; 5] = [
+        Self::WorkspaceManage,
+        Self::ScenesManage,
+        Self::MediaManage,
+        Self::ExtensionsConfigure,
+        Self::ExtensionsRun,
+    ];
+    pub const WORKSPACE_DEACTIVATION: [Self; 3] = [
+        Self::WorkspaceManage,
+        Self::MediaManage,
+        Self::ExtensionsRun,
+    ];
+
     pub const ALL: [Self; 13] = [
         Self::StudioView,
         Self::InteractiveView,

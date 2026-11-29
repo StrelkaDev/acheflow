@@ -1,7 +1,7 @@
 //! Browser access from explicitly trusted UI origins; same-origin/native need no opt-in.
 use axum::http::{
     HeaderValue, Method,
-    header::{AUTHORIZATION, CONTENT_TYPE, HeaderName},
+    header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderName},
 };
 use tower_http::cors::CorsLayer;
 
@@ -31,8 +31,14 @@ fn origins(value: &str) -> Result<CorsLayer, String> {
         .allow_headers([
             CONTENT_TYPE,
             AUTHORIZATION,
+            CACHE_CONTROL,
             HeaderName::from_static("x-acheflow-request"),
             HeaderName::from_static("x-acheflow-client"),
+        ])
+        .expose_headers([
+            HeaderName::from_static(acheflow_media_api::live::PREVIEW_FRAME_ID_HEADER),
+            HeaderName::from_static("x-frame-width"),
+            HeaderName::from_static("x-frame-height"),
         ]))
 }
 
@@ -66,12 +72,45 @@ mod tests {
         assert!(allowed.contains("access-control-allow-origin: https://studio.example"));
         assert!(allowed.contains("access-control-allow-methods: get,post,put,delete"));
         assert!(allowed.contains("access-control-allow-headers: content-type"));
+        assert!(allowed.contains(",cache-control"));
         for trusted in ["", "https://studio.example"] {
             assert!(
                 !response(trusted, "https://untrusted.example")
                     .await
                     .contains("access-control-allow-origin:")
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_origin_preview_exposes_frame_metadata_to_the_trusted_ui() {
+        use axum::{
+            body::Body,
+            http::{Request, header},
+        };
+        use tower::ServiceExt;
+
+        let app = axum::Router::new()
+            .route("/preview", axum::routing::get(|| async { "ok" }))
+            .layer(origins("https://studio.example").unwrap());
+        let response = app
+            .oneshot(
+                Request::get("/preview")
+                    .header(header::ORIGIN, "https://studio.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "https://studio.example"
+        );
+        let exposed = response.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS]
+            .to_str()
+            .unwrap();
+        for name in ["x-frame-id", "x-frame-width", "x-frame-height"] {
+            assert!(exposed.split(',').any(|header| header.trim() == name));
         }
     }
 

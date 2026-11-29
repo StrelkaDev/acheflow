@@ -20,13 +20,7 @@ impl Principal {
         self.all(&[P::ExtensionsConfigure, P::ExtensionsRun])
     }
     pub fn workspace_management(&self) -> bool {
-        self.all(&[
-            P::WorkspaceManage,
-            P::ScenesManage,
-            P::MediaManage,
-            P::ExtensionsConfigure,
-            P::ExtensionsRun,
-        ])
+        self.all(&P::WORKSPACE_MANAGEMENT)
     }
     pub fn command(&self, action: &ControlAction) -> bool {
         match action {

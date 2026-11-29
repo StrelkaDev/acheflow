@@ -1,4 +1,5 @@
 //! Reuse GPU textures rather than growing Blitz's URL/image caches per snapshot.
+use acheflow_media_api::{live::PREVIEW_FRAME_ID_HEADER, workspace::Resolution};
 use anyrender::{PaintRef, PaintScene, RenderContext, ResourceId, Scene};
 use blitz_dom::{Widget, node::ComputedStyles};
 use dioxus_native::{CustomWidgetAttr, prelude::*};
@@ -12,12 +13,15 @@ use wgpu_context::DeviceHandle;
 
 struct Frame {
     sequence: u64,
+    snapshot_id: Option<u64>,
+    received_at: Instant,
     width: u32,
     height: u32,
     rgba: Vec<u8>,
 }
 type Latest = Arc<Mutex<Option<Arc<Frame>>>>;
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+const FROZEN_FRAME_DELAY: Duration = Duration::from_secs(3);
 pub(crate) const DEFAULT_PREVIEW_FPS: u32 = 10;
 pub(crate) const MAX_PREVIEW_FPS: u32 = 60;
 
@@ -71,8 +75,13 @@ pub fn VideoPreview(
     #[props(default = "live-preview")] class: &'static str,
     #[props(default)] fit: bool,
     #[props(default)] max_fps: Option<u32>,
-    #[props(default)] notice: Option<Signal<Option<&'static str>>>,
+    #[props(default)] encoded: bool,
 ) -> Element {
+    let identity = crate::server_access::identity().or_else(|| {
+        try_consume_context::<crate::server_access::UnverifiedSession>()
+            .and_then(|session| session.identity())
+    });
+    let scope = (url, encoded, identity);
     let preferences = try_consume_context::<PreviewPreferences>();
     let latest: Latest = use_hook(|| Arc::new(Mutex::new(None)));
     let widget_latest = latest.clone();
@@ -84,36 +93,63 @@ pub fn VideoPreview(
         })
     });
     let mut version = use_signal(|| 0u64);
-    use_resource(use_reactive((&url, &max_fps), move |(url, max_fps)| {
-        let latest = latest.clone();
+    let mut notice = use_signal(|| Some(waiting_notice(encoded)));
+    let mut active_scope = use_signal(|| scope.clone());
+    let resource_latest = latest.clone();
+    use_resource(use_reactive((&scope, &max_fps), move |(scope, max_fps)| {
+        let latest = resource_latest.clone();
+        if *active_scope.peek() != scope {
+            *latest.lock().unwrap() = None;
+            active_scope.set(scope.clone());
+            notice.set(Some(waiting_notice(scope.1)));
+        }
+        let (url, encoded, _) = scope;
         async move {
             let client = crate::server_access::client();
             loop {
                 let started = Instant::now();
-                let result = fetch_snapshot(&client, &url, notice.is_some()).await;
-                if let Some(mut notice) = notice {
-                    let message = result.as_ref().err().copied();
-                    if *notice.peek() != message {
-                        notice.set(message);
-                    }
-                }
-                let result = result.ok().map(|(image, _)| {
-                    let rgba = image::DynamicImage::ImageRgb8(image).to_rgba8();
-                    (rgba.width(), rgba.height(), rgba.into_raw())
-                });
-                let received = result.is_some();
+                let previous = latest
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|frame| frame.snapshot_id.map(|id| (id, frame.received_at)));
+                let result =
+                    fetch_snapshot(&client, &url, encoded, previous.map(|(id, _)| id)).await;
+                let received = result.is_ok();
                 let sequence = *version.peek() + 1;
-                *latest.lock().unwrap() = result.map(|(width, height, rgba)| {
-                    Arc::new(Frame {
-                        sequence,
-                        width,
-                        height,
-                        rgba,
-                    })
-                });
-                version.set(sequence);
+                let message = match result {
+                    Ok(Some(snapshot)) => {
+                        let rgba = image::DynamicImage::ImageRgb8(snapshot.image).to_rgba8();
+                        *latest.lock().unwrap() = Some(Arc::new(Frame {
+                            sequence,
+                            snapshot_id: snapshot.id,
+                            received_at: Instant::now(),
+                            width: rgba.width(),
+                            height: rgba.height(),
+                            rgba: rgba.into_raw(),
+                        }));
+                        version.set(sequence);
+                        None
+                    }
+                    Ok(None) => {
+                        let frozen = previous.is_some_and(|(_, received_at)| {
+                            received_at.elapsed() >= FROZEN_FRAME_DELAY
+                        });
+                        (frozen || notice.peek().is_some()).then_some("Waiting for a new frame…")
+                    }
+                    Err(SnapshotError::AccessDenied) => {
+                        if latest.lock().unwrap().take().is_some() {
+                            version.set(sequence);
+                        }
+                        Some("Access to this preview was denied.")
+                    }
+                    Err(SnapshotError::Unavailable(message)) => Some(message),
+                };
+                if *notice.peek() != message {
+                    notice.set(message);
+                }
                 let fps = preview_fps(preferences).min(max_fps.unwrap_or(MAX_PREVIEW_FPS).max(1));
-                let fps = if notice.is_some() {
+                let fps = if encoded {
                     fps.min(acheflow_media_api::live::ENCODED_PREVIEW_SNAPSHOT_FPS)
                 } else {
                     fps
@@ -122,21 +158,75 @@ pub fn VideoPreview(
             }
         }
     }));
-    rsx! {object {class,"data":widget,"data-frame":"{version}",role:"img","aria-label":"Live video snapshot"}}
+    let version = version();
+    let current = *active_scope.read() == scope;
+    let message = if current {
+        notice()
+    } else {
+        Some(waiting_notice(encoded))
+    };
+    let has_frame = current && latest.lock().unwrap().is_some();
+    let frozen = message.is_some() && has_frame;
+    let label = if frozen {
+        "Last received video frame"
+    } else if message.is_some() {
+        "Video preview"
+    } else {
+        "Live video snapshot"
+    };
+    rsx! {
+        div {class:"video-preview-wrapper",
+            object {class,style:if has_frame {""}else{"visibility:hidden"},
+                "data":widget,"data-frame":"{version}",role:"img","aria-label":label}
+            if let Some(message)=message {
+                div {class:"video-preview-message", role:"status",
+                    if frozen {strong {"Preview frozen · "}}
+                    "{message}"
+                }
+            }
+        }
+    }
+}
+
+fn waiting_notice(encoded: bool) -> &'static str {
+    if encoded {
+        "Starting encoded preview…"
+    } else {
+        "Waiting for preview…"
+    }
 }
 
 pub(crate) async fn download_snapshot(
     client: &reqwest::Client,
     url: &str,
-) -> Option<(image::RgbImage, acheflow_media_api::workspace::Resolution)> {
-    fetch_snapshot(client, url, false).await.ok()
+) -> Option<(image::RgbImage, Resolution)> {
+    let snapshot = fetch_snapshot(client, url, false, None).await.ok()??;
+    Some((snapshot.image, snapshot.native_size))
+}
+
+struct Snapshot {
+    image: image::RgbImage,
+    native_size: Resolution,
+    id: Option<u64>,
+}
+
+enum SnapshotError {
+    AccessDenied,
+    Unavailable(&'static str),
+}
+
+impl From<&'static str> for SnapshotError {
+    fn from(message: &'static str) -> Self {
+        Self::Unavailable(message)
+    }
 }
 
 async fn fetch_snapshot(
     client: &reqwest::Client,
     url: &str,
     encoded: bool,
-) -> Result<(image::RgbImage, acheflow_media_api::workspace::Resolution), &'static str> {
+    previous_id: Option<u64>,
+) -> Result<Option<Snapshot>, SnapshotError> {
     let response = crate::server_access::authorize(client.get(url), url)
         .map_err(|_| "Connect to the workspace server to view the preview.")?
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
@@ -145,7 +235,8 @@ async fn fetch_snapshot(
         .await
         .map_err(|_| "Preview connection interrupted.")?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err(match response.status().as_u16() {
+        let message = match response.status().as_u16() {
+            401 | 403 => return Err(SnapshotError::AccessDenied),
             202 => "Starting encoded preview…",
             429 => "All encoded preview slots are busy. Retrying…",
             422 => {
@@ -153,8 +244,14 @@ async fn fetch_snapshot(
             }
             502 => "The preview encoder or decoder stopped. Retrying…",
             _ => "Preview unavailable.",
-        });
+        };
+        return Err(message.into());
     }
+    let id = response
+        .headers()
+        .get(PREVIEW_FRAME_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
     let dimension = |name: &str| {
         response
             .headers()
@@ -169,7 +266,7 @@ async fn fetch_snapshot(
         .content_length()
         .is_some_and(|n| n > MAX_SNAPSHOT_BYTES as u64)
     {
-        return Err("Preview frame exceeds the size limit.");
+        return Err("Preview frame exceeds the size limit.".into());
     }
     let format = match response
         .headers()
@@ -179,7 +276,8 @@ async fn fetch_snapshot(
         Some("image/png") => image::ImageFormat::Png,
         _ if encoded => {
             return Err(
-                "The connected server returned a framing snapshot. Update it for encoded preview.",
+                "The connected server returned a framing snapshot. Update it for encoded preview."
+                    .into(),
             );
         }
         _ => image::ImageFormat::Jpeg,
@@ -189,9 +287,19 @@ async fn fetch_snapshot(
         .await
         .map_err(|_| "Preview frame download interrupted.")?;
     if bytes.len() > MAX_SNAPSHOT_BYTES {
-        return Err("Preview frame exceeds the size limit.");
+        return Err("Preview frame exceeds the size limit.".into());
     }
-    decode_snapshot(&bytes, native_size, format).ok_or("Unable to decode the preview frame.")
+    if id.is_some() && id == previous_id {
+        return Ok(None);
+    }
+    let (image, native_size) = decode_snapshot(&bytes, native_size, format).ok_or(
+        SnapshotError::Unavailable("Unable to decode the preview frame."),
+    )?;
+    Ok(Some(Snapshot {
+        image,
+        native_size,
+        id,
+    }))
 }
 
 fn decode_snapshot(
@@ -385,6 +493,150 @@ mod tests {
             .encode_image(&image)
             .unwrap();
         bytes
+    }
+
+    #[tokio::test]
+    async fn preview_keeps_the_last_frame_through_a_failed_refresh() {
+        use blitz_dom::{Document, DocumentConfig};
+        use dioxus_native::DioxusDocument;
+        use std::{
+            cell::Cell,
+            rc::Rc,
+            sync::atomic::{AtomicU16, AtomicU64, Ordering},
+        };
+
+        struct PreviewFixture {
+            url: String,
+            active_url: Cell<Option<Signal<String>>>,
+        }
+        #[component]
+        fn Fixture() -> Element {
+            let fixture = use_context::<Rc<PreviewFixture>>();
+            let active_url = use_signal(|| fixture.url.clone());
+            fixture.active_url.set(Some(active_url));
+            rsx! {
+                style {{include_str!("dashboard.css")}}
+                div {class:"live-preview-frame", style:"width:320px; aspect-ratio:16 / 9;",
+                    VideoPreview {url:active_url()}
+                }
+            }
+        }
+
+        let status = Arc::new(AtomicU16::new(200));
+        let responses = status.clone();
+        let frame_id = Arc::new(AtomicU64::new(1));
+        let response_frame_id = frame_id.clone();
+        let frame = jpeg(32, 24);
+        let app = axum::Router::new().route(
+            "/preview",
+            axum::routing::get(move || {
+                let code = responses.load(Ordering::Acquire);
+                let id = response_frame_id.load(Ordering::Acquire);
+                let frame = frame.clone();
+                async move {
+                    (
+                        axum::http::StatusCode::from_u16(code).unwrap(),
+                        [
+                            ("content-type", "image/jpeg".to_owned()),
+                            ("x-frame-id", id.to_string()),
+                        ],
+                        frame,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/preview", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let fixture = Rc::new(PreviewFixture {
+            url,
+            active_url: Cell::new(None),
+        });
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(Fixture).with_root_context(fixture.clone()),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        async fn wait_for(doc: &mut DioxusDocument, selector: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                loop {
+                    while doc.poll(None) {}
+                    if doc
+                        .inner
+                        .borrow()
+                        .query_selector(selector)
+                        .unwrap()
+                        .is_some()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("preview did not render {selector}"));
+        }
+        wait_for(&mut doc, "object[data-frame='1']").await;
+        frame_id.store(2, Ordering::Release);
+        wait_for(
+            &mut doc,
+            "object[data-frame='2'][aria-label='Live video snapshot']",
+        )
+        .await;
+        wait_for(
+            &mut doc,
+            "object[data-frame='2'][aria-label='Last received video frame']",
+        )
+        .await;
+        frame_id.store(3, Ordering::Release);
+        wait_for(
+            &mut doc,
+            "object[data-frame='3'][aria-label='Live video snapshot']",
+        )
+        .await;
+        status.store(503, Ordering::Release);
+        wait_for(&mut doc, "object[aria-label='Last received video frame']").await;
+        doc.inner.borrow_mut().resolve(0.);
+        {
+            let inner = doc.inner.borrow();
+            let object = inner.query_selector("object").unwrap().unwrap();
+            let size = inner.get_node(object).unwrap().final_layout().size;
+            assert_eq!((size.width, size.height), (320., 180.));
+        }
+        let readout = |doc: &DioxusDocument| {
+            let inner = doc.inner.borrow();
+            let node = inner
+                .query_selector(".video-preview-message")
+                .unwrap()
+                .unwrap();
+            inner.get_node(node).unwrap().text_content()
+        };
+        assert!(readout(&doc).contains("Preview frozen"));
+        status.store(401, Ordering::Release);
+        wait_for(&mut doc, "object[aria-label='Video preview']").await;
+        assert!(!readout(&doc).contains("Preview frozen"));
+        status.store(200, Ordering::Release);
+        wait_for(&mut doc, "object[aria-label='Live video snapshot']").await;
+        assert!(
+            doc.inner
+                .borrow()
+                .query_selector(".video-preview-message")
+                .unwrap()
+                .is_none()
+        );
+        status.store(503, Ordering::Release);
+        wait_for(&mut doc, "object[aria-label='Last received video frame']").await;
+        fixture
+            .active_url
+            .get()
+            .unwrap()
+            .set(format!("{}?target=other", fixture.url));
+        wait_for(
+            &mut doc,
+            "object[aria-label='Video preview'][style='visibility:hidden']",
+        )
+        .await;
+        server.abort();
     }
 
     #[test]

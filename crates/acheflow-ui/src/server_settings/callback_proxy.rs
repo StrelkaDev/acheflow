@@ -35,6 +35,7 @@ pub(super) fn CallbackProxySettings(mut project: Signal<Workspace>) -> Element {
                     },"Save on server"}
                 }
                 p{class:"form-help","Applies when authorizing the server’s accounts. Requires permission to configure server extensions."}
+                crate::control_client::ConnectionNotice {}
             }
             if !error().is_empty(){p{class:"field-error",role:"alert","{error}"}}
             if let Some(message)=(client.error)(){p{class:"field-error",role:"alert","{message}"}}

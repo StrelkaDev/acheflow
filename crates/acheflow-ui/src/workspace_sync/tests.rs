@@ -16,9 +16,27 @@ use std::{
 };
 struct Harness {
     endpoint: String,
+    poll_session: bool,
+    access: Cell<Option<crate::server_access::AccessState>>,
     sync: Cell<Option<WorkspaceSync>>,
     live: Cell<Option<crate::live_client::LiveClient>>,
     source_row: Cell<Option<ScopeId>>,
+}
+fn session() -> Session {
+    Session {
+        user: acheflow_media_api::access::User {
+            id: "fixture-user".into(),
+            name: "Fixture".into(),
+        },
+        server_id: "fixture-server".into(),
+        device: Device {
+            user_id: "fixture-user".into(),
+            id: "fixture-device".into(),
+            permissions: Permission::ALL.into(),
+            expires_at_ms: u64::MAX,
+            name: "Fixture".into(),
+        },
+    }
 }
 fn app() -> Element {
     let harness = use_context::<Rc<Harness>>();
@@ -33,32 +51,23 @@ fn app() -> Element {
         catalog
     });
     let access = crate::server_access::AccessState {
-        session: use_signal(|| {
-            Some(Session {
-                user: acheflow_media_api::access::User {
-                    id: "fixture-user".into(),
-                    name: "Fixture".into(),
-                },
-                server_id: "fixture-server".into(),
-                device: Device {
-                    user_id: "fixture-user".into(),
-                    id: "fixture-device".into(),
-                    permissions: Permission::ALL.into(),
-                    expires_at_ms: u64::MAX,
-                    name: "Fixture".into(),
-                },
-            })
-        }),
+        session: use_signal(|| Some(session())),
         error: use_signal(String::new),
     };
-    use_context_provider(|| access);
+    let access = if harness.poll_session {
+        crate::server_access::provide_session(project, |_| async { None })
+    } else {
+        use_context_provider(|| access)
+    };
+    harness.access.set(Some(access));
     harness
         .live
         .set(Some(crate::live_client::use_live_client(project)));
     let control = crate::control_client::use_control_client(project);
     let sync = provide(project, catalog, control);
     harness.sync.set(Some(sync));
-    rsx! {style {{include_str!("../dashboard.css")}} Notice {}
+    rsx! {style {{include_str!("../dashboard.css")}} Notice {} crate::live_client::LiveNotice {}
+        div {id:"fixture-control-notice",crate::interaction::Notice {}}
         div {class:"fixture-sources",
             for source in &project.read().sources {
                 SourceRow {key:"{source.id}", project, source_id:source.id}
@@ -78,8 +87,13 @@ fn SourceRow(project: Signal<Workspace>, source_id: u32) -> Element {
 }
 
 fn document(endpoint: &str) -> (DioxusDocument, Rc<Harness>) {
+    document_with_session(endpoint, false)
+}
+fn document_with_session(endpoint: &str, poll_session: bool) -> (DioxusDocument, Rc<Harness>) {
     let harness = Rc::new(Harness {
         endpoint: endpoint.into(),
+        poll_session,
+        access: Cell::new(None),
         sync: Cell::new(None),
         live: Cell::new(None),
         source_row: Cell::new(None),
@@ -487,6 +501,235 @@ async fn switching_servers_cancels_a_delayed_workspace_response() {
     assert_eq!(sync.project.peek().name, "Second server");
     old_server.abort();
     new_server.abort();
+}
+
+#[tokio::test]
+async fn live_status_survives_an_interruption_and_refreshes_after_reconnect() {
+    use acheflow_media_api::live::{FormatStatus, LiveStatus};
+    let phase = Arc::new(AtomicU64::new(0));
+    let server_phase = phase.clone();
+    let command_phase = phase.clone();
+    let access_phase = phase.clone();
+    let stop_requests = Arc::new(AtomicU64::new(0));
+    let counted_stops = stop_requests.clone();
+    let app = axum::Router::new()
+        .route(
+            "/api/access/session",
+            axum::routing::get(move || async move {
+                match access_phase.load(Ordering::Acquire) {
+                    1 => Err(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+                    5 => Err(axum::http::StatusCode::UNAUTHORIZED),
+                    _ => Ok(axum::Json(session())),
+                }
+            }),
+        )
+        .route(
+            "/api/live/status",
+            axum::routing::get(move || async move {
+                match server_phase.load(Ordering::Acquire) {
+                    1 | 3 => Err(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+                    5 => Err(axum::http::StatusCode::UNAUTHORIZED),
+                    phase => Ok(axum::Json(LiveStatus {
+                        workspace_id: Some("fixture-local".into()),
+                        formats: (phase != 4)
+                            .then(|| FormatStatus {
+                                orientation: Orientation::Horizontal,
+                                frames: if phase == 0 { 30 } else { 60 },
+                                applied_scene: None,
+                                time_seconds: 1.0,
+                                renderer: None,
+                                error: None,
+                                outputs: vec![],
+                                preview_profiles: vec![],
+                                audio_buses: vec![],
+                                audio_sync: vec![],
+                                render_load: Default::default(),
+                            })
+                            .into_iter()
+                            .collect(),
+                        ..Default::default()
+                    })),
+                }
+            }),
+        )
+        .route(
+            "/api/live/stop",
+            axum::routing::post(move || async move {
+                counted_stops.fetch_add(1, Ordering::AcqRel);
+                command_phase.store(3, Ordering::Release);
+                axum::http::StatusCode::GATEWAY_TIMEOUT
+            }),
+        )
+        .route(
+            "/api/workspace",
+            axum::routing::get(|| async { axum::Json(state(0)) }),
+        )
+        .route(
+            "/api/control/state",
+            axum::routing::get(|| async { axum::Json(ControlSnapshot::default()) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut doc, harness) = document_with_session(&endpoint, true);
+    let live = harness.live.get().unwrap();
+    let access = harness.access.get().unwrap();
+    until(&mut doc, || {
+        access.session.peek().is_some()
+            && live.connection.peek().is_none()
+            && live.status.peek().is_some()
+    })
+    .await;
+    let last_status = live.status.peek().clone();
+    phase.store(1, Ordering::Release);
+    until(&mut doc, || access.session.peek().is_none()).await;
+    settle(&mut doc);
+    assert_eq!(*live.status.peek(), last_status);
+    assert!(live.media_controls_disabled());
+    assert!(
+        doc.inner
+            .borrow()
+            .query_selector(".live-notice strong")
+            .unwrap()
+            .is_some()
+    );
+    phase.store(2, Ordering::Release);
+    until(&mut doc, || live.connection.peek().is_none()).await;
+    assert_eq!(live.status.peek().as_ref().unwrap().formats[0].frames, 60);
+    assert!(!live.media_controls_disabled());
+
+    let stop = |doc: &DioxusDocument| {
+        doc.vdom.runtime().in_scope(ScopeId::ROOT, || {
+            live.command(crate::live_client::Action::Stop);
+        });
+    };
+    stop(&doc);
+    assert!(*live.busy.peek(), "the authorized stop should be queued");
+    until(&mut doc, || {
+        !*live.busy.peek() && live.connection.peek().is_some()
+    })
+    .await;
+    assert!(live.running());
+    assert!(live.media_controls_disabled());
+    assert!(
+        live.error
+            .peek()
+            .as_deref()
+            .unwrap()
+            .contains("result is unknown")
+    );
+    stop(&doc);
+    assert!(!*live.busy.peek());
+    phase.store(4, Ordering::Release);
+    until(&mut doc, || live.connection.peek().is_none()).await;
+    assert!(!live.running());
+    assert_eq!(stop_requests.load(Ordering::Acquire), 1);
+    phase.store(5, Ordering::Release);
+    until(&mut doc, || live.status.peek().is_none()).await;
+    assert!(access.session.peek().is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn integration_status_recovers_without_erasing_command_errors() {
+    let revision = Arc::new(AtomicU64::new(1));
+    let server_revision = revision.clone();
+    let app = axum::Router::new()
+        .route(
+            "/api/workspace",
+            axum::routing::get(|| async { axum::Json(state(0)) }),
+        )
+        .route(
+            "/api/control/state",
+            axum::routing::get(move || async move {
+                let revision = server_revision.load(Ordering::Acquire);
+                if revision == 0 {
+                    return Err((
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(
+                            serde_json::json!({"error": "Control status temporarily unavailable"}),
+                        ),
+                    ));
+                }
+                Ok(axum::Json(ControlSnapshot {
+                    workspace_id: Some("fixture-local".into()),
+                    revision,
+                    channels: vec![acheflow_extension_api::integration::Channel {
+                        id: "fixture-channel".into(),
+                        stream_id: None,
+                        extension_id: "fixture".into(),
+                        label: "Fixture".into(),
+                        capabilities: vec![],
+                        constraints: Default::default(),
+                    }],
+                    ..Default::default()
+                }))
+            }),
+        )
+        .route(
+            "/api/control/commands",
+            axum::routing::post(|| async {
+                (
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    axum::Json(serde_json::json!({"error": "Command was rejected"})),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut doc, harness) = document(&endpoint);
+    let control = harness.sync.get().unwrap().control;
+    until(&mut doc, || control.state.peek().is_some()).await;
+    doc.vdom.runtime().in_scope(ScopeId::ROOT, || {
+        control.command(ControlAction::SetClientCapabilities { grants: vec![] });
+    });
+    until(&mut doc, || {
+        control.error.peek().as_deref() == Some("Command was rejected")
+    })
+    .await;
+    revision.store(0, Ordering::Release);
+    let offline_notice = "#fixture-control-notice [role='status']";
+    until(&mut doc, || {
+        control.connection.peek().as_deref() == Some("Control status temporarily unavailable")
+    })
+    .await;
+    assert_eq!(
+        control.error.peek().as_deref(),
+        Some("Command was rejected")
+    );
+    assert!(
+        doc.inner
+            .borrow()
+            .query_selector(offline_notice)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(control.state.peek().as_ref().unwrap().revision, 1);
+    revision.store(2, Ordering::Release);
+    until(&mut doc, || {
+        control.state.peek().as_ref().unwrap().revision == 2
+    })
+    .await;
+    assert!(
+        doc.inner
+            .borrow()
+            .query_selector(offline_notice)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        control.error.peek().as_deref(),
+        Some("Command was rejected")
+    );
+    assert!(
+        doc.inner
+            .borrow()
+            .query_selector("#fixture-control-notice [role='alert']")
+            .unwrap()
+            .is_some()
+    );
+    server.abort();
 }
 
 #[tokio::test]

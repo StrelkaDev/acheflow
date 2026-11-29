@@ -2,7 +2,7 @@
 use crate::output::{self, VideoSpec};
 use acheflow_media_api::{
     MediaCapabilities,
-    live::ENCODED_PREVIEW_SNAPSHOT_FPS,
+    live::{ENCODED_PREVIEW_SNAPSHOT_FPS, PREVIEW_FRAME_ID_HEADER},
     workspace::{Output, Resolution},
 };
 use axum::{
@@ -11,11 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use image::{ImageEncoder, RgbImage};
-use std::{
-    collections::HashMap,
-    process::Stdio,
-    sync::{Arc, Weak},
-};
+use std::{collections::HashMap, process::Stdio, sync::Arc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::{Mutex, watch},
@@ -42,12 +38,12 @@ pub(crate) struct EncodedView {
     cancel: CancellationToken,
     last_request: watch::Sender<Instant>,
     state: watch::Receiver<PreviewState>,
-    png: Mutex<Option<(Weak<RgbImage>, Bytes)>>,
+    png: Mutex<Option<(u64, Bytes)>>,
 }
 
 enum PreviewState {
     Starting,
-    Frame(Arc<RgbImage>),
+    Frame { id: u64, image: Arc<RgbImage> },
     Failed(Instant),
 }
 
@@ -123,24 +119,22 @@ impl EncodedPreviews {
 impl EncodedView {
     pub(crate) async fn response(&self) -> Response {
         let mut png = self.png.lock().await;
-        let image = match &*self.state.borrow() {
+        let (id, image) = match &*self.state.borrow() {
             PreviewState::Starting => return StatusCode::ACCEPTED.into_response(),
             PreviewState::Failed(_) => return StatusCode::BAD_GATEWAY.into_response(),
-            PreviewState::Frame(image) => image.clone(),
+            PreviewState::Frame { id, image } => (*id, image.clone()),
         };
         let (width, height) = image.dimensions();
-        let identity = Arc::downgrade(&image);
-        let bytes =
-            if let Some((_, bytes)) = png.as_ref().filter(|(frame, _)| frame.ptr_eq(&identity)) {
-                bytes.clone()
-            } else {
-                let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || encode_png(&image)).await
-                else {
-                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                };
-                png.replace((identity, bytes.clone()));
-                bytes
+        let bytes = if let Some((_, bytes)) = png.as_ref().filter(|(cached, _)| *cached == id) {
+            bytes.clone()
+        } else {
+            let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || encode_png(&image)).await
+            else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };
+            *png = Some((id, bytes.clone()));
+            bytes
+        };
         let mut response = (
             [
                 (header::CONTENT_TYPE, "image/png"),
@@ -153,6 +147,9 @@ impl EncodedView {
         response
             .headers_mut()
             .insert("x-frame-height", height.into());
+        response
+            .headers_mut()
+            .insert(PREVIEW_FRAME_ID_HEADER, id.into());
         response
     }
 }
@@ -305,7 +302,10 @@ async fn read_frames(
             .map_err(|error| error.to_string())?;
         let image =
             RgbImage::from_raw(size.width, size.height, pixels).expect("matching RGB frame size");
-        state.send_replace(PreviewState::Frame(Arc::new(image)));
+        state.send_replace(PreviewState::Frame {
+            id: crate::live::next_preview_frame_id(),
+            image: Arc::new(image),
+        });
     }
 }
 
@@ -313,6 +313,29 @@ async fn read_frames(
 mod tests {
     use super::*;
     use acheflow_media_api::workspace::{BitrateMode, Orientation};
+
+    #[tokio::test]
+    async fn encoded_snapshots_keep_the_id_of_the_decoded_frame() {
+        let frame = |id| PreviewState::Frame {
+            id,
+            image: Arc::new(RgbImage::new(8, 8)),
+        };
+        let (state, receiver) = watch::channel(frame(1));
+        let view = EncodedView {
+            cancel: CancellationToken::new(),
+            last_request: watch::channel(Instant::now()).0,
+            state: receiver,
+            png: Mutex::new(None),
+        };
+        for expected in ["1", "1", "2"] {
+            if expected == "2" {
+                state.send_replace(frame(2));
+            }
+            let response = view.response().await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[PREVIEW_FRAME_ID_HEADER], expected);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "runs local FFmpeg encode/decode for the installed codecs and devices"]

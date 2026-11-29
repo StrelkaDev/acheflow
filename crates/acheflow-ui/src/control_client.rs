@@ -7,6 +7,7 @@ pub struct ControlClient {
     pub project: Signal<Workspace>,
     pub state: Signal<Option<ControlSnapshot>>,
     pub error: Signal<Option<String>>,
+    pub(crate) connection: Signal<Option<String>>,
     pub extension_errors: Signal<std::collections::BTreeMap<String, String>>,
     pub busy: Signal<bool>,
     pub sync_conflict: Signal<bool>,
@@ -18,6 +19,7 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
         project,
         state: use_signal(|| None),
         error: use_signal(|| None),
+        connection: use_signal(|| None),
         extension_errors: use_signal(std::collections::BTreeMap::new),
         busy: use_signal(|| false),
         sync_conflict: use_signal(|| false),
@@ -39,6 +41,7 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
             client.sync_conflict.set(false);
         }
         client.error.set(None);
+        client.connection.set(None);
         client.extension_errors.write().clear();
         client.busy.set(false);
         *client.request_generation.write() += 1;
@@ -64,8 +67,9 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
                         }
                         Err(error) => {
                             failures = failures.saturating_add(1);
-                            if client.error.peek().as_ref() != Some(&error) {
-                                client.error.set(Some(error));
+                            if client.connection.peek().as_ref() != Some(&error) {
+                                crate::diagnostics::record("warn", "control", &error);
+                                client.connection.set(Some(error));
                             }
                         }
                     }
@@ -96,6 +100,10 @@ impl ControlClient {
             && crate::server_access::identity() == *identity
     }
     pub(crate) fn accept(mut self, snapshot: ControlSnapshot) {
+        if self.connection.peek().is_some() {
+            self.connection.set(None);
+            crate::diagnostics::record("info", "control", "Integration status refreshed");
+        }
         if try_consume_context::<crate::workspace_sync::WorkspaceSync>().is_some() {
             self.state.set(Some(snapshot));
             return;
@@ -414,7 +422,8 @@ pub(crate) async fn fetch(
     workspace: &Workspace,
     command: Option<ControlRequest>,
 ) -> Result<ControlSnapshot, String> {
-    let path = if command.is_some() {
+    let is_command = command.is_some();
+    let path = if is_command {
         "/api/control/commands"
     } else {
         "/api/control/state"
@@ -431,18 +440,38 @@ pub(crate) async fn fetch(
         .send()
         .await
         .map_err(|_| format!("Could not reach the interaction service at {endpoint}. Check the server address and that the server is running."))?;
-    if !response.status().is_success() {
+    let status = response.status();
+    if !status.is_success() {
         let value: serde_json::Value = response.json().await.unwrap_or_default();
         return Err(value["error"]
             .as_str()
             .or_else(|| value["error"]["message"].as_str())
-            .unwrap_or("Interaction command failed")
-            .to_owned());
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if is_command {
+                    "Interaction command failed".into()
+                } else {
+                    format!("Server returned {status}.")
+                }
+            }));
     }
     response
         .json()
         .await
         .map_err(|_| "Invalid interaction service response".into())
+}
+
+#[component]
+pub(crate) fn ConnectionNotice() -> Element {
+    let client = use_context::<ControlClient>();
+    rsx! {
+        if let Some(error)=client.connection.read().as_ref() {
+            p {class:"field-error control-connection-notice",role:"status",
+                strong {"Integration status unavailable. "}
+                "{error}"
+            }
+        }
+    }
 }
 
 #[cfg(test)]

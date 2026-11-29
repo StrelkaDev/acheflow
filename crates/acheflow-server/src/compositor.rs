@@ -64,6 +64,7 @@ impl OutputWorker {
             let _ = task.await;
         }
         self.task = None;
+        crate::output::mark_stopped(&mut self.status.lock().unwrap());
     }
 
     async fn start(
@@ -140,6 +141,16 @@ impl OutputWorker {
 }
 
 impl RunningFormat {
+    pub(crate) async fn stop_output(&mut self, index: usize) -> Result<(), String> {
+        let worker = self
+            .output_workers
+            .iter_mut()
+            .find(|worker| worker.index == index)
+            .ok_or("This destination is unavailable or disabled")?;
+        worker.stop().await;
+        Ok(())
+    }
+
     pub fn has_output(&self, index: usize) -> bool {
         self.output_workers
             .iter()

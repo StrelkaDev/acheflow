@@ -473,6 +473,22 @@ async fn studio_and_chat_readers_get_only_their_granted_state_and_cannot_mutate(
     let chat = paired(&app, &owner, &[P::ChatRead]).await;
     let viewer_token = viewer.token.as_deref().unwrap();
     let chat_token = chat.token.as_deref().unwrap();
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/live/outputs",
+            Some(viewer_token),
+            serde_json::json!({
+                "workspace_id": "fixture", "action": "stop",
+                "output": {"orientation": "horizontal", "index": 0}
+            }),
+            None,
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
     let studio = value(
         call(
             &app,

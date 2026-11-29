@@ -376,16 +376,10 @@ async fn authorize(
             P::ExtensionsRun,
         ]),
         (&Method::PUT, "/api/live/config")
-        | (&Method::POST, "/api/live/start" | "/api/live/format/start") => principal.all(&[
-            P::WorkspaceManage,
-            P::ScenesManage,
-            P::MediaManage,
-            P::ExtensionsConfigure,
-            P::ExtensionsRun,
-        ]),
-        (&Method::DELETE, "/api/live/config") => {
-            principal.all(&[P::WorkspaceManage, P::MediaManage, P::ExtensionsRun])
+        | (&Method::POST, "/api/live/start" | "/api/live/format/start") => {
+            principal.workspace_management()
         }
+        (&Method::DELETE, "/api/live/config") => principal.all(&P::WORKSPACE_DEACTIVATION),
         (&Method::POST, "/api/control/executor") => principal.allows(P::ExtensionsRun),
         (&Method::POST, "/api/control/commands") => {
             let command: ControlRequest =
