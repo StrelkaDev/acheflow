@@ -4,6 +4,22 @@ use crate::{control_client::ControlClient, server_access, server_settings::Actio
 use acheflow_extension_api::{integration::GuestManifest, parts::ExecutionHost};
 use acheflow_media_api::access::Permission as P;
 
+pub(super) fn provider_state(client: ControlClient, id: &str) -> Option<String> {
+    let workspace = client.project.read();
+    client
+        .state
+        .read()
+        .as_ref()
+        .filter(|status| status.workspace_id.as_deref() == Some(workspace.id.as_str()))
+        .and_then(|status| {
+            status
+                .server_providers
+                .iter()
+                .find(|provider| provider.provider == id)
+        })
+        .map(|provider| provider.state.clone())
+}
+
 #[component]
 pub(crate) fn ServerSettings() -> Element {
     let client = use_context::<ControlClient>();
@@ -62,17 +78,7 @@ fn ServerCard(source: String) -> Element {
         .server_integrations
         .get(&manifest.id)
         .cloned();
-    let state = client
-        .state
-        .read()
-        .as_ref()
-        .and_then(|s| {
-            s.server_providers
-                .iter()
-                .find(|p| p.provider == manifest.id)
-        })
-        .map(|p| p.state.clone())
-        .unwrap_or_else(|| "Not configured".into());
+    let state = provider_state(client, &manifest.id).unwrap_or_default();
     let label = match state.as_str() {
         "running" => "Connected",
         "needs_authorization" => "Sign-in required",
@@ -93,7 +99,7 @@ fn ServerCard(source: String) -> Element {
             }
             ActionButton{expanded:Some(expanded()),onclick:move|_|expanded.set(!expanded()),if expanded(){"Close settings"}else{"Account & settings"}}
         }
-        if state=="storage_unavailable" {p{class:"padded form-help",role:"alert","The saved server account could not be opened. Unlock the server’s credential storage, then open Account & settings and choose Save settings to retry. A new sign-in is not required for a temporary storage error."}}
+        if state=="storage_unavailable" {p{class:"padded form-help",role:"alert","The server could not open the saved account. Unlock Keychain on the server, then choose Retry saved account in Account & settings."}}
         if expanded(){div{class:"padded extension-settings",ServerLoad{source}}}
     }}
 }
@@ -247,6 +253,7 @@ fn ServerAuthorization(
     });
     let mut change_account = use_signal(|| false);
     let bound = project.read().server_integrations.contains_key(&id);
+    let needs_sign_in = provider_state(original, &id).as_deref() == Some("needs_authorization");
     let authorize = server_access::allows(P::ExtensionsRun) && (!bound || change_account());
     rsx! {div{class:"server-authorization",
         div{class:"extension-settings-group",h3{"Server features"}
@@ -256,7 +263,10 @@ fn ServerAuthorization(
         if authorize {ClientAuthorization{id,name,server:true}}
         else{
             server_account::ServerAccount{id:id.clone(),offer_authorization:false}
-            if server_access::allows(P::ExtensionsRun){ActionButton{class:"access-text-button",onclick:move |_|change_account.set(true),"Change server account"}}
+            if server_access::allows(P::ExtensionsRun){ActionButton{
+                class:if needs_sign_in {"primary"}else{"access-text-button"},onclick:move |_|change_account.set(true),
+                if needs_sign_in {"Reconnect server account"}else{"Change server account"}
+            }}
             else{p{class:"form-help","Execution permission is required to authorize an account or start/stop collection."}}
         }
     }}

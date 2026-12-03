@@ -186,7 +186,8 @@ accounts remain in their original records until accessed. Native processes seria
 read/modify/write operations with an OS file lock containing no credentials. URL
 slots migrate to the verified server namespace after a recoverable destination
 exists; conflicting accounts are preserved. A process-memory cache and shared
-revision marker avoid repeated OS reads while invalidating records before writes.
+revision marker avoid repeated OS reads. Local writes invalidate the affected
+cached record, while other processes reload their cache when the marker changes.
 Keychain prompt counts depend on signing and access policy, separately from record
 counts. Device-to-server login has its own single container and session lifetime.
 Storage is bounded to 64 slots and 4 MiB per workspace, with the existing 256-KiB
@@ -228,6 +229,10 @@ preserves the previous usable binding. The temporary authorization session is
 cleared after saving. **Save server settings** updates public parameters; changing
 the application Client ID requires reauthorization. **Stop collecting** preserves
 the account. **Disconnect server account** stops it and removes its credential slot.
+When the server asks for sign-in, choose **Reconnect server account**. Reauthorizing
+the same account preselects its existing channel during review. If the server cannot
+open its credential storage, unlock Keychain on the server and choose **Retry saved
+account** to retry using the stored credentials and settings.
 macOS has the OS vault adapter; other native server platforms fail closed until
 their adapter is implemented.
 

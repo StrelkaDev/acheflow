@@ -15,6 +15,12 @@ struct Cache {
     records: Records,
     labels: std::collections::BTreeMap<String, String>,
 }
+impl Cache {
+    fn record_mutation(&mut self, revision: Vec<u8>, service: &str, key: &str) -> bool {
+        self.revision = revision;
+        self.records.remove(&(service.into(), key.into())) == Some(None)
+    }
+}
 fn cache() -> &'static std::sync::Mutex<Cache> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -38,8 +44,11 @@ impl System {
         }
         Ok(())
     }
-    fn invalidate(&self) -> Result<(), String> {
+    fn invalidate(&self, service: &str, key: &str) -> Result<bool, String> {
         use std::io::Write;
+        // Discard entries invalidated by other processes before keeping our
+        // unrelated cached entries across this process's own write.
+        self.refresh()?;
         let mut revision = [0u8; 16];
         getrandom::getrandom(&mut revision)
             .map_err(|_| "Credential cache revision is unavailable.")?;
@@ -56,9 +65,7 @@ impl System {
         let mut cache = cache()
             .lock()
             .map_err(|_| "Credential cache unavailable.")?;
-        cache.records.clear();
-        cache.revision = revision.to_vec();
-        Ok(())
+        Ok(cache.record_mutation(revision.to_vec(), service, key))
     }
     fn label_workspace(&self, key: &str, label: &str) -> Result<(), String> {
         use security_framework::item::{
@@ -94,10 +101,11 @@ impl System {
             return;
         }
         if let Ok(mut cache) = cache().lock() {
-            if cache.records.len() >= 64 {
+            let record = (service.into(), key.into());
+            if cache.records.len() >= 64 && !cache.records.contains_key(&record) {
                 cache.records.clear();
             }
-            cache.records.insert((service.into(), key.into()), value);
+            cache.records.insert(record, value);
         }
     }
 }
@@ -122,17 +130,18 @@ impl Backend for System {
         Ok(value)
     }
     fn write(&self, service: &str, key: &str, bytes: &[u8]) -> Result<(), String> {
-        self.invalidate()?;
+        let new_container = self.invalidate(service, key)?;
         security_framework::passwords::set_generic_password(service, key, bytes)
             .map_err(|_| "System credential storage could not save this account.")?;
         self.remember(service, key, Some(bytes.to_vec()));
-        if service == super::store::WORKSPACE_SERVICE {
+        if new_container && service == super::store::WORKSPACE_SERVICE {
             let label = cache()
                 .lock()
                 .ok()
                 .and_then(|cache| cache.labels.get(key).cloned());
             if let Some(label) = label {
-                self.label_workspace(key, &label)?;
+                // Metadata access cannot invalidate the saved credentials.
+                let _ = self.label_workspace(key, &label);
             }
         }
         Ok(())
@@ -148,7 +157,7 @@ impl Backend for System {
         {
             return Ok(());
         }
-        self.invalidate()?;
+        self.invalidate(service, key)?;
         let result = match security_framework::passwords::delete_generic_password(service, key) {
             Ok(()) => Ok(()),
             Err(error) if error.code() == -25300 => Ok(()),
@@ -215,12 +224,33 @@ pub(super) fn name_workspace(key: &str, label: &str) -> Result<(), String> {
         return Ok(());
     }
     with_store(|system| {
-        system.label_workspace(key, label)?;
-        cache()
+        let previous = cache()
             .lock()
             .map_err(|_| "Credential cache unavailable.")?
             .labels
             .insert(key.into(), label.into());
+        // Even when metadata access is denied, keep using the stable slot.
+        if previous.as_deref() != Some(label) {
+            let _ = system.label_workspace(key, label);
+        }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_mutation_evicts_only_the_record_being_changed() {
+        let mut cache = Cache::default();
+        let changed = ("fixture".into(), "one".into());
+        let other = ("fixture".into(), "two".into());
+        cache.records.insert(changed.clone(), Some(vec![1]));
+        cache.records.insert(other.clone(), Some(vec![2]));
+        cache.record_mutation(vec![3], &changed.0, &changed.1);
+        assert_eq!(cache.revision, vec![3]);
+        assert!(!cache.records.contains_key(&changed));
+        assert_eq!(cache.records.get(&other), Some(&Some(vec![2])));
+    }
 }

@@ -53,6 +53,12 @@ pub(super) fn ServerAccount(
         .get(&key)
         .and_then(|s| s.credential_revision().map(|_| s.account_id()));
     let binding = client.project.read().server_integrations.get(&id).cloned();
+    let saved_channel = binding
+        .as_ref()
+        .filter(|binding| account.as_deref() == Some(binding.account_id.as_str()))
+        .map(|binding| binding.channel_id.clone());
+    let storage_unavailable = super::server_settings::provider_state(client, &id).as_deref()
+        == Some("storage_unavailable");
     let channels: Vec<_> = client
         .state
         .read()
@@ -132,7 +138,10 @@ pub(super) fn ServerAccount(
     };
     let configure = Callback::new({
         let id = id.clone();
-        move |enabled: bool| {
+        move |(enabled, saved_config): (bool, Option<BTreeMap<String, String>>)| {
+            if *busy.peek() {
+                return;
+            }
             let actor = scope();
             let id = id.clone();
             busy.set(true);
@@ -157,7 +166,7 @@ pub(super) fn ServerAccount(
                             workspace_id: actor.0.clone(),
                             expected_revision: workspace.revision,
                             enabled,
-                            config: actor.2.clone(),
+                            config: saved_config.clone().unwrap_or_else(|| actor.2.clone()),
                         })
                         .timeout(std::time::Duration::from_secs(15))
                         .send()
@@ -178,7 +187,11 @@ pub(super) fn ServerAccount(
                             .write()
                             .server_integrations
                             .insert(id, connected.binding);
-                        message.set("Server integration settings saved.".into());
+                        message.set(if saved_config.is_some() {
+                            "Retry requested. Check the server account status.".into()
+                        } else {
+                            "Server integration settings saved.".into()
+                        });
                     }
                     Err(reason) => error.set(reason),
                 }
@@ -228,7 +241,10 @@ pub(super) fn ServerAccount(
         if !expanded() {
             p {class:"form-help","Save this independently authorized account on the server to collect shared chat."}
             if account.is_none() {p {class:"form-help","Sign in to the server account above, then save it here."}}
-            ActionButton {id:"server-account-review",class:"access-text-button",disabled:busy() || !can_execute || account.is_none(),expanded:Some(false),onclick:move |_|expanded.set(true),"Connect this account to the server…"}
+            ActionButton {id:"server-account-review",class:"access-text-button",disabled:busy() || !can_execute || account.is_none(),expanded:Some(false),onclick:move |_|{
+                channel.set(saved_channel.clone().unwrap_or_default());
+                expanded.set(true);
+            },if binding.is_some() {"Review renewed authorization…"}else{"Connect this account to the server…"}}
         }
         if expanded() {
         p {class:"form-help","The server will verify and store a copy of your account credentials, including refresh tokens and application secrets needed for renewal. Its administrator can access them. Only connect to a server you trust."}
@@ -243,8 +259,17 @@ pub(super) fn ServerAccount(
         }
         }
         if let Some(binding)=binding {div {class:"server-account-current",h3{"Collection"}p {class:"form-help","{binding.account_id} · Channel {binding.channel_id}"}
-            div{class:"extension-action-row",ActionButton{class:"primary",disabled:busy(),onclick:move |_|configure.call(binding.enabled),"Save settings"}
-            ActionButton{disabled:busy()||!can_execute,onclick:move |_|configure.call(!binding.enabled),if binding.enabled{"Stop collecting"}else{"Start collecting"}}ActionButton {class:"access-text-button",disabled:busy()||!can_execute,onclick:disconnect,"Disconnect server account"}}}}
+            div{class:"extension-action-row",
+                if storage_unavailable && binding.enabled && can_execute {
+                    ActionButton {class:"primary",disabled:busy(),onclick:{
+                        let config = binding.config.clone();
+                        move |_| configure.call((true, Some(config.clone())))
+                    },"Retry saved account"}
+                }
+                ActionButton{class:if storage_unavailable {"access-text-button"}else{"primary"},disabled:busy(),onclick:move |_|configure.call((binding.enabled,None)),"Save settings"}
+                ActionButton{disabled:busy()||!can_execute,onclick:move |_|configure.call((!binding.enabled,None)),if binding.enabled{"Stop collecting"}else{"Start collecting"}}
+                ActionButton {class:"access-text-button",disabled:busy()||!can_execute,onclick:disconnect,"Disconnect server account"}
+            }}}
         if !message.read().is_empty() {p {class:"form-help",role:"status","{message}"}}
         if !error.read().is_empty() {p {class:"field-error",role:"alert","{error}"}}
     }}
@@ -295,6 +320,7 @@ mod interaction_tests {
     #[derive(Default)]
     struct Harness {
         access: Cell<Option<server_access::AccessState>>,
+        bound: bool,
     }
     fn app() -> Element {
         let harness = use_context::<Rc<Harness>>();
@@ -308,6 +334,16 @@ mod interaction_tests {
                 .entry("vklive".into())
                 .or_default()
                 .enabled = true;
+            if harness.bound {
+                p.server_integrations.insert(
+                    "vklive".into(),
+                    ServerIntegration {
+                        account_id: "123".into(),
+                        channel_id: "saved-channel".into(),
+                        ..Default::default()
+                    },
+                );
+            }
             p
         });
         let access = server_access::AccessState {
@@ -420,6 +456,32 @@ mod interaction_tests {
         doc.handle_ui_event(UiEvent::KeyUp(event));
         settle(doc);
     }
+    #[tokio::test]
+    async fn reauthorization_prefills_the_existing_channel_but_still_requires_trust() {
+        let harness = Rc::new(Harness {
+            bound: true,
+            ..Default::default()
+        });
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(app).with_root_context(harness),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        settle(&mut doc);
+        activate(&mut doc, "#server-account-review");
+        let matches = |doc: &DioxusDocument, selector| {
+            doc.inner
+                .borrow()
+                .query_selector(selector)
+                .unwrap()
+                .is_some()
+        };
+        assert!(matches(&doc, "input[value='saved-channel']"));
+        assert!(matches(&doc, "#server-account-submit[disabled]"));
+        activate(&mut doc, "#server-account-trust");
+        assert!(matches(&doc, "#server-account-submit:not([disabled])"));
+    }
+
     #[tokio::test]
     async fn copying_requires_review_channel_and_explicit_trust_and_never_renders_credentials() {
         let harness = Rc::new(Harness::default());
