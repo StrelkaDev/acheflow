@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use crate::project::Workspace;
 use acheflow_media_api::server_workspace::{ImportWorkspace, WorkspaceState};
 use dioxus_native::prelude::*;
@@ -89,13 +90,13 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
         ]
         .into_iter()
         .all(crate::server_access::allows);
-    rsx! {section {class:"panel server-workspace-card",div {class:"panel-heading",div {h3 {"Saved on the server"}p {if let Some(summary)=state.read().as_ref().and_then(|s|s.summary.as_ref()) {"{summary.name}"}else if state.read().is_some(){"No workspace saved yet"}else{"Loading server workspace…"}}}
-            if let Some(state)=state.read().as_ref(){span {class:"badge","Revision {state.revision}"}}
+    rsx! {section {class:"panel server-workspace-card",div {class:"panel-heading",div {h3 {{tr("Saved on the server")}}p {if let Some(summary)=state.read().as_ref().and_then(|s|s.summary.as_ref()) {"{summary.name}"}else if state.read().is_some(){{tr("No workspace saved yet")}}else{{tr("Loading server workspace…")}}}}
+            if let Some(state)=state.read().as_ref(){span {class:"badge",{trf("Revision {0}", &[&state.revision])}}}
         }
         div {class:"padded",
-            p {class:"form-help","Save this local workspace on the connected server. Your local copy and account authorizations stay on this device. Nothing starts automatically."}
+            p {class:"form-help",{tr("Save this local workspace on the connected server. Your local copy and account authorizations stay on this device. Nothing starts automatically.")}}
             if let Some(review)=pending.read().as_ref(){
-                p {"Save ‘{review.workspace.name}’ as the server workspace? This replaces its saved configuration."}
+                p {{trf("Save ‘{0}’ as the server workspace? This replaces its saved configuration.", &[&review.workspace.name])}}
                 div {class:"row",crate::server_settings::ActionButton {class:"primary",disabled:busy(),onclick:move |_|{
                     let Some(review)=pending.peek().clone()else{return;};let owner=target();busy.set(true);error.set(String::new());
                     spawn(async move {
@@ -111,11 +112,11 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
                         }
                         pending.set(None);busy.set(false);
                     });
-                },if busy(){"Saving…"}else{"Save to server"}}
-                crate::server_settings::ActionButton {disabled:busy(),onclick:move |_|pending.set(None),"Cancel"}}
-            }else {div {class:"row",crate::server_settings::ActionButton {disabled:busy() || !allowed,onclick:move |_|{if let Some(state)=state.peek().as_ref(){pending.set(Some(Pending {workspace:project.peek().clone(),revision:state.revision}));notice.set(String::new());}},"Save this workspace to server"}}}
-            if !error.read().is_empty(){p {role:"alert",class:"field-error","{error}"}}
-            if !notice.read().is_empty(){p {role:"status",class:"form-help","{notice}"}}
+                },if busy(){{tr("Saving…")}}else{{tr("Save to server")}}}
+                crate::server_settings::ActionButton {disabled:busy(),onclick:move |_|pending.set(None),{tr("Cancel")}}}
+            }else {div {class:"row",crate::server_settings::ActionButton {disabled:busy() || !allowed,onclick:move |_|{if let Some(state)=state.peek().as_ref(){pending.set(Some(Pending {workspace:project.peek().clone(),revision:state.revision}));notice.set(String::new());}},{tr("Save this workspace to server")}}}}
+            if !error.read().is_empty(){p {role:"alert",class:"field-error",{tr_text(error())}}}
+            if !notice.read().is_empty(){p {role:"status",class:"form-help",{tr_text(notice())}}}
         }
     }}
 }

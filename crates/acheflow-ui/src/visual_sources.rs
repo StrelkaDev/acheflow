@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use crate::{
     code_editor::{CodeEditor, CodeKind},
     control_client::ControlClient,
@@ -60,25 +61,25 @@ pub(crate) fn AddSourceOptions(
         .map(|s| s.source_types.clone())
         .unwrap_or_default();
     rsx! {
-        div{id:"source-types",class:"source-types",role:"group","aria-label":"Source type",
-            button{disabled:!server_connected,onclick:move |_|on_rtmp.call(()),strong{"RTMP"}span{"Incoming stream with a stream key"}}
+        div{id:"source-types",class:"source-types",role:"group","aria-label":tr("Source type"),
+            button{disabled:!server_connected,onclick:move |_|on_rtmp.call(()),strong{"RTMP"}span{{tr("Incoming stream with a stream key")}}}
             button{id:"add-srt-source",disabled:!server_connected||!srt_available,onclick:move |_|on_srt.call(()),strong{"SRT"}
-                span {if !server_connected {"Connect to a server"} else if checking_srt {"Checking FFmpeg…"} else if !srt_available {"Needs an SRT-capable FFmpeg"} else {"Incoming MPEG-TS over UDP"}}
+                span {if !server_connected {{tr("Connect to a server")}} else if checking_srt {{tr("Checking FFmpeg…")}} else if !srt_available {{tr("Needs an SRT-capable FFmpeg")}} else {{tr("Incoming MPEG-TS over UDP")}}}
             }
             {camera_choices}
             {microphone_choices}
-            button{id:"add-chat-source",onclick:move |_|{add(project,SourceKind::Chat(ChatSource::default()),"Chat".into());on_added.call(());},onkeydown:move |event|{if activates(&event){event.prevent_default();add(project,SourceKind::Chat(ChatSource::default()),"Chat".into());on_added.call(());}},strong{"Chat"}span{"Chat overlay"}}
+            button{id:"add-chat-source",onclick:move |_|{add(project,SourceKind::Chat(ChatSource::default()),"Chat".into());on_added.call(());},onkeydown:move |event|{if activates(&event){event.prevent_default();add(project,SourceKind::Chat(ChatSource::default()),"Chat".into());on_added.call(());}},strong{{tr("Chat")}}span{{tr("Chat overlay")}}}
             for definition in source_types {
                 {
                     let name=definition.source_type.name.clone();
                     let kind=SourceKind::Extension(ExtensionSource{extension_id:definition.extension_id.clone(),type_id:definition.source_type.id.clone(),..Default::default()});
                     let label = name.clone();
-                    rsx!{button{onclick:move |_|{add(project,kind.clone(),name.clone());on_added.call(());},strong{"{label}"}span{"Extension source"}}}
+                    rsx!{button{onclick:move |_|{add(project,kind.clone(),name.clone());on_added.call(());},strong{"{label}"}span{{tr("Extension source")}}}}
                 }
             }
         }
         if server_connected && !srt_available && !checking_srt {
-            div {class:"source-types-footer",button {onclick:move |_|on_refresh_ffmpeg.call(()),"Refresh FFmpeg"}}
+            div {class:"source-types-footer",button {onclick:move |_|on_refresh_ffmpeg.call(()),{tr("Refresh FFmpeg")}}}
         }
     }
 }
@@ -90,13 +91,13 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
     rsx! {
         for source in project.read().sources.iter().filter(|s|!s.kind.is_media_input()).cloned().collect::<Vec<_>>() {
             section{key:"visual-{source.id}",class:"panel",
-                div{class:"panel-heading",button{id:"toggle-visual-{source.id}",class:"destination-toggle",onkeydown:move |event|{if activates(&event){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2{"{source.name}"}}span{class:"badge",if matches!(source.kind,SourceKind::Chat(_)){"Chat overlay"}else{"Extension source"}}crate::source_settings::RemoveSource {project,source_id:source.id}}
+                div{class:"panel-heading",button{id:"toggle-visual-{source.id}",class:"destination-toggle",onkeydown:move |event|{if activates(&event){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2{"{source.name}"}}span{class:"badge",if matches!(source.kind,SourceKind::Chat(_)){{tr("Chat overlay")}}else{{tr("Extension source")}}}crate::source_settings::RemoveSource {project,source_id:source.id}}
                 div{style:if expanded.read().contains(&source.id){"display:block"}else{"display:none"},
                 crate::source_settings::SourceCaptureActions {source:source.clone()}
                 div{class:"form-grid",
                     crate::source_settings::SourceName {project,source_id:source.id,value:source.name.clone()}
-                    NumberField{label:"Initial layer width",value:source.resolution.width,min:16,max:1920,step:2,change:move|v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewWidth(v))}
-                    NumberField{label:"Initial layer height",value:source.resolution.height,min:16,max:1080,step:2,change:move|v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewHeight(v))}
+                    NumberField{label:tr("Initial layer width"),value:source.resolution.width,min:16,max:1920,step:2,change:move|v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewWidth(v))}
+                    NumberField{label:tr("Initial layer height"),value:source.resolution.height,min:16,max:1080,step:2,change:move|v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewHeight(v))}
                 }
                 match source.kind {
                     SourceKind::Chat(_)=>rsx!{
@@ -105,13 +106,13 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
                     SourceKind::Extension(settings)=>{
                         let definition=snapshot.as_ref().and_then(|s|s.source_types.iter().find(|t|t.extension_id==settings.extension_id&&t.source_type.id==settings.type_id)).cloned();
                         rsx!{div{class:"padded",
-                            p{class:"form-help","This source receives visual documents from its enabled extension. Save overlay settings to update that instance."}
+                            p{class:"form-help",{tr("This source receives visual documents from its enabled extension. Save overlay settings to update that instance.")}}
                             if let Some(definition)=definition {
                                 for setting in definition.source_type.settings {
-                                    {let key=setting.id.clone();let value=settings.settings.get(&key).cloned().unwrap_or_default();rsx!{div{class:"field",span{"{setting.label}"}input{"aria-label":setting.label,value,maxlength:setting.max_length,oninput:move|event|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.settings.insert(key.clone(),event.value());})}}}}
+                                    {let key=setting.id.clone();let value=settings.settings.get(&key).cloned().unwrap_or_default();rsx!{div{class:"field",span{{tr_text(&setting.label)}}input{"aria-label":setting.label,value,maxlength:setting.max_length,oninput:move|event|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.settings.insert(key.clone(),event.value());})}}}}
                                 }
                             }
-                            CodeEditor{label:"Source CSS",kind:CodeKind::Css,value:settings.css,change:move|v|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.css=v;})}
+                            CodeEditor{label:tr("Source CSS"),kind:CodeKind::Css,value:settings.css,change:move|v|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.css=v;})}
                         }}
                     },
                     SourceKind::Rtmp | SourceKind::Srt { .. } | SourceKind::Camera { .. } | SourceKind::Microphone { .. }=>rsx!{}
@@ -145,22 +146,22 @@ pub(crate) fn ChatSettings(project: Signal<Workspace>, source_id: u32) -> Elemen
         .map(|s| s.channels.clone())
         .unwrap_or_default();
     rsx! {                         div{class:"padded",
-        p{class:"form-help","Chat settings · {source.name}. Changes affect every scene layer using this source. Layer CSS controls placement; chat CSS styles messages."}
-        button{class:if preview.read().contains(&source_id){"primary"}else{""},"aria-pressed":preview.read().contains(&source_id).to_string(),onclick:move |_|{let mut selected=preview.write();if !selected.remove(&source_id){selected.insert(source_id);}},if preview.read().contains(&source_id){"Hide test messages"}else{"Show test messages"}}
-        p{class:"form-help","Test messages appear only in scene previews. They are never sent to channels or live output."}
+        p{class:"form-help",{trf("Chat settings · {0}. Changes affect every scene layer using this source. Layer CSS controls placement; chat CSS styles messages.", &[&source.name])}}
+        button{class:if preview.read().contains(&source_id){"primary"}else{""},"aria-pressed":preview.read().contains(&source_id).to_string(),onclick:move |_|{let mut selected=preview.write();if !selected.remove(&source_id){selected.insert(source_id);}},if preview.read().contains(&source_id){{tr("Hide test messages")}}else{{tr("Show test messages")}}}
+        p{class:"form-help",{tr("Test messages appear only in scene previews. They are never sent to channels or live output.")}}
         div{class:"form-grid",
-            NumberField{label:"Maximum messages",value:settings.max_messages,min:1,max:50,step:1,change:move|v|edit_chat(project,source_id,|s|s.max_messages=v)}
-            NumberField{label:"Display time (ms)",value:settings.lifetime_ms as u32,min:1000,max:3600000,step:1000,change:move|v|edit_chat(project,source_id,|s|s.lifetime_ms=u64::from(v))}
-            NumberField{label:"Appear duration (ms)",value:settings.enter_ms as u32,min:0,max:10000,step:50,change:move|v|edit_chat(project,source_id,|s|s.enter_ms=u64::from(v))}
-            NumberField{label:"Disappear duration (ms)",value:settings.exit_ms as u32,min:0,max:10000,step:50,change:move|v|edit_chat(project,source_id,|s|s.exit_ms=u64::from(v))}
+            NumberField{label:tr("Maximum messages"),value:settings.max_messages,min:1,max:50,step:1,change:move|v|edit_chat(project,source_id,|s|s.max_messages=v)}
+            NumberField{label:tr("Display time (ms)"),value:settings.lifetime_ms as u32,min:1000,max:3600000,step:1000,change:move|v|edit_chat(project,source_id,|s|s.lifetime_ms=u64::from(v))}
+            NumberField{label:tr("Appear duration (ms)"),value:settings.enter_ms as u32,min:0,max:10000,step:50,change:move|v|edit_chat(project,source_id,|s|s.enter_ms=u64::from(v))}
+            NumberField{label:tr("Disappear duration (ms)"),value:settings.exit_ms as u32,min:0,max:10000,step:50,change:move|v|edit_chat(project,source_id,|s|s.exit_ms=u64::from(v))}
         }
-        div{class:"row",span{"Channels"}button{class:if settings.channels.is_empty(){"primary"}else{""},"aria-pressed":settings.channels.is_empty().to_string(),onclick:move |_|edit_chat(project,source_id,|s|s.channels.clear()),"All channels"}
+        div{class:"row",span{{tr("Channels")}}button{class:if settings.channels.is_empty(){"primary"}else{""},"aria-pressed":settings.channels.is_empty().to_string(),onclick:move |_|edit_chat(project,source_id,|s|s.channels.clear()),{tr("All channels")}}
             for channel in channels.clone() {
                 {let key=channel.key();let selected=settings.channels.contains(&key);rsx!{button{"aria-pressed":selected.to_string(),class:if selected{"primary"}else{""},onclick:move |_|edit_chat(project,source_id,|s|{if s.channels.contains(&key){s.channels.retain(|k|k!=&key)}else{s.channels.push(key.clone());}}),"{channel.label}"}}}
             }
         }
-        p{class:"form-help","Selectors: .chat, .chat-message, .chat-author, .chat-body, .chat-platform, .entering, .leaving, .broadcaster, .moderator. Use --chat-enter-duration and --chat-exit-duration with your keyframes."}
-        CodeEditor{label:"Chat source CSS",kind:CodeKind::Css,value:settings.css,change:move|v|edit_chat(project,source_id,|s|s.css=v)}
+        p{class:"form-help",{tr("Selectors: .chat, .chat-message, .chat-author, .chat-body, .chat-platform, .entering, .leaving, .broadcaster, .moderator. Use --chat-enter-duration and --chat-exit-duration with your keyframes.")}}
+        CodeEditor{label:tr("Chat source CSS"),kind:CodeKind::Css,value:settings.css,change:move|v|edit_chat(project,source_id,|s|s.css=v)}
     } }
 }
 

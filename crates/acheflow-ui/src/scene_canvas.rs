@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text};
 use crate::{
     layer_editor::LayerTarget,
     live_client::LiveClient,
@@ -619,16 +620,16 @@ pub(crate) fn HistoryControls(
     let blocked =
         (!undo && timeline.next(false).is_some()) || (!redo && timeline.next(true).is_some());
     rsx! {
-        div {class:"row", role:"group","aria-label":"Scene history",
+        div {class:"row", role:"group","aria-label":tr("Scene history"),
             onkeydown:move |event:KeyboardEvent| {
                 if let Some(redo)=history_shortcut(&event) {
                     event.prevent_default();
                     step_history(project,history,redo);
                 }
             },
-            crate::server_settings::ActionButton {disabled:!undo,onclick:move |_|step_history(project,history,false),"Undo"}
-            crate::server_settings::ActionButton {disabled:!redo,onclick:move |_|step_history(project,history,true),"Redo"}
-            if blocked {span {class:"form-help",role:"status","History conflicts with the current scene."}}
+            crate::server_settings::ActionButton {disabled:!undo,onclick:move |_|step_history(project,history,false),{tr("Undo")}}
+            crate::server_settings::ActionButton {disabled:!redo,onclick:move |_|step_history(project,history,true),{tr("Redo")}}
+            if blocked {span {class:"form-help",role:"status",{tr("History conflicts with the current scene.")}}}
         }
     }
 }
@@ -707,10 +708,10 @@ pub(crate) fn Canvas(
                     event.prevent_default();event.stop_propagation();
                     begin_drag(event,mounted,dragging,selection,DragStart::new(scene_id,&layer,layer_bounds(&layer,metrics.peek().get(index).copied()),&base,DragKind::Move));
                 }},
-                div {class:"layer-label",span {{p.sources.iter().find(|s|s.id==layer.source_id).map(|s|s.name.clone()).unwrap_or_else(||"Missing source".into())}}small {if state.as_ref().and_then(|s|s.sources.iter().find(|s|s.id==layer.source_id)).is_some_and(|s|s.connected){"RTMP connected"}else{"Waiting for RTMP"}}}
+                div {class:"layer-label",span {{p.sources.iter().find(|s|s.id==layer.source_id).map(|s|s.name.clone()).unwrap_or_else(||tr("Missing source").into())}}small {if state.as_ref().and_then(|s|s.sources.iter().find(|s|s.id==layer.source_id)).is_some_and(|s|s.connected){{tr("RTMP connected")}}else{{tr("Waiting for RTMP")}}}}
                 if editable && selection()==Some(layer.id) {for corner in Corner::ALL {
                     {let source_aspect=source_aspect(&p,state.as_ref(),layer.source_id); rsx! {
-                    button {class:format!("resize-handle {}",corner.class()),"aria-label":corner.label(),title:corner.label(),
+                    button {class:format!("resize-handle {}",corner.class()),"aria-label":tr(corner.label()),title:tr(corner.label()),
                         onmousedown:{let layer=layer.clone();let scene_id=scene.id;let base=base.clone();move |event:MouseEvent| {
                             event.prevent_default();event.stop_propagation();
                             let mut start=DragStart::new(scene_id,&layer,layer_bounds(&layer,metrics.peek().get(index).copied()),&base,DragKind::Resize(corner));
@@ -723,8 +724,8 @@ pub(crate) fn Canvas(
             }
         }}}
     }
-        if let Some(error)=diagnostic.read().as_ref(){pre {class:"code-error",role:"alert","{error}"}}
-        if empty.is_none(){p {class:"form-help","No scene selected"}}else if empty==Some(true){p {class:"form-help","Empty scene"}}
+        if let Some(error)=diagnostic.read().as_ref(){pre {class:"code-error",role:"alert",{tr_text(error)}}}
+        if empty.is_none(){p {class:"form-help",{tr("No scene selected")}}}else if empty==Some(true){p {class:"form-help",{tr("Empty scene")}}}
         p {class:"form-help","{base.width} × {base.height} / {orientation.label()}"}}}
 }
 fn finish_drag(

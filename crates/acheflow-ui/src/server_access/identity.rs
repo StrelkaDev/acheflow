@@ -1,4 +1,5 @@
 use super::*;
+use crate::localization::{tr, tr_text};
 use acheflow_media_api::access::ProfileRequest;
 
 #[component]
@@ -178,26 +179,26 @@ pub(super) fn Identity(project: Signal<Workspace>) -> Element {
         return rsx! {};
     };
     rsx! {section {class:"access-card access-identity",
-        div {class:"access-card-heading",span {class:"access-eyebrow","YOUR IDENTITY"}h3 {"Your profile & devices"}p {"Link your own devices to keep the same identity. Each device keeps its own permissions."}}
+        div {class:"access-card-heading",span {class:"access-eyebrow",{tr("YOUR IDENTITY")}}h3 {{tr("Your profile & devices")}}p {{tr("Link your own devices to keep the same identity. Each device keeps its own permissions.")}}}
         div {class:"access-connect-form",
-            label {class:"field",span {"Your name"}input {r#type:"text",maxlength:80,value:name(),oninput:move|e|{dirty.set(true);name.set(e.value());}}}
-            ActionButton {class:"access-text-button",disabled:busy() || !dirty() || name.read().trim().is_empty(),onclick:save,"Save name"}
+            label {class:"field",span {{tr("Your name")}}input {r#type:"text",maxlength:80,value:name(),oninput:move|e|{dirty.set(true);name.set(e.value());}}}
+            ActionButton {class:"access-text-button",disabled:busy() || !dirty() || name.read().trim().is_empty(),onclick:save,{tr("Save name")}}
         }
-        for device in devices.read().clone() {div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}"}p {"{role_name(&device.permissions)}"}if device.id==session.device.id {span {class:"access-this-device","This device"}}}
-            if device.id!=session.device.id {ActionButton {class:"access-revoke",disabled:busy(),onclick:move |_|remove(device.id.clone()),"Remove"}}
+        for device in devices.read().clone() {div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}"}p {"{role_name(&device.permissions)}"}if device.id==session.device.id {span {class:"access-this-device",{tr("This device")}}}}
+            if device.id!=session.device.id {ActionButton {class:"access-revoke",disabled:busy(),onclick:move |_|remove(device.id.clone()),{tr("Remove")}}}
         }}
         if let Some(value)=code.read().clone() {
-            div {class:"access-invitation-ready",h4 {"Connect your other device"}p {"Enter this code on your own phone or computer. It links to your profile with this device’s current access."}
-                div {class:"access-invitation-code",input {r#type:if show(){"text"}else{"password"},readonly:true,value,"aria-label":"One-time device link code"}
-                    ActionButton {class:"access-text-button",onclick:move |_|show.set(!show()),if show(){"Hide"}else{"Show"}}
+            div {class:"access-invitation-ready",h4 {{tr("Connect your other device")}}p {{tr("Enter this code on your own phone or computer. It links to your profile with this device’s current access.")}}
+                div {class:"access-invitation-code",input {r#type:if show(){"text"}else{"password"},readonly:true,value,"aria-label":tr("One-time device link code")}
+                    ActionButton {class:"access-text-button",onclick:move |_|show.set(!show()),if show(){{tr("Hide")}}else{{tr("Show")}}}
                 }
-                ActionButton {class:"primary",onclick:move |_|{let value=code.peek().clone();if let Some(value)=value {spawn(async move {if let Some(client)=clipboard {if client.copy_text(value).await {copied.set(true);}}else{error.set("Select the code to copy it.".into());}});}},if copied(){"Copied ✓"}else{"Copy device link"}}
-                p {class:"access-footnote","Single use · 10 minutes. Your linked devices share your identity and future personal account access. Only use this for devices you own."}
-                ActionButton {class:"access-text-button",onclick:move |_|code.set(None),"Close"}
+                ActionButton {class:"primary",onclick:move |_|{let value=code.peek().clone();if let Some(value)=value {spawn(async move {if let Some(client)=clipboard {if client.copy_text(value).await {copied.set(true);}}else{error.set("Select the code to copy it.".into());}});}},if copied(){{tr("Copied ✓")}}else{{tr("Copy device link")}}}
+                p {class:"access-footnote",{tr("Single use · 10 minutes. Your linked devices share your identity and future personal account access. Only use this for devices you own.")}}
+                ActionButton {class:"access-text-button",onclick:move |_|code.set(None),{tr("Close")}}
             }
         } else {
-            div {class:"access-invite-footer",ActionButton {id:"access-link-device",class:"primary",disabled:busy() || session.device.permissions.is_empty(),onclick:link,"Link my other device"}p {"Same profile · this device’s current access"}}
+            div {class:"access-invite-footer",ActionButton {id:"access-link-device",class:"primary",disabled:busy() || session.device.permissions.is_empty(),onclick:link,{tr("Link my other device")}}p {{tr("Same profile · this device’s current access")}}}
         }
-        if !error.read().is_empty() {div {class:"access-error",role:"alert","{error}"}}
+        if !error.read().is_empty() {div {class:"access-error",role:"alert",{tr_text(error())}}}
     }}
 }

@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text};
 use crate::{
     project::{Orientation, Workspace},
     scene_canvas::{SceneHistory, history_shortcut, step_history},
@@ -58,7 +59,7 @@ pub fn SpatialViewport(
         pressed.set(false);
     };
     rsx! {div{class:if camera_preview{"spatial-stage camera-stage"}else{"spatial-stage editor-stage"},tabindex:0,
-        role:"region","aria-label":if camera_preview{"Active camera preview"}else{"3D scene editor"},
+        role:"region","aria-label":if camera_preview{tr("Active camera preview")}else{tr("3D scene editor")},
         onmounted:move|e|handle.set(e.data().downcast::<NodeHandle>().cloned()),
         oncontextmenu:move|e|{if !camera_preview{e.prevent_default();}},
         onpointerdown:move|e|{
@@ -144,9 +145,9 @@ pub fn SpatialViewport(
             }
         },
         crate::scene_preview::ScenePreview{project,scene_id,orientation,diagnostic,placeholders:true,editor:if camera_preview{None}else{Some(view)}}
-        if !camera_preview {div{class:"stage-caption",if view.read().perspective{"PERSPECTIVE"}else{"ORTHOGRAPHIC"}}}
+        if !camera_preview {div{class:"stage-caption",if view.read().perspective{{tr("PERSPECTIVE")}}else{{tr("ORTHOGRAPHIC")}}}}
         if !camera_preview {div{class:"stage-axis-legend",span{class:"axis-x","X"}span{class:"axis-y","Y"}span{class:"axis-z","Z"}}}
         if drag.read().is_some(){div{class:"spatial-drag-shield"}}
-        if let Some(error)=diagnostic.read().as_ref(){pre{class:"stage-error",role:"alert","{error}"}}
+        if let Some(error)=diagnostic.read().as_ref(){pre{class:"stage-error",role:"alert",{tr_text(error)}}}
     }}
 }

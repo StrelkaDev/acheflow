@@ -1,5 +1,6 @@
 //! Save an independently authorized server account; device accounts stay separate.
 use super::*;
+use crate::localization::{tr, tr_text, trf};
 use crate::{server_access, server_settings::ActionButton};
 use acheflow_media_api::{
     access::Permission as P, server_provider::*, server_workspace::WorkspaceState,
@@ -237,41 +238,41 @@ pub(super) fn ServerAccount(
         return rsx! {};
     }
     rsx! {section {class:"server-account-connect",
-        if offer_authorization {h4 {"Save server authorization"}
+        if offer_authorization {h4 {{tr("Save server authorization")}}
         if !expanded() {
-            p {class:"form-help","Save this independently authorized account on the server to collect shared chat."}
-            if account.is_none() {p {class:"form-help","Sign in to the server account above, then save it here."}}
+            p {class:"form-help",{tr("Save this independently authorized account on the server to collect shared chat.")}}
+            if account.is_none() {p {class:"form-help",{tr("Sign in to the server account above, then save it here.")}}}
             ActionButton {id:"server-account-review",class:"access-text-button",disabled:busy() || !can_execute || account.is_none(),expanded:Some(false),onclick:move |_|{
                 channel.set(saved_channel.clone().unwrap_or_default());
                 expanded.set(true);
-            },if binding.is_some() {"Review renewed authorization…"}else{"Connect this account to the server…"}}
+            },if binding.is_some() {{tr("Review renewed authorization…")}}else{{tr("Connect this account to the server…")}}}
         }
         if expanded() {
-        p {class:"form-help","The server will verify and store a copy of your account credentials, including refresh tokens and application secrets needed for renewal. Its administrator can access them. Only connect to a server you trust."}
-        if let Some(account)=account {p {class:"form-help","Selected server account: {account}"}
-            label {class:"field",span {"Shared chat channel ID"}input {r#type:"text",maxlength:128,value:channel(),disabled:busy(),oninput:move|e|channel.set(e.value())}}
+        p {class:"form-help",{tr("The server will verify and store a copy of your account credentials, including refresh tokens and application secrets needed for renewal. Its administrator can access them. Only connect to a server you trust.")}}
+        if let Some(account)=account {p {class:"form-help",{trf("Selected server account: {0}", &[&account])}}
+            label {class:"field",span {{tr("Shared chat channel ID")}}input {r#type:"text",maxlength:128,value:channel(),disabled:busy(),oninput:move|e|channel.set(e.value())}}
             if !channels.is_empty() {div {class:"row",for (value,label) in channels {ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|channel.set(value.clone()),"{label}"}}}}
-            p {class:"form-help","Use the exact channel ID shown by the extension. Only chat reading is granted to the server; sending and moderation require separate permission."}
-            ActionButton {id:"server-account-trust",class:if trusted(){"access-permission selected"}else{"access-permission"},pressed:Some(trusted()),disabled:busy(),onclick:move |_|trusted.set(!trusted()),span {class:"access-check",if trusted(){"✓"}}span {"I trust this server to store and use this account."}}
-            ActionButton {id:"server-account-submit",class:"primary",disabled:busy() || !trusted() || channel.read().trim().is_empty(),onclick:connect,if busy(){"Checking account…"}else{"Connect account to server"}}
-        } else {p {class:"form-help","Sign in to the server account above, then save it here."}}
-        ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{expanded.set(false);trusted.set(false);},"Cancel"}
+            p {class:"form-help",{tr("Use the exact channel ID shown by the extension. Only chat reading is granted to the server; sending and moderation require separate permission.")}}
+            ActionButton {id:"server-account-trust",class:if trusted(){"access-permission selected"}else{"access-permission"},pressed:Some(trusted()),disabled:busy(),onclick:move |_|trusted.set(!trusted()),span {class:"access-check",if trusted(){"✓"}}span {{tr("I trust this server to store and use this account.")}}}
+            ActionButton {id:"server-account-submit",class:"primary",disabled:busy() || !trusted() || channel.read().trim().is_empty(),onclick:connect,if busy(){{tr("Checking account…")}}else{{tr("Connect account to server")}}}
+        } else {p {class:"form-help",{tr("Sign in to the server account above, then save it here.")}}}
+        ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{expanded.set(false);trusted.set(false);},{tr("Cancel")}}
         }
         }
-        if let Some(binding)=binding {div {class:"server-account-current",h3{"Collection"}p {class:"form-help","{binding.account_id} · Channel {binding.channel_id}"}
+        if let Some(binding)=binding {div {class:"server-account-current",h3{{tr("Collection")}}p {class:"form-help",{trf("{0} · Channel {1}", &[&binding.account_id, &binding.channel_id])}}
             div{class:"extension-action-row",
                 if storage_unavailable && binding.enabled && can_execute {
                     ActionButton {class:"primary",disabled:busy(),onclick:{
                         let config = binding.config.clone();
                         move |_| configure.call((true, Some(config.clone())))
-                    },"Retry saved account"}
+                    },{tr("Retry saved account")}}
                 }
-                ActionButton{class:if storage_unavailable {"access-text-button"}else{"primary"},disabled:busy(),onclick:move |_|configure.call((binding.enabled,None)),"Save settings"}
-                ActionButton{disabled:busy()||!can_execute,onclick:move |_|configure.call((!binding.enabled,None)),if binding.enabled{"Stop collecting"}else{"Start collecting"}}
-                ActionButton {class:"access-text-button",disabled:busy()||!can_execute,onclick:disconnect,"Disconnect server account"}
+                ActionButton{class:if storage_unavailable {"access-text-button"}else{"primary"},disabled:busy(),onclick:move |_|configure.call((binding.enabled,None)),{tr("Save settings")}}
+                ActionButton{disabled:busy()||!can_execute,onclick:move |_|configure.call((!binding.enabled,None)),if binding.enabled{{tr("Stop collecting")}}else{{tr("Start collecting")}}}
+                ActionButton {class:"access-text-button",disabled:busy()||!can_execute,onclick:disconnect,{tr("Disconnect server account")}}
             }}}
-        if !message.read().is_empty() {p {class:"form-help",role:"status","{message}"}}
-        if !error.read().is_empty() {p {class:"field-error",role:"alert","{error}"}}
+        if !message.read().is_empty() {p {class:"form-help",role:"status",{tr_text(message())}}}
+        if !error.read().is_empty() {p {class:"field-error",role:"alert",{tr_text(error())}}}
     }}
 }
 pub(super) fn require_secure(endpoint: &str) -> Result<(), String> {

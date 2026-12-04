@@ -1,4 +1,5 @@
 //! Main-thread routing for desktop activation; browser navigation is separate.
+use crate::localization::{tr, tr_text};
 use acheflow_client::catalog::ClientCatalog;
 use acheflow_extension_api::forwarding::{ForwardLink, ForwardRecipient};
 use acheflow_launcher::{Activation, ActivationError, Inbox, Request};
@@ -128,5 +129,5 @@ pub(crate) fn provide(
 
 #[component]
 pub(crate) fn Notice(mut value: Signal<String>) -> Element {
-    rsx! {if !value().is_empty(){div{class:"panel activation-notice",role:"alert",span{"{value}"}button{r#type:"button","aria-label":"Dismiss link message",onclick:move|_|value.set(String::new()),"Dismiss"}}}}
+    rsx! {if !value().is_empty(){div{class:"panel activation-notice",role:"alert",span{{tr_text(value())}}button{r#type:"button","aria-label":tr("Dismiss link message"),onclick:move|_|value.set(String::new()),{tr("Dismiss")}}}}}
 }

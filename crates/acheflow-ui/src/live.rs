@@ -1,6 +1,7 @@
 use crate::fps::FrameRateInput;
 use crate::layer_editor::LayerEditor;
 use crate::live_client::{Action, LiveClient, LiveNotice};
+use crate::localization::{tr, tr_text, trf};
 use crate::media::{EncoderPicker, FfmpegStatus, use_capabilities};
 use crate::project::{Orientation, Output, OutputProtocol, Resolution, Workspace};
 use crate::scene_canvas::Canvas;
@@ -43,7 +44,7 @@ pub fn Live(
     use_context_provider(|| crate::visual_sources::ChatPreview(preview));
     rsx! {div {class:"live-root",
         nav {class:"subnav",for name in ["Analytics","Sources","Scenes","Mixer","Studio","Chat","Interactive","Settings"] {
-            button {class:if tab()==name {"selected"}else{""},onclick:move |_|{separate.set(None);tab.set(name);},"{name}"}
+            button {class:if tab()==name {"selected"}else{""},onclick:move |_|{separate.set(None);tab.set(name);},{tr(name)}}
         }}
         {workspace_notices}
         LiveNotice {}
@@ -78,7 +79,7 @@ pub fn Live(
 #[component]
 pub(crate) fn StandaloneChat(running: bool) -> Element {
     if running {
-        rsx! {p{class:"form-help chat-docked-notice","Chat is docked beside the workspace while live."}}
+        rsx! {p{class:"form-help chat-docked-notice",{tr("Chat is docked beside the active broadcast.")}}}
     } else {
         rsx! {crate::interaction::ChatPanel {}}
     }
@@ -122,9 +123,9 @@ fn Analytics() -> Element {
     rsx! {
         crate::interaction::Notice {}
         crate::interaction::Audience {}
-        div {class:"page-heading",div {h1 {"Analytics"}p {"Server media worker counters"}}span {class:"badge",if client.running(){"Running"}else{"Idle"}}}
+        div {class:"page-heading",div {h1 {{tr("Analytics")}}p {{tr("Server media worker counters")}}}span {class:"badge",if client.running(){{tr("Running")}}else{{tr("Idle")}}}}
         div {class:"stats",for (label,value) in [("CONNECTED SOURCES",sources.to_string()),("RENDERED FRAMES",rendered.to_string()),("STREAMING OUTPUTS",outputs.to_string()),("ENCODED FRAMES",encoded.to_string())] {
-            div {class:"stat",span {class:"stat-label","{label}"}strong {"{value}"}span {class:"stat-detail","Reported by server"}}
+            div {class:"stat",span {class:"stat-label",{tr(label)}}strong {"{value}"}span {class:"stat-detail",{tr("Reported by server")}}}
         }}
         crate::traffic::TrafficCharts {}
     }
@@ -187,7 +188,7 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
     };
     let activated = state.as_ref().is_some_and(|status| status.activated);
     rsx! {
-        div {class:"page-heading",h1 {"Sources"}button {id:"add-source",class:"primary",disabled:full,"aria-expanded":picking().to_string(),"aria-controls":"source-types",onclick:move |_|{
+        div {class:"page-heading",h1 {{tr("Sources")}}button {id:"add-source",class:"primary",disabled:full,"aria-expanded":picking().to_string(),"aria-controls":"source-types",onclick:move |_|{
             let opening=!picking();
             picking.set(opening);
             camera_picker.set(false);
@@ -196,7 +197,7 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
                 *refresh_microphones.write()+=1;
                 capabilities.restart();
             }
-        },if picking(){"Close source types"}else{"+ Add source"}}}
+        },if picking(){{tr("Close source types")}}else{{tr("+ Add source")}}}}
         if picking() && !full {
             crate::visual_sources::AddSourceOptions{
                 project,server_connected:connected(),srt_available,checking_srt,
@@ -242,24 +243,24 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
         }
         div {class:"source-actions row",
             if !activated && Action::Apply.allowed() {
-                button {disabled:client.media_controls_disabled(),onclick:move |_|client.command(Action::Apply),"Activate workspace sources"}
+                button {disabled:client.media_controls_disabled(),onclick:move |_|client.command(Action::Apply),{tr("Activate workspace sources")}}
             }
             if Action::Deactivate.allowed() {
-                button {disabled:client.media_controls_disabled() || !activated,onclick:move |_|client.command(Action::Deactivate),"Deactivate sources"}
+                button {disabled:client.media_controls_disabled() || !activated,onclick:move |_|client.command(Action::Deactivate),{tr("Deactivate sources")}}
             }
-            span {class:"form-help",if let Some(state)=client.status.read().as_ref(){"RTMP listener: {state.rtmp_address}"}}
+            span {class:"form-help",if let Some(state)=client.status.read().as_ref(){{trf("RTMP listener: {0}", &[&state.rtmp_address])}}}
         }
-        if project.read().sources.is_empty(){div {class:"panel empty-state",h3 {"No sources yet"}p {"Add a source to make it available in scenes."}}}
+        if project.read().sources.is_empty(){div {class:"panel empty-state",h3 {{tr("No sources yet")}}p {{tr("Add a source to make it available in scenes.")}}}}
         for source in project.read().sources.iter().filter(|s|s.kind.is_video_input()).cloned().collect::<Vec<_>>() {
             {
             let srt = matches!(source.kind, acheflow_media_api::visual::SourceKind::Srt { .. });
             let camera = matches!(source.kind, acheflow_media_api::visual::SourceKind::Camera { .. });
             let input = state.as_ref().and_then(|s|s.sources.iter().find(|i|i.id==source.id));
-            let key_label = if srt {"SRT passphrase"}else{"RTMP stream key"};
+            let key_label = if srt {tr("SRT passphrase")}else{tr("RTMP stream key")};
             rsx!{section {key:"{source.id}",class:"panel",
                 div {class:"panel-heading",button{class:"destination-toggle",onkeydown:move |event|{if !event.is_auto_repeating() && (event.key()==Key::Named(NamedKey::Enter) || event.key()==Key::Character(" ".into())){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2 {"{source.name}"}}
-                    span {class:"badge",if camera {"Camera"} else if srt {"SRT"} else {"RTMP"}}
-                    span {class:"badge",if srt && !srt_available {"Unavailable"} else if input.is_some_and(|s|s.connected){"Connected"}else if input.is_some_and(|s|s.error.is_some()){"Source error"}else if input.is_some(){"Waiting for input"}else{"Inactive"}}
+                    span {class:"badge",if camera {{tr("Camera")}} else if srt {"SRT"} else {"RTMP"}}
+                    span {class:"badge",if srt && !srt_available {{tr("Unavailable")}} else if input.is_some_and(|s|s.connected){{tr("Connected")}}else if input.is_some_and(|s|s.error.is_some()){{tr("Source error")}}else if input.is_some(){{tr("Waiting for input")}}else{{tr("Inactive")}}}
                     crate::source_settings::OpenSourcePreview {source_id:source.id}
                     crate::source_settings::RemoveSource {project,source_id:source.id}
                 }
@@ -270,51 +271,51 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
                 div {class:"form-grid",
                     crate::source_settings::SourceName {project,source_id:source.id,value:source.name.clone()}
                     if let acheflow_media_api::visual::SourceKind::Srt { port } = source.kind {
-                        NumberField {label:"UDP port",value:u32::from(port),min:1024,max:65535,step:1,change:move |port|{if let Some(s)=project.write().sources.iter_mut().find(|s|s.id==source.id){s.kind=acheflow_media_api::visual::SourceKind::Srt{port:port as u16};}}}
+                        NumberField {label:tr("UDP port"),value:u32::from(port),min:1024,max:65535,step:1,change:move |port|{if let Some(s)=project.write().sources.iter_mut().find(|s|s.id==source.id){s.kind=acheflow_media_api::visual::SourceKind::Srt{port:port as u16};}}}
                         if let Ok(url) = client.srt_url(port) {
-                            div {class:"field",span {"Publisher URL"},code{"{url}"},button {onclick:move |_|{
+                            div {class:"field",span {{tr("Publisher URL")}},code{"{url}"},button {onclick:move |_|{
                                 let connection=project.peek().sources.iter().find(|s|s.id==source.id).and_then(|s| {
                                     let mut url=reqwest::Url::parse(&url).ok()?;
                                     url.query_pairs_mut().append_pair("pbkeylen","16").append_pair("passphrase",&s.key);
                                     Some(url.to_string())
                                 });
                                 if let Some(connection)=connection {spawn(async move {client.copy_text(connection).await;});}
-                            },"Copy URL with passphrase"}}
+                            },{tr("Copy URL with passphrase")}}}
                         }
                     } else if !camera {
-                        Field {label:"RTMP ingest URL",value:source.url.clone(),change:move |v|{if let Some(s)=project.write().sources.iter_mut().find(|s|s.id==source.id){s.url=v;}}}
+                        Field {label:tr("RTMP ingest URL"),value:source.url.clone(),change:move |v|{if let Some(s)=project.write().sources.iter_mut().find(|s|s.id==source.id){s.url=v;}}}
                     }
                     if !camera {
-                    Field {label:key_label,secret:true,value:source.key.clone(),change:move |v|{if let Some(s)=project.write().sources.iter_mut().find(|s|s.id==source.id){s.key=v;}}}
-                    div {class:"field",button {onclick:move |_|{let key=project.peek().sources.iter().find(|s|s.id==source.id).map(|s|s.key.clone());if let Some(key)=key {spawn(async move {if client.copy_text(key).await {copied.set(Some(source.id));}});}},if copied()==Some(source.id){"Copied"}else if srt {"Copy passphrase"}else{"Copy stream key"}}button {onclick:move |_|{if let Some(s)=project.write().sources.iter_mut().find(|s|s.id==source.id){s.key=crate::project::new_token();copied.set(None);}},"Generate new key"}}
+                    Field {label:tr(key_label),secret:true,value:source.key.clone(),change:move |v|{if let Some(s)=project.write().sources.iter_mut().find(|s|s.id==source.id){s.key=v;}}}
+                    div {class:"field",button {onclick:move |_|{let key=project.peek().sources.iter().find(|s|s.id==source.id).map(|s|s.key.clone());if let Some(key)=key {spawn(async move {if client.copy_text(key).await {copied.set(Some(source.id));}});}},if copied()==Some(source.id){{tr("Copied")}}else if srt {{tr("Copy passphrase")}}else{{tr("Copy stream key")}}}button {onclick:move |_|{if let Some(s)=project.write().sources.iter_mut().find(|s|s.id==source.id){s.key=crate::project::new_token();copied.set(None);}},{tr("Generate new key")}}}
                     }
                     if camera && expanded.read().contains(&source.id) {
                         CameraSettings{project,source_id:source.id,inventory:camera_inventory,refresh:refresh_cameras}
                     }
                     if let Some(size)=source.camera_mode_resolution() {
-                        div {class:"field",span {"Offline preview size"}
+                        div {class:"field",span {{tr("Offline preview size")}}
                             div {class:"readonly-field","{size.width} × {size.height}"}
                         }
                     } else {
-                        NumberField {label:"Offline preview width",value:source.resolution.width,min:16,max:((1920*1080/source.resolution.height.max(1)).min(3840)/2)*2,step:2,change:move |v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewWidth(v))}
-                        NumberField {label:"Offline preview height",value:source.resolution.height,min:16,max:((1920*1080/source.resolution.width.max(1)).min(3840)/2)*2,step:2,change:move |v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewHeight(v))}
+                        NumberField {label:tr("Offline preview width"),value:source.resolution.width,min:16,max:((1920*1080/source.resolution.height.max(1)).min(3840)/2)*2,step:2,change:move |v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewWidth(v))}
+                        NumberField {label:tr("Offline preview height"),value:source.resolution.height,min:16,max:((1920*1080/source.resolution.width.max(1)).min(3840)/2)*2,step:2,change:move |v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewHeight(v))}
                     }
                 }
                 crate::source_settings::SourceCaptureActions {source:source.clone()}
                 if let Some(input)=input {
                     div {class:"source-footer",
-                        span {"Decoded frames: {input.frames}"}
+                        span {{trf("Decoded frames: {0}", &[&input.frames])}}
                         if let Some((width,height))=input.width.zip(input.height) {
-                            span {"Incoming: {width} × {height}" if let Some(fps)=input.fps {" / {fps:.2} FPS"}}
+                            span {{trf("Incoming: {0} × {1}", &[&width, &height])} if let Some(fps)=input.fps {" / {fps:.2} FPS"}}
                         }
-                        if !camera {span {if input.audio{"Audio received"}else{"No audio received"}}}
-                        for track in &input.audio_tracks {span {"Track {track.track_id}: {track.codec} / {track.sample_rate} Hz / {track.channels} ch · ",if track.active {"receiving"}else{"waiting"}}}
+                        if !camera {span {if input.audio{{tr("Audio received")}}else{{tr("No audio received")}}}}
+                        for track in &input.audio_tracks {span {{trf("Track {0}: {1} / {2} Hz / {3} ch · ", &[&track.track_id, &track.codec, &track.sample_rate, &track.channels])},if track.active {{tr("receiving")}}else{{tr("waiting")}}}}
                     }
-                    if let Some(error)=input.error.as_ref(){p {class:"field-error padded","{error}"}}
+                    if let Some(error)=input.error.as_ref(){p {class:"field-error padded",{tr_text(error)}}}
                 }
                 div {class:"panel-note",
-                    if camera {"The offline test pattern follows the selected capture mode. Auto uses the manual preview size."}
-                    else {"Offline preview dimensions only size the test pattern while no video is available."}
+                    if camera {{tr("The offline test pattern follows the selected capture mode. Auto uses the manual preview size.")}}
+                    else {{tr("Offline preview dimensions only size the test pattern while no video is available.")}}
                 }
                 }
             }}
@@ -422,21 +423,21 @@ fn CameraChoices(
                 let opening=!open();
                 open.set(opening);
                 if opening && !loading {*refresh.write()+=1;}
-            },strong{"Camera"}span{"Local video capture"}}
+            },strong{{tr("Camera")}}span{{tr("Local video capture")}}}
             if open() {
                 div {class:"camera-device-list",
-                    if loading && devices.is_empty() {p {class:"form-help","Detecting cameras…"}}
-                    else if let Some(Err(error))=snapshot.as_ref() {p {class:"field-error","{error}"}}
-                    else if devices.is_empty() {p {class:"form-help","No cameras detected on the server."}}
+                    if loading && devices.is_empty() {p {class:"form-help",{tr("Detecting cameras…")}}}
+                    else if let Some(Err(error))=snapshot.as_ref() {p {class:"field-error",{tr_text(error)}}}
+                    else if devices.is_empty() {p {class:"form-help",{tr("No cameras detected on the server.")}}}
                     for (index, camera) in devices.iter().enumerate() {
                         {
                             let added=camera_assigned(&project.read(), &camera.id, None);
                             let label=camera_name(devices,index);
                             let camera=camera.clone();
-                            rsx!{button{key:"{camera.id}",disabled:loading||added,onclick:move |_|on_add.call(camera.clone()),"{label}",if added{span{"Already added"}}}}
+                            rsx!{button{key:"{camera.id}",disabled:loading||added,onclick:move |_|on_add.call(camera.clone()),"{label}",if added{span{{tr("Already added")}}}}}
                         }
                     }
-                    button{disabled:loading,onclick:move |_| *refresh.write()+=1,"Refresh cameras"}
+                    button{disabled:loading,onclick:move |_| *refresh.write()+=1,{tr("Refresh cameras")}}
                 }
             }
         }
@@ -491,7 +492,7 @@ fn CameraSettings(
     let active = devices.iter().position(|device| device.id == device_id);
     let device_value = active
         .map(|index| camera_name(devices, index))
-        .unwrap_or_else(|| "Saved camera unavailable".into());
+        .unwrap_or_else(|| tr("Saved camera unavailable").into());
     let device_options = devices
         .iter()
         .enumerate()
@@ -501,13 +502,13 @@ fn CameraSettings(
     let modes = active
         .map(|index| devices[index].modes.as_slice())
         .unwrap_or_default();
-    let mut mode_options = vec![("Auto".to_owned(), None)];
+    let mut mode_options = vec![(tr("Auto").to_owned(), None)];
     for mode in modes {
-        let label = format!("{} × {} · {:.2} fps", mode.width, mode.height, mode.fps());
+        let label = format!("{} × {} · {:.2} FPS", mode.width, mode.height, mode.fps());
         let label = if mode_options.iter().any(|(choice, _)| *choice == label) {
-            format!(
-                "{label} ({}/{} s)",
-                mode.duration_value, mode.duration_scale
+            trf(
+                "{0} ({1}/{2} s)",
+                &[&label, &mode.duration_value, &mode.duration_scale],
             )
         } else {
             label
@@ -518,7 +519,7 @@ fn CameraSettings(
         .iter()
         .find(|(_, choice)| *choice == mode)
         .map(|(label, _)| label.clone())
-        .unwrap_or_else(|| "Saved mode unavailable".into());
+        .unwrap_or_else(|| tr("Saved mode unavailable").into());
     let mode_device_id = device_id.clone();
     let mirror_device_id = device_id.clone();
     let device_labels = device_options
@@ -532,10 +533,10 @@ fn CameraSettings(
     rsx! {
         div {class:"field",
             if loading {
-                span {"Camera device"}
-                p {class:"form-help","Detecting cameras…"}
+                span {{tr("Camera device")}}
+                p {class:"form-help",{tr("Detecting cameras…")}}
             } else {
-                crate::extension_panel::PanelSelect {label:"Camera device",value:device_value,options:device_labels,onselect:move |label:String|{
+                crate::extension_panel::PanelSelect {label:tr("Camera device"),value:device_value,options:device_labels,onselect:move |label:String|{
                     let Some((_, next))=device_options.iter().find(|(choice, _)| *choice==label) else {return};
                     if camera_assigned(&project.peek(), next, Some(source_id)) {return;}
                     if let Some(source)=project.write().sources.iter_mut().find(|source|source.id==source_id)
@@ -545,29 +546,29 @@ fn CameraSettings(
                         *mode=None;
                     }
                 }}
-                if let Some(Err(error))=snapshot.as_ref(){span{class:"field-error","{error}"}}
+                if let Some(Err(error))=snapshot.as_ref(){span{class:"field-error",{tr_text(error)}}}
             }
-            button{disabled:loading,onclick:move |_| *refresh.write()+=1,"Refresh cameras"}
+            button{disabled:loading,onclick:move |_| *refresh.write()+=1,{tr("Refresh cameras")}}
         }
         if loading {
-            div{class:"field",span{"Capture mode"},p{class:"form-help","Reading camera modes…"}}
+            div{class:"field",span{{tr("Capture mode")}},p{class:"form-help",{tr("Reading camera modes…")}}}
         } else {
-            crate::extension_panel::PanelSelect {label:"Capture mode",value:mode_value,options:mode_labels,onselect:move |label:String|{
+            crate::extension_panel::PanelSelect {label:tr("Capture mode"),value:mode_value,options:mode_labels,onselect:move |label:String|{
                 let Some((_, next))=mode_options.iter().find(|(choice, _)| *choice==label) else {return};
                 crate::source_settings::change_camera_settings(project, source_id, &mode_device_id, |mode, _| *mode = *next);
             }}
         }
         div {class:"field",
-            span{"Mirror horizontally"}
+            span{{tr("Mirror horizontally")}}
             button{
                 class:if mirrored {"selected"}else{""},
-                role:"switch","aria-label":"Mirror horizontally","aria-checked":mirrored.to_string(),
+                role:"switch","aria-label":tr("Mirror horizontally"),"aria-checked":mirrored.to_string(),
                 onclick:move |_|{
                     crate::source_settings::change_camera_settings(project, source_id, &mirror_device_id, |_, mirrored| {
                         *mirrored = !*mirrored;
                     });
                 },
-                if mirrored {"On"} else {"Off"}
+                if mirrored {{tr("On")}} else {{tr("Off")}}
             }
         }
     }
@@ -579,7 +580,7 @@ fn Settings(mut project: Signal<Workspace>) -> Element {
     let snapshot = capabilities.read().clone();
     let available = snapshot.as_ref().and_then(|r| r.as_ref().ok()).cloned();
     rsx! {
-        div {class:"page-heading",div {h1 {"Stream settings"}p {"Separate canvases and outputs for each format."}}}
+        div {class:"page-heading",div {h1 {{tr("Stream settings")}}p {{tr("Separate canvases and outputs for each format.")}}}}
         FfmpegStatus {capabilities,refresh}
         crate::video_preview::PreviewRate {}
         for orientation in Orientation::ALL {StreamSettings {key:"{orientation.label()}",project,orientation,capabilities:available.clone()}}
@@ -625,22 +626,22 @@ fn StreamSettings(
         ["720x1280", "1080x1920", "1440x2560", "2160x3840"]
     };
     rsx! {section {class:"panel",
-        div {class:"panel-heading",h2 {"{orientation.label()}"}span {class:"badge","FFmpeg"}}
+        div {class:"panel-heading",h2 {{tr(orientation.label())}}span {class:"badge","FFmpeg"}}
         div {class:"form-grid",
-            Choice {label:"Base canvas",value:format!("{}x{}",stream.base.width,stream.base.height),choices:sizes.into_iter().map(String::from).collect(),change:move |v:String|{if let Some(r)=resolution(&v){project.write().resize_base(orientation,r);}}}
-            NumberField {label:"Base width",value:stream.base.width,change:move |v:u32|{if (16..=7680).contains(&v) && v.is_multiple_of(2){let mut r=project.read().stream(orientation).base.clone();r.width=v;project.write().resize_base(orientation,r);}}}
-            NumberField {label:"Base height",value:stream.base.height,change:move |v:u32|{if (16..=7680).contains(&v) && v.is_multiple_of(2){let mut r=project.read().stream(orientation).base.clone();r.height=v;project.write().resize_base(orientation,r);}}}
+            Choice {label:tr("Base canvas"),value:format!("{}x{}",stream.base.width,stream.base.height),choices:sizes.into_iter().map(String::from).collect(),change:move |v:String|{if let Some(r)=resolution(&v){project.write().resize_base(orientation,r);}}}
+            NumberField {label:tr("Base width"),value:stream.base.width,change:move |v:u32|{if (16..=7680).contains(&v) && v.is_multiple_of(2){let mut r=project.read().stream(orientation).base.clone();r.width=v;project.write().resize_base(orientation,r);}}}
+            NumberField {label:tr("Base height"),value:stream.base.height,change:move |v:u32|{if (16..=7680).contains(&v) && v.is_multiple_of(2){let mut r=project.read().stream(orientation).base.clone();r.height=v;project.write().resize_base(orientation,r);}}}
             FrameRateInput {value:stream.fps,change:move |v|project.write().stream_mut(orientation).fps=v}
         }
         if saved.is_some() {
             div {class:"row padded",
-                button {disabled:running || busy || !can_save_canvas, onclick:move |_|client.save_format_settings(orientation, canvas_edit.clone()),"Save canvas and FPS"}
+                button {disabled:running || busy || !can_save_canvas, onclick:move |_|client.save_format_settings(orientation, canvas_edit.clone()),{tr("Save canvas and FPS")}}
             }
         }
         if running {
-            p {class:"form-help", "Stop this format in Studio to save its canvas or change its destination list."}
+            p {class:"form-help", {tr("Stop this format in Studio to save its canvas or change its destination list.")}}
         }
-        div {class:"panel-heading",h2 {"Restream outputs"}button {class:"primary",disabled:running || busy || !can_add_output,onclick:move |_|{let size=project.read().stream(orientation).base.clone();project.write().stream_mut(orientation).outputs.push(Output{ protocol: Default::default(),name:"New destination".into(),url:String::new(),key:String::new(),resolution:size,quality:"Standard".into(),codec:"h264".into(),encoder:None,bitrate_kbps:4500, bitrate_mode: Default::default(),keyframe_interval_secs:2,enabled:true,audio:Default::default()});expanded.set(Some(project.peek().stream(orientation).outputs.len()-1));},"+ Output"}}
+        div {class:"panel-heading",h2 {{tr("Restream outputs")}}button {class:"primary",disabled:running || busy || !can_add_output,onclick:move |_|{let size=project.read().stream(orientation).base.clone();project.write().stream_mut(orientation).outputs.push(Output{ protocol: Default::default(),name:"New destination".into(),url:String::new(),key:String::new(),resolution:size,quality:"Standard".into(),codec:"h264".into(),encoder:None,bitrate_kbps:4500, bitrate_mode: Default::default(),keyframe_interval_secs:2,enabled:true,audio:Default::default()});expanded.set(Some(project.peek().stream(orientation).outputs.len()-1));},{tr("+ Output")}}}
         for (index,out) in stream.outputs.iter().enumerate() {
             {
                 let saved_output = saved.as_ref().and_then(|saved| saved.outputs.get(index));
@@ -653,9 +654,9 @@ fn StreamSettings(
                     button {class:"destination-toggle","aria-expanded":(expanded()==Some(index)).to_string(),onclick:move |_|expanded.set(if expanded()==Some(index){None}else{Some(index)}),
                         span {if expanded()==Some(index){"▾"}else{"▸"}} strong {"{out.name}"}
                     }
-                    span {class:"destination-summary","{out.resolution.width} × {out.resolution.height} · {out.bitrate_mode.label()} · {out.bitrate_kbps} kbps"}
+                    span {class:"destination-summary",{trf("{0} × {1} · {2} · {3} kbps", &[&out.resolution.width, &out.resolution.height, &out.bitrate_mode.label(), &out.bitrate_kbps])}}
                     span {class:"badge","{out.protocol.label()}"}
-                    span {class:"badge",if is_new {"Unsaved"} else if previous_enabled {"Enabled"}else{"Disabled"}}
+                    span {class:"badge",if is_new {{tr("Unsaved")}} else if previous_enabled {{tr("Enabled")}}else{{tr("Disabled")}}}
                     button {disabled:running || busy || !can_edit_list,onclick:move |_|{
                         expanded.set(None);
                         if is_saved {
@@ -663,7 +664,7 @@ fn StreamSettings(
                         } else {
                             project.write().stream_mut(orientation).outputs.remove(index);
                         }
-                    },"Remove"}
+                    },{tr("Remove")}}
                 }
                 if expanded()==Some(index) {
                     {
@@ -675,8 +676,8 @@ fn StreamSettings(
                         let can_save = is_saved && sync.is_some_and(|sync| sync.changed_output_profile(target).is_some());
                         let profile = OutputProfile::of(out);
                         rsx! {div {class:"form-grid",
-                    Field {label:"Destination",value:out.name.clone(),change:move |v|project.write().stream_mut(orientation).outputs[index].name=v}
-                    Choice {label:"Output protocol",value:out.protocol.label().to_owned(),
+                    Field {label:tr("Destination"),value:out.name.clone(),change:move |v|project.write().stream_mut(orientation).outputs[index].name=v}
+                    Choice {label:tr("Output protocol"),value:out.protocol.label().to_owned(),
                         choices:OutputProtocol::ALL.into_iter().map(|protocol|protocol.label().to_owned()).collect(),
                         change:move |value:String| {
                             let Some(protocol)=OutputProtocol::ALL.into_iter().find(|protocol|protocol.label()==value) else {return};
@@ -693,19 +694,19 @@ fn StreamSettings(
                             }
                         }
                     }
-                    Field {label:url_label,value:out.url.clone(),change:move |v|project.write().stream_mut(orientation).outputs[index].url=v}
-                    Field {label:key_label,secret:true,value:out.key.clone(),change:move |v|project.write().stream_mut(orientation).outputs[index].key=v}
+                    Field {label:tr(url_label),value:out.url.clone(),change:move |v|project.write().stream_mut(orientation).outputs[index].url=v}
+                    Field {label:tr(key_label),secret:true,value:out.key.clone(),change:move |v|project.write().stream_mut(orientation).outputs[index].key=v}
                     if out.protocol==OutputProtocol::Srt {
-                        p {class:"form-help","SRT caller · MPEG-TS. Enter srt://host:port. Optional URL settings: latency in microseconds and streamid."}
+                        p {class:"form-help",{tr("SRT caller · MPEG-TS. Enter srt://host:port. Optional URL settings: latency in microseconds and streamid.")}}
                     }
-                    NumberField {label:"Output width",value:out.resolution.width,change:move |v|project.write().stream_mut(orientation).outputs[index].resolution.width=v}
-                    NumberField {label:"Output height",value:out.resolution.height,change:move |v|project.write().stream_mut(orientation).outputs[index].resolution.height=v}
-                    Choice {label:"Quality",value:out.quality.clone(),choices:["Low","Standard","High","Custom"].into_iter().map(String::from).collect(),change:move |q:String|{let mut p=project.write();let out=&mut p.stream_mut(orientation).outputs[index];out.bitrate_kbps=match q.as_str(){"Low"=>2500,"High"=>8000,"Standard"=>4500,_=>out.bitrate_kbps};out.quality=q;}}
-                    Choice {label:"Bitrate mode",value:out.bitrate_mode.label(),choices:vec!["CBR".into(),"VBR".into()],change:move |v:String|project.write().stream_mut(orientation).outputs[index].bitrate_mode=if v=="CBR"{BitrateMode::Cbr}else{BitrateMode::Vbr}}
-                    NumberField {label:"Video bitrate / limit (kbps)",value:out.bitrate_kbps,min:100,max:100000,change:move |v|{let mut p=project.write();let out=&mut p.stream_mut(orientation).outputs[index];out.bitrate_kbps=v;out.quality="Custom".into();}}
-                    NumberField {label:"Keyframe interval (seconds)",value:out.keyframe_interval_secs,min:1,max:20,change:move |v|project.write().stream_mut(orientation).outputs[index].keyframe_interval_secs=v}
+                    NumberField {label:tr("Output width"),value:out.resolution.width,change:move |v|project.write().stream_mut(orientation).outputs[index].resolution.width=v}
+                    NumberField {label:tr("Output height"),value:out.resolution.height,change:move |v|project.write().stream_mut(orientation).outputs[index].resolution.height=v}
+                    Choice {label:tr("Quality"),value:out.quality.clone(),choices:["Low","Standard","High","Custom"].into_iter().map(String::from).collect(),localize_options:true,change:move |q:String|{let mut p=project.write();let out=&mut p.stream_mut(orientation).outputs[index];out.bitrate_kbps=match q.as_str(){"Low"=>2500,"High"=>8000,"Standard"=>4500,_=>out.bitrate_kbps};out.quality=q;}}
+                    Choice {label:tr("Bitrate mode"),value:out.bitrate_mode.label(),choices:vec!["CBR".into(),"VBR".into()],change:move |v:String|project.write().stream_mut(orientation).outputs[index].bitrate_mode=if v=="CBR"{BitrateMode::Cbr}else{BitrateMode::Vbr}}
+                    NumberField {label:tr("Video bitrate / limit (kbps)"),value:out.bitrate_kbps,min:100,max:100000,change:move |v|{let mut p=project.write();let out=&mut p.stream_mut(orientation).outputs[index];out.bitrate_kbps=v;out.quality="Custom".into();}}
+                    NumberField {label:tr("Keyframe interval (seconds)"),value:out.keyframe_interval_secs,min:1,max:20,change:move |v|project.write().stream_mut(orientation).outputs[index].keyframe_interval_secs=v}
                     EncoderPicker {project,orientation,index,capabilities:capabilities.clone()}
-                    Choice {label:"Output at next start",disabled:busy || !can_edit_list || (is_saved && running),value:if previous_enabled {"Enabled"}else{"Disabled"},choices:vec!["Enabled".into(),"Disabled".into()],change:move |v:String|{
+                    Choice {label:tr("Output at next start"),disabled:busy || !can_edit_list || (is_saved && running),value:if previous_enabled {"Enabled"}else{"Disabled"},choices:vec!["Enabled".into(),"Disabled".into()],localize_options:true,change:move |v:String|{
                         let enabled = v=="Enabled";
                         if enabled == previous_enabled {
                             return;
@@ -719,13 +720,13 @@ fn StreamSettings(
                 }
                 div {class:"row padded",
                     if is_new {
-                        button {disabled:busy || running || saved_count!=Some(index), onclick:move |_|client.save_format_settings(orientation, FormatSettingsEdit::AddOutput {index,profile:profile.clone(),enabled:previous_enabled}),"Save new output"}
+                        button {disabled:busy || running || saved_count!=Some(index), onclick:move |_|client.save_format_settings(orientation, FormatSettingsEdit::AddOutput {index,profile:profile.clone(),enabled:previous_enabled}),{tr("Save new output")}}
                     } else if is_saved {
-                        button {disabled:busy || !can_save, onclick:move |_|client.save_output_profile(target),"Save output profile"}
+                        button {disabled:busy || !can_save, onclick:move |_|client.save_output_profile(target),{tr("Save output profile")}}
                     }
                 }
                 if is_saved && running {
-                    p {class:"form-help padded","Restart this output in Studio to use saved encoder settings."}
+                    p {class:"form-help padded",{tr("Restart this output in Studio to use saved encoder settings.")}}
                 }
                     }
                     }
@@ -733,8 +734,8 @@ fn StreamSettings(
             }}
             }
         }
-        if stream.outputs.is_empty(){div {class:"empty-state",p {"No outputs configured for this format."}}}
-        div {class:"panel-note","Changing the base canvas resizes matching scenes and scales their layers. Output dimensions are independent. Video encoders come from the server FFmpeg. Audio profile: AAC."}
+        if stream.outputs.is_empty(){div {class:"empty-state",p {{tr("No outputs configured for this format.")}}}}
+        div {class:"panel-note",{tr("Changing the base canvas resizes matching scenes and scales their layers. Output dimensions are independent. Video encoders come from the server FFmpeg. Audio profile: AAC.")}}
     }}
 }
 #[component]
@@ -750,11 +751,14 @@ fn Scenes(mut project: Signal<Workspace>, visible: bool) -> Element {
         .or_else(|| workspace.scenes.first());
     let editor = current.map(|scene| (scene.id, histories.get(&workspace, scene.id)));
     rsx! {
-        div {class:"page-heading scene-page-heading",div {h1 {"Scenes"}}div {class:"row",for o in Orientation::ALL{button {onclick:move |_|{let id=project.write().add_scene(o);project.write().migrate_spatial();selected.set(Some(id));},"+ {o.label()} scene"}}}}
-        div {class:"scene-list",for s in project.read().scenes.clone(){button {class:if current.as_ref().is_some_and(|c|c.id==s.id){"selected"}else{""},onclick:move |_|{selected.set(Some(s.id));selected_layer.set(None);},"{s.name} / {s.orientation.label()}"}}}
+        div {class:"page-heading scene-page-heading",div {h1 {{tr("Scenes")}}}div {class:"row",for o in Orientation::ALL{button {onclick:move |_|{let id=project.write().add_scene(o);project.write().migrate_spatial();selected.set(Some(id));},{match o {
+            Orientation::Horizontal => tr("+ Horizontal scene"),
+            Orientation::Vertical => tr("+ Vertical scene"),
+        }}}}}}
+        div {class:"scene-list",for s in project.read().scenes.clone(){button {class:if current.as_ref().is_some_and(|c|c.id==s.id){"selected"}else{""},onclick:move |_|{selected.set(Some(s.id));selected_layer.set(None);},"{s.name} / "{tr(s.orientation.label())}}}}
         if let Some((scene_id,history))=editor {
             SceneEditor {key:"{scene_id}",project,scene_id,selected_layer,visible,history}
-        }else{div {class:"panel empty-state",h3 {"Create your first scene"}p {"Horizontal and vertical scenes inherit their respective base canvas size."}}}
+        }else{div {class:"panel empty-state",h3 {{tr("Create your first scene")}}p {{tr("Horizontal and vertical scenes inherit their respective base canvas size.")}}}}
     }
 }
 
@@ -824,20 +828,20 @@ fn SceneEditor(
     rsx! {
         section {class:"panel scene-editor-panel",
             div {class:"scene-metadata",
-                CommittedName {label:"Scene name",value:scene.name.clone(),change:move |name:String|{
+                CommittedName {label:tr("Scene name"),value:scene.name.clone(),change:move |name:String|{
                     if let Some(scene)=project.write().scenes.iter_mut().find(|scene|scene.id==scene_id)
                         && scene.name!=name {
                         let previous=std::mem::replace(&mut scene.name,name.clone());
                         history.write().record_name(scene_id,previous,name);
                     }
                 }}
-                span {class:"form-help","{base.width} × {base.height} / {orientation.label()}"}
+                span {class:"form-help","{base.width} × {base.height} / "{tr(orientation.label())}}
                 div {class:"row scene-actions",
                     crate::scene_canvas::HistoryControls {project,history}
                     SaveSceneButton {scene_id}
                     button {disabled:(client.busy)() || (client.scoped_pending)() || scene_on_air(client,scene_id).is_some(),
                         title:if scene_on_air(client,scene_id).is_some() {"Switch away from this scene or stop its format before deleting it."} else {"Delete scene"},
-                        onclick:move |_|client.remove_scene(scene_id),"Delete scene"}
+                        onclick:move |_|client.remove_scene(scene_id),{tr("Delete scene")}}
                 }
             }
             crate::spatial_editor::SpatialEditor {project,scene_id,history,visible,
@@ -861,16 +865,16 @@ fn PrimaryViewportEditor(
         viewport: None,
     };
     rsx! {
-        div {class:"panel-heading",h3 {"Primary viewport content"}}
+        div {class:"panel-heading",h3 {{tr("Primary viewport content")}}}
         Canvas {project,scene_id:Some(scene_id),orientation:orientation,editable:true,live_images:visible,selection:Some(selected_layer),history:Some(history)}
-        p {class:"form-help padded","Drag a corner to resize. Hold Shift for the layer ratio or Shift + Option/Alt for the source ratio. The 2D canvas snaps to its edges."}
-        div {class:"panel-heading",h3 {"Add a source layer"}}
+        p {class:"form-help padded",{tr("Drag a corner to resize. Hold Shift for the layer ratio or Shift + Option/Alt for the source ratio. The 2D canvas snaps to its edges.")}}
+        div {class:"panel-heading",h3 {{tr("Add a source layer")}}}
         div {class:"row padded",for source in project.read().sources.iter().filter(|s|!s.kind.is_audio_only()).cloned().collect::<Vec<_>>() {
             button {onclick:move |_|{
                 if let Some(id)=crate::layer_editor::add_layer(project,target,source.id,history){selected_layer.set(Some(id));}
             },"+ {source.name}"}
-        }if project.read().sources.is_empty(){p {"Add a video source or overlay in Live / Sources."}}}
-        div {class:"panel-heading",h3 {"Primary viewport layers"}}
+        }if project.read().sources.is_empty(){p {{tr("Add a video source or overlay in Live / Sources.")}}}}
+        div {class:"panel-heading",h3 {{tr("Primary viewport layers")}}}
         LayerEditor {project,scene_id,selection:selected_layer,history:Some(history)}
     }
 }
@@ -947,7 +951,7 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     };
     rsx! {
         if can_start_program && running {
-            nav {class:"studio-take-bar", "aria-label":"Scene switching",
+            nav {class:"studio-take-bar", "aria-label":tr("Scene switching"),
                 for (index, orientation) in Orientation::ALL.into_iter().enumerate() {
                     if let Some(format)=formats[index] {
                         StudioTakeRow {key:"{orientation.label()}",project, orientation,
@@ -959,24 +963,24 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
         }
         div {class:"studio-scroll",
         div {class:"live-content",
-        div {class:"page-heading",div {h1 {"Studio"}p {"Compose both formats and publish to your RTMP and SRT destinations."}}
+        div {class:"page-heading",div {h1 {{tr("Studio")}}p {{tr("Compose both formats and publish to your RTMP and SRT destinations.")}}}
             div {class:"row",
                 if running && can_control_media {
-                    button {class:"stop-button",disabled:controls_disabled,onclick:move |_|client.command(Action::Stop),if publishing {"Stop live"}else{"Stop program preview"}}
+                    button {class:"stop-button",disabled:controls_disabled,onclick:move |_|client.command(Action::Stop),if publishing {{tr("Stop live")}}else{{tr("Stop program preview")}}}
                 } else if !running && can_start_program {
-                    button {disabled:controls_disabled || !can_start_selected,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes:start_scenes}),"Start program preview"}
+                    button {disabled:controls_disabled || !can_start_selected,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes:start_scenes}),{tr("Start program preview")}}
                 }
                 if (running && can_control_media) || (!running && can_start_program) {
                     button {class:"primary",disabled:controls_disabled || !can_start_all,
                     onclick:move |_|client.command(if running {Action::Outputs(OutputAction::Start,None)} else {Action::Start {output:None,preview_only:false,scenes:start_scenes}}),
-                    "Start all outputs"
+                    {tr("Start all outputs")}
                     }
                 }
                 if can_control_media && let Some(destinations)=restart_destinations.as_ref() {
                     ActionButton {id:"review-restart-outputs",disabled:controls_disabled,expanded:Some(restart_confirmation.read().is_some()),onclick:{
                         let destinations=destinations.clone();
                         move |_|restart_confirmation.set(Some(destinations.clone()))
-                    },"Restart all outputs"}
+                    },{tr("Restart all outputs")}}
                 }
             }
         }
@@ -987,18 +991,18 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
         if running {crate::video_preview::PreviewRate {compact:true}}
         if visible {ServerLoadPanel {}}
         if can_start_program {
-            p {class:"studio-help form-help","Use Start program preview to run the server composition. Start an output to go live."}
+            p {class:"studio-help form-help",{tr("Use Start program preview to run the server composition. Start an output to go live.")}}
         }
         if visible {crate::source_settings::StudioSourcePreview {project}}
         div {class:"studio-grid",for (index,o) in Orientation::ALL.into_iter().enumerate() {
-            section {key:"{o.label()}-{project.read().id}-{project.read().server_url}",class:"panel",div {class:"panel-heading studio-format-heading",h2 {"{o.label()}"}
+            section {key:"{o.label()}-{project.read().id}-{project.read().server_url}",class:"panel",div {class:"panel-heading studio-format-heading",h2 {{tr(o.label())}}
                 span {class:"badge studio-format-status",role:"status",
                     "data-attention":(!status_unknown && formats[index].is_some_and(|format| format.outputs.iter().any(|out| OutputPhase::of(out).needs_attention()))).to_string(),
-                    if status_unknown {"Status unconfirmed"}else if let Some(format)=formats[index] {
+                    if status_unknown {{tr("Status unconfirmed")}}else if let Some(format)=formats[index] {
                     {output_summary(&format.outputs)}
-                }else{"Offline"}}
+                }else{{tr("Offline")}}}
                 if can_control_media && formats[index].is_some() {
-                    button {class:"stop-button",disabled:controls_disabled,onclick:move |_|client.command(Action::StopFormat(o)),"Stop format"}
+                    button {class:"stop-button",disabled:controls_disabled,onclick:move |_|client.command(Action::StopFormat(o)),{tr("Stop format")}}
                 }
             }
                 if let Some(format)=formats[index] {
@@ -1011,15 +1015,15 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                     div {class:"studio-program",
                     if let Some(scene)=&format.applied_scene {
                         div {class:"panel-heading",
-                            h3 {if status_unknown {"Last confirmed program"}else if format.outputs.iter().any(|out|out.state==OutputState::Streaming) {"On air"}else{"Program preview"}}
+                            h3 {if status_unknown {{tr("Last confirmed program")}}else if format.outputs.iter().any(|out|out.state==OutputState::Streaming) {{tr("On air")}}else{{tr("Program preview")}}}
                             span {"{scene.name}"}
                         }
                     }
                     StudioPreview {orientation:o,base:saved_streams[index].as_ref().map_or_else(|| project.read().stream(o).base.clone(), |stream| stream.base.clone()),profiles:format.preview_profiles.clone(),render_fps:format.render_load.target_fps,visible}
                     div {class:"panel-note",SceneInputStatus {project,orientation:o}
-                        if let Some(renderer)=format.renderer.as_ref(){p {"Renderer: {renderer}"}}
-                        if let Some(error)=format.error.as_ref(){p {class:"field-error",role:"alert","{error}"}}
-                        span {"Rendered frames: {format.frames} · audio is mixed into the outputs"}
+                        if let Some(renderer)=format.renderer.as_ref(){p {{trf("Renderer: {0}", &[&renderer])}}}
+                        if let Some(error)=format.error.as_ref(){p {class:"field-error",role:"alert",{tr_text(error)}}}
+                        span {{trf("Rendered frames: {0} · audio is mixed into the outputs", &[&format.frames])}}
                         if visible && format.render_load.target_fps > 0 {
                             StudioRenderTelemetry {orientation:o,time_seconds:format.time_seconds,load:format.render_load.clone()}
                         }
@@ -1027,40 +1031,40 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
 
                     for out in &format.outputs {
                         div {key:"{out.index}",class:"output-status",strong {"{out.name}"}span {class:"badge","{out.protocol.label()}"}span {class:"badge studio-output-state",role:"status",
-                            if status_unknown {"Last reported: "}
-                            {OutputPhase::of(out).label()}
-                            if out.state==OutputState::Starting && let Some(attempt)=out.reconnect_attempt {" · attempt {attempt}"}
-                        }span {"{out.frames} frames · {out.bitrate_kbps:.0} kbps"}
+                            if status_unknown {{tr("Last reported: ")}}
+                            {tr(OutputPhase::of(out).label())}
+                            if out.state==OutputState::Starting && let Some(attempt)=out.reconnect_attempt {{trf(" · attempt {0}", &[&attempt])}}
+                        }span {{trf("{0} frames · {1} kbps", &[&out.frames, &format_args!("{:.0}", out.bitrate_kbps)])}}
                             if can_control_media {
                                 ActionButton {disabled:controls_disabled,onclick:{
                                 let target=OutputTarget {orientation:o,index:out.index};
                                 let action=if output_is_active(out.state) {OutputAction::Restart} else {OutputAction::Start};
                                 move |_|client.command(Action::Outputs(action,Some(target)))
-                                },if output_is_active(out.state) {"Restart output"} else {"Start output"}}
+                                },if output_is_active(out.state) {{tr("Restart output")}} else {{tr("Start output")}}}
                                 if status.as_ref().is_some_and(|status| status.stop_output_supported) && output_is_active(out.state) {
-                                    ActionButton {class:"stop-button studio-stop-output",disabled:controls_disabled,aria_label:Some(format!("Stop output {}", out.name)),
+                                    ActionButton {class:"stop-button studio-stop-output",disabled:controls_disabled,aria_label:Some(trf("Stop output {0}", &[&out.name])),
                                         onclick:{let target=OutputTarget {orientation:o,index:out.index};move |_|client.command(Action::Outputs(OutputAction::Stop,Some(target)))},
-                                        "Stop output"}
+                                        {tr("Stop output")}}
                                 }
                             }
                             if let Some(fps)=out.encoding_fps {span {"FFmpeg {fps:.1} FPS"}}
-                            if let Some(speed)=out.realtime_speed {span {"{speed:.2}× real time"}}
+                            if let Some(speed)=out.realtime_speed {span {{trf("{0}× real time", &[&format_args!("{:.2}", speed)])}}}
                             if let Some(timing)=out.track_timing.as_ref() {
-                                for (name,track) in [("Video",timing.video.as_ref()),("Audio",timing.audio.as_ref())] {
+                                for (name,track) in [(tr("Video"),timing.video.as_ref()),(tr("Audio"),timing.audio.as_ref())] {
                                     if let Some(track)=track {
-                                        span {key:"{name}-timing","{name} FFmpeg p95 {track.pipeline_p95_ms:.2} ms"
-                                            if let Some(encode)=track.encode_p95_ms {" · encode stage {encode:.2} ms"}
+                                        span {key:"{name}-timing",{trf("{0} FFmpeg p95 {1} ms", &[&name, &format_args!("{:.2}", track.pipeline_p95_ms)])}
+                                            if let Some(encode)=track.encode_p95_ms {{trf(" · encode stage {0} ms", &[&format_args!("{:.2}", encode)])}}
                                         }
                                     }
                                 }
                             }
-                            if out.restart_required {span {class:"badge","Saved profile · restart to apply"}}
-                            if let Some(encoder)=out.encoder.as_ref(){span {"{encoder} · ",if out.hardware {"Hardware"}else{"Software"}}}
-                            if let Some(bus)=out.audio_bus {span {"Audio: scene {out.audio_scene.unwrap_or(0)} → bus {bus}"}if visible {crate::audio_mixer::LiveMeters {target:MeterTarget::Output {orientation:o,index:out.index},fallback:out.audio_meter.clone()}}}
+                            if out.restart_required {span {class:"badge",{tr("Saved profile · restart to apply")}}}
+                            if let Some(encoder)=out.encoder.as_ref(){span {"{encoder} · ",if out.hardware {{tr("Hardware")}}else{{tr("Software")}}}}
+                            if let Some(bus)=out.audio_bus {span {{trf("Audio: scene {0} → bus {1}", &[&out.audio_scene.unwrap_or(0), &bus])}}if visible {crate::audio_mixer::LiveMeters {target:MeterTarget::Output {orientation:o,index:out.index},fallback:out.audio_meter.clone()}}}
                             if out.repeated_video_frames > 0 || out.inserted_audio_blocks > 0 || out.reconnects > 0 {
-                                span {"{out.repeated_video_frames} repeated frames · {out.inserted_audio_blocks} silence blocks · {out.reconnects} reconnects"}
+                                span {{trf("{0} repeated frames · {1} silence blocks · {2} reconnects", &[&out.repeated_video_frames, &out.inserted_audio_blocks, &out.reconnects])}}
                             }
-                            if let Some(error)=out.error.as_ref(){p {class:"field-error","{error}"}}
+                            if let Some(error)=out.error.as_ref(){p {class:"field-error",{tr_text(error)}}}
                         }
                     }
                     crate::studio_mixer::StudioMixer {project,orientation:o,visible,preview_scene:Some(initial_scenes[index])}
@@ -1078,16 +1082,16 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                                     .map(|(index, output)| (index, output.name.clone())).collect::<Vec<_>>()
                             };
                             rsx! {
-                                button {disabled:controls_disabled,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes}),"Start format preview"}
+                                button {disabled:controls_disabled,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes}),{tr("Start format preview")}}
                                 for (output_index,name) in destinations {
                                     div {key:"{output_index}",class:"output-status",strong {"{name}"}
-                                        button {disabled:controls_disabled,onclick:move |_|client.command(Action::Start {output:Some(OutputTarget {orientation:o,index:output_index}),preview_only:false,scenes}),"Start output"}
+                                        button {disabled:controls_disabled,onclick:move |_|client.command(Action::Start {output:Some(OutputTarget {orientation:o,index:output_index}),preview_only:false,scenes}),{tr("Start output")}}
                                     }
                                 }
                             }
                         }
                     } else if can_start_program && initial_scenes[index].is_some() {
-                        p {class:"form-help","Save the selected scene to start its program preview or outputs."}
+                        p {class:"form-help",{tr("Save the selected scene to start its program preview or outputs.")}}
                     }
                     crate::studio_mixer::StudioMixer {project,orientation:o,visible,preview_scene:Some(initial_scenes[index])}
                 }
@@ -1134,19 +1138,19 @@ fn RestartOutputsConfirmation(
     rsx! {
         section {class:"panel padded studio-restart-confirmation","aria-labelledby":"restart-outputs-heading",
             onkeydown:move|event| if event.key()==Key::Named(NamedKey::Escape) {confirmation.set(None);},
-            h3 {id:"restart-outputs-heading","Restart these outputs?"}
-            p {"Restarting interrupts transmission on the listed outputs."}
+            h3 {id:"restart-outputs-heading",{tr("Restart these outputs?")}}
+            p {{tr("Restarting interrupts transmission on the listed outputs.")}}
             ul {
                 for destination in &destinations {
                     li {key:"{destination.orientation.label()}-{destination.index}",
-                        "{destination.orientation.label()} · {destination.name}"
-                        if !destination.active {" · will start"}
+                        {tr(destination.orientation.label())}" · {destination.name}"
+                        if !destination.active {{tr(" · will start")}}
                     }
                 }
             }
-            if changed {p {role:"status","Output status changed. Review the updated list before restarting."}}
+            if changed {p {role:"status",{tr("Output status changed. Review the updated list before restarting.")}}}
             div {class:"row",
-                ActionButton {id:"cancel-restart-outputs",onclick:move |_|confirmation.set(None),"Cancel"}
+                ActionButton {id:"cancel-restart-outputs",onclick:move |_|confirmation.set(None),{tr("Cancel")}}
                 ActionButton {id:"confirm-restart-outputs",class:"primary",disabled:disabled || current.is_none(),onclick:move |_| {
                     if client.media_controls_disabled() || !client.owns() {
                         return;
@@ -1162,7 +1166,7 @@ fn RestartOutputsConfirmation(
                     }
                     confirmation.set(None);
                     client.command(Action::Outputs(OutputAction::Restart,None));
-                },if changed {"Review updated outputs"}else{"Restart listed outputs"}}
+                },if changed {{tr("Review updated outputs")}}else{{tr("Restart listed outputs")}}}
             }
         }
     }
@@ -1204,12 +1208,12 @@ fn DraftPreviewInputs(project: Signal<Workspace>, scene_id: u32) -> Element {
         if previewing || !available.is_empty() {
             div {class:"row padded draft-preview-controls",
                 button {"aria-pressed":previewing.to_string(),onclick:move |_|open.set(!open()),
-                    if previewing {"Stop draft capture"} else {"Preview draft inputs"}
+                    if previewing {{tr("Stop draft capture")}} else {{tr("Preview draft inputs")}}
                 }
             }
         }
         if !missing.is_empty() {
-            p {class:"form-help padded","Add the draft’s remaining sources to the server to preview them."}
+            p {class:"form-help padded",{tr("Add the draft’s remaining sources to the server to preview them.")}}
         }
         if previewing {
             for id in available {
@@ -1268,11 +1272,11 @@ fn StudioTakeRow(
     let can_take =
         scene_id.is_some_and(|id| sync.is_some_and(|sync| sync.can_take_scene(orientation, id)));
     rsx! {
-        div {class:"studio-take-row", "aria-label":orientation.label(),
+        div {class:"studio-take-row", "aria-label":tr(orientation.label()),
             div {class:"studio-take-scenes",
-                strong {"{orientation.label()}"}
-                span {title:current_name,if status_unknown {"Last confirmed: "}else{"Program: "}"{current_name}"}
-                span {title:next_name,"Next: {next_name}"}
+                strong {{tr(orientation.label())}}
+                span {title:current_name,if status_unknown {{tr("Last confirmed: ")}}else{{tr("Program: ")}}"{current_name}"}
+                span {title:next_name,{trf("Next: {0}", &[&next_name])}}
             }
             SceneTakeButton {orientation, scene_id, can_take, publishing, class:"studio-mobile-take"}
         }
@@ -1291,9 +1295,9 @@ fn SceneTakeButton(
     let label = if publishing { "Take live" } else { "Use scene" };
     rsx! {
         ActionButton {class:format!("primary {class}"), disabled:!can_take || client.media_controls_disabled() || (client.scoped_pending)(),
-            aria_label:Some(format!("{label} · {}", orientation.label())),
+            aria_label:Some(format!("{} · {}", tr(label), tr(orientation.label()))),
             onclick:move |_| if let Some(scene_id)=scene_id { client.take_scene(orientation,scene_id); },
-            "{label}"
+            {tr(label)}
         }
     }
 }
@@ -1343,10 +1347,10 @@ fn StudioSceneSelector(
     rsx! {
         div {class:"studio-draft",
         div {class:"padded field",
-            span {"Draft scene"}
+            span {{tr("Draft scene")}}
             div {class:"row",
                 if !running {
-                    ActionButton {class:if current.is_none(){"selected"}else{""},pressed:Some(current.is_none()),onclick:move |_|selection.set(Some(None)),"No scene"}
+                    ActionButton {class:if current.is_none(){"selected"}else{""},pressed:Some(current.is_none()),onclick:move |_|selection.set(Some(None)),{tr("No scene")}}
                 }
                 for (id,name) in scenes {
                     ActionButton {key:"{id}",class:if current==Some(id){"selected"}else{""},
@@ -1359,7 +1363,7 @@ fn StudioSceneSelector(
                 if can_edit && let Some(scene_id)=current {
                     ActionButton {class:"studio-edit-draft",expanded:Some(editing_current),onclick:move |_| {
                         editing.set((!editing_current).then_some(scene_id));
-                    },if editing_current {"Close inspector"} else {"Edit draft"}}
+                    },if editing_current {{tr("Close inspector")}} else {{tr("Edit draft")}}}
                 }
             }
         }
@@ -1367,7 +1371,7 @@ fn StudioSceneSelector(
             div {class:"studio-draft-preview",
                 if running || changed {
                     div {class:"panel-heading",
-                        h3 {"Draft preview"}
+                        h3 {{tr("Draft preview")}}
                         div {class:"row",
                             if changed {SaveSceneButton {scene_id}}
                             if switching && can_manage_program {
@@ -1378,7 +1382,7 @@ fn StudioSceneSelector(
                     }
                 }
                 if switching && can_manage_program && !can_take {
-                    p {class:"padded form-help","Save this scene and its sources before taking it live."}
+                    p {class:"padded form-help",{tr("Save this scene and its sources before taking it live.")}}
                 }
                 if !running && visible {DraftPreviewInputs {project,scene_id}}
                 StudioDraftCanvas {key:"{scene_id}",project,scene_id,orientation,visible,editing:editing_current}
@@ -1406,13 +1410,13 @@ fn StudioDraftCanvas(
     };
     rsx! {
         if editing {
-            div {class:"panel-heading",h3 {"Primary viewport"}}
+            div {class:"panel-heading",h3 {{tr("Primary viewport")}}}
         }
         Canvas {project,scene_id:Some(scene_id),orientation,editable:editing,live_images:visible,
             selection:editing.then_some(selection),history:editing.then_some(history)}
         if editing {
             div {class:"studio-draft-inspector",
-                div {class:"panel-heading",h3 {"Draft inspector"}
+                div {class:"panel-heading",h3 {{tr("Draft inspector")}}
                     div {class:"row",crate::scene_canvas::HistoryControls {project,history}}
                 }
                 div {class:"row padded",for source in project.read().sources.iter().filter(|source|!source.kind.is_audio_only()) {
@@ -1453,7 +1457,7 @@ fn SaveSceneButton(scene_id: u32) -> Element {
     let save_state = try_consume_context::<crate::workspace_sync::WorkspaceSync>()
         .and_then(|sync| sync.scene_save_state(scene_id));
     let Some(state) = save_state.filter(|_| client.owns()) else {
-        return rsx! {span {class:"form-help","Local draft"}};
+        return rsx! {span {class:"form-help",{tr("Local draft")}}};
     };
     if !crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT) {
         return rsx! {};
@@ -1466,11 +1470,11 @@ fn SaveSceneButton(scene_id: u32) -> Element {
     };
     rsx! {
         if !state.available {
-            span {class:"form-help","Save the scene’s sources and format settings first."}
+            span {class:"form-help",{tr("Save the scene’s sources and format settings first.")}}
         }
         ActionButton {
             disabled:!state.available || (client.busy)() || (client.scoped_pending)(),
-            onclick:move |_|client.save_scene(scene_id),"{label}"
+            onclick:move |_|client.save_scene(scene_id),{tr(label)}
         }
     }
 }
@@ -1524,7 +1528,7 @@ impl OutputPhase {
 
 fn output_summary(outputs: &[OutputStatus]) -> String {
     if outputs.is_empty() {
-        return "Preview only".into();
+        return tr("Preview only").into();
     }
     let mut counts = [0; OutputPhase::ALL.len()];
     for output in outputs {
@@ -1534,7 +1538,7 @@ fn output_summary(outputs: &[OutputStatus]) -> String {
         .into_iter()
         .filter_map(|phase| {
             let count = counts[phase as usize];
-            (count > 0).then(|| format!("{count} {}", phase.label().to_ascii_lowercase()))
+            (count > 0).then(|| trf("{0} {1}", &[&count, &tr(phase.label()).to_lowercase()]))
         })
         .collect::<Vec<_>>()
         .join(" · ")
@@ -1569,7 +1573,7 @@ fn StudioPreview(
         || format!("{url}{mode_query}"),
         |profile| format!("{url}&output={}{mode_query}", profile.index),
     );
-    let mut choices = vec!["Scene canvas".to_owned()];
+    let mut choices = vec![tr("Scene canvas").to_owned()];
     choices.extend(
         profiles
             .iter()
@@ -1583,27 +1587,27 @@ fn StudioPreview(
     rsx! {
         if !profiles.is_empty() {
             div {class:"padded",
-                crate::extension_panel::PanelSelect {label:"Preview profile",value:selected_label,options:choices.clone(),onselect:move |label:String|{
+                crate::extension_panel::PanelSelect {label:tr("Preview profile"),value:selected_label,options:choices.clone(),onselect:move |label:String|{
                     if let Some(choice)=choices.iter().position(|choice| choice == &label) {
                         selected.set(choice.checked_sub(1).and_then(|choice|indices.get(choice)).copied());
                     }
                 }}
                 if let Some(profile)=active {
                     p {class:"form-help",
-                        "{profile.protocol.label()} · {profile.resolution.width} × {profile.resolution.height} · {profile.fps} FPS · {profile.codec} · {profile.bitrate_mode.label()} {profile.bitrate_kbps} kbps"
+                        {trf("{0} · {1} × {2} · {3} FPS · {4} · {5} {6} kbps", &[&profile.protocol.label(), &profile.resolution.width, &profile.resolution.height, &profile.fps, &profile.codec, &profile.bitrate_mode.label(), &profile.bitrate_kbps])}
                     }
                     div {class:"row",
                         button {class:if show_encoded {"selected"}else{""},"aria-pressed":show_encoded.to_string(),onclick:move |_| {
                             if !encoded() {
                                 encoded.set(true);
                             }
-                        },"After encoding"}
-                        button {class:if show_encoded {""}else{"selected"},"aria-pressed":(!show_encoded).to_string(),onclick:move |_|encoded.set(false),"Before encoding"}
+                        },{tr("After encoding")}}
+                        button {class:if show_encoded {""}else{"selected"},"aria-pressed":(!show_encoded).to_string(),onclick:move |_|encoded.set(false),{tr("Before encoding")}}
                     }
                     if show_encoded {
-                        p {class:"form-help","Local video encode · snapshots up to {acheflow_media_api::live::ENCODED_PREVIEW_SNAPSHOT_FPS} FPS"}
+                        p {class:"form-help",{trf("Local video encode · snapshots up to {0} FPS", &[&acheflow_media_api::live::ENCODED_PREVIEW_SNAPSHOT_FPS])}}
                     } else if u64::from(profile.resolution.width) * u64::from(profile.resolution.height) > 3840 * 2160 {
-                        p {class:"form-help","The preview is scaled down to fit the 4K pixel budget."}
+                        p {class:"form-help",{tr("The preview is scaled down to fit the 4K pixel budget.")}}
                     }
                 }
             }
@@ -1685,10 +1689,10 @@ fn StudioRenderProfile(
     rsx! {
         div {class:"studio-format-load",
             span {"{load.observed_fps:.1} / {load.target_fps} FPS"}
-            span {"Render p95 {load.p95_ms:.1} ms / {budget:.1} ms budget"}
-            span {"{load.deadline_miss_percent:.1}% over frame budget"}
+            span {{trf("Render p95 {0} ms / {1} ms budget", &[&format_args!("{:.1}", load.p95_ms), &format_args!("{:.1}", budget)])}}
+            span {{trf("{0}% over frame budget", &[&format_args!("{:.1}", load.deadline_miss_percent)])}}
             ActionButton {expanded:Some(open()),onclick:move |_|open.set(!open()),
-                if open() {"Hide render graph"} else {"Render graph"}
+                if open() {{tr("Hide render graph")}} else {{tr("Render graph")}}
             }
         }
         if open() {
@@ -1700,12 +1704,12 @@ fn StudioRenderProfile(
                     last.time_ms,
                 )).unwrap_or_default();
                 rsx! {div {class:"studio-render-graph",
-                    span {class:"form-help","Render p95 · last 60 seconds · dashed line is the frame budget"}
-                    LoadPlot {path,stroke:"#ffab70",label:"Frame render time over the last 60 seconds",threshold:Some(100. * budget / ceiling)}
+                    span {class:"form-help",{tr("Render p95 · last 60 seconds · dashed line is the frame budget")}}
+                    LoadPlot {path,stroke:"#ffab70",label:tr("Frame render time over the last 60 seconds"),threshold:Some(100. * budget / ceiling)}
                     if let Some(profile) = load.gpu_profile.clone() {
                         GpuRenderPasses {project,profile}
                     } else {
-                        p {class:"form-help","GPU pass timing requires a timestamp-capable adapter and a rendered sample."}
+                        p {class:"form-help",{tr("GPU pass timing requires a timestamp-capable adapter and a rendered sample.")}}
                     }
                 }}
             }
@@ -1745,13 +1749,13 @@ fn GpuRenderPasses(
             .and_then(|scene| scene.spatial.as_ref())
             .and_then(|spatial| spatial.objects.iter().find(|object| object.id == id))
             .map(|object| object.name.clone())
-            .unwrap_or_else(|| format!("Viewport {id}"))
+            .unwrap_or_else(|| trf("Viewport {0}", &[&id]))
     };
     rsx! {
         div {class:"studio-gpu-profile",
-            h3 {"GPU render passes"}
-            p {class:"form-help","Latest sampled frame. Layer totals include crop and effects executed on this frame. Composition is batched per viewport."}
-            if profile.truncated {p {class:"form-help","This frame exceeded the 128-pass sampling limit."}}
+            h3 {{tr("GPU render passes")}}
+            p {class:"form-help",{tr("Latest sampled frame. Layer totals include crop and effects executed on this frame. Composition is batched per viewport.")}}
+            if profile.truncated {p {class:"form-help",{tr("This frame exceeded the 128-pass sampling limit.")}}}
             for ((viewport, layer, source), passes) in layers {
                 {
                     let name = workspace.sources.iter().find(|item| Some(item.id)==source)
@@ -1759,12 +1763,12 @@ fn GpuRenderPasses(
                     let total = duration(&passes);
                     rsx! {
                         div {key:"{viewport:?}-{layer}",class:"studio-gpu-layer",
-                            strong {"{name} · layer {layer}"}
+                            strong {{trf("{0} · layer {1}", &[&name, &layer])}}
                             if let Some(id)=viewport {span {class:"form-help","{viewport_name(id)}"}}
-                            span {"{total:.3} ms"}
+                            span {{trf("{0} ms", &[&format_args!("{:.3}", total)])}}
                             div {class:"studio-gpu-pass-list",
                                 for (index,pass) in passes.iter().enumerate() {
-                                    span {key:"{index}","{pass.stage} · {pass.elapsed_ms:.3} ms"}
+                                    span {key:"{index}",{trf("{0} · {1} ms", &[&pass.stage, &format_args!("{:.3}", pass.elapsed_ms)])}}
                                 }
                             }
                         }
@@ -1775,7 +1779,7 @@ fn GpuRenderPasses(
                 div {class:"studio-gpu-layer",
                     strong {"{pass.stage}"}
                     if let Some(id)=pass.viewport_id {span {class:"form-help","{viewport_name(id)}"}}
-                    span {"{pass.elapsed_ms:.3} ms"}
+                    span {{trf("{0} ms", &[&format_args!("{:.3}", pass.elapsed_ms)])}}
                 }
             }
         }
@@ -1818,53 +1822,53 @@ pub(crate) fn ServerLoad(samples: Vec<acheflow_media_api::live::ServerLoadSample
         .find(|sample| !sample.gpus.is_empty());
     rsx! {
         section {class:"panel studio-server-load",
-            div {class:"panel-heading",h2 {"Server load"}span {class:"form-help","Last 60 seconds"}}
+            div {class:"panel-heading",h2 {{tr("Server load")}}span {class:"form-help",{tr("Last 60 seconds")}}}
             div {class:"studio-load-history",
                 div {
                     span {"CPU {latest.cpu_percent:.0}%"}
-                    LoadPlot {path:cpu_path,stroke:"#ffab70",label:"Server CPU usage over the last 60 seconds"}
+                    LoadPlot {path:cpu_path,stroke:"#ffab70",label:tr("Server CPU usage over the last 60 seconds")}
                 }
                 div {
-                    span {"RAM {ram_gib:.1} / {total_gib:.1} GiB"}
-                    LoadPlot {path:ram_path,stroke:"#78c9b1",label:"Server memory usage over the last 60 seconds"}
+                    span {{trf("RAM {0} / {1} GiB", &[&format_args!("{:.1}", ram_gib), &format_args!("{:.1}", total_gib)])}}
+                    LoadPlot {path:ram_path,stroke:"#78c9b1",label:tr("Server memory usage over the last 60 seconds")}
                 }
                 if let Some(sample)=current_gpu {
                         for gpu in &sample.gpus {
                             div {key:"{gpu.id}",class:"studio-gpu-load",
                                 strong {"{gpu.name}"}
                                 if let Some(utilization)=gpu.utilization_percent {
-                                    span {"Activity {utilization:.0}%"}
-                                    LoadPlot {path:gpu_load_path(&samples,&gpu.id,|gpu|gpu.utilization_percent.map(f64::from)),stroke:"#aab7ff",label:"GPU utilization over the last 60 seconds"}
+                                    span {{trf("Activity {0}%", &[&format_args!("{:.0}", utilization)])}}
+                                    LoadPlot {path:gpu_load_path(&samples,&gpu.id,|gpu|gpu.utilization_percent.map(f64::from)),stroke:"#aab7ff",label:tr("GPU utilization over the last 60 seconds")}
                                 }
                                 if let Some(used)=gpu.memory_used_bytes {
                                     {
                                         let used = used as f64 / (1u64<<30) as f64;
                                         rsx!{
                                             if gpu.unified_memory {
-                                                span {"GPU shared RAM {used:.1} GiB"}
+                                                span {{trf("GPU shared RAM {0} GiB", &[&format_args!("{:.1}", used)])}}
                                             } else if let Some(total)=gpu.memory_total_bytes {
-                                                {let total = total as f64 / (1u64<<30) as f64;rsx!{span {"VRAM {used:.1} / {total:.1} GiB"}}}
-                                                LoadPlot {path:gpu_load_path(&samples,&gpu.id,|gpu|Some(100. * gpu.memory_used_bytes? as f64 / gpu.memory_total_bytes?.max(1) as f64)),stroke:"#78c9b1",label:"Video memory usage over the last 60 seconds"}
+                                                {let total = total as f64 / (1u64<<30) as f64;rsx!{span {{trf("VRAM {0} / {1} GiB", &[&format_args!("{:.1}", used), &format_args!("{:.1}", total)])}}}}
+                                                LoadPlot {path:gpu_load_path(&samples,&gpu.id,|gpu|Some(100. * gpu.memory_used_bytes? as f64 / gpu.memory_total_bytes?.max(1) as f64)),stroke:"#78c9b1",label:tr("Video memory usage over the last 60 seconds")}
                                             } else {
-                                                span {"VRAM {used:.1} GiB"}
+                                                span {{trf("VRAM {0} GiB", &[&format_args!("{:.1}", used)])}}
                                             }
                                         }
                                     }
                                 }
                                 if let Some(encoder)=gpu.encoder_percent {
-                                    span {"Video encoder {encoder:.0}%"}
-                                    LoadPlot {path:gpu_load_path(&samples,&gpu.id,|gpu|gpu.encoder_percent.map(f64::from)),stroke:"#aab7ff",label:"Video encoder utilization over the last 60 seconds"}
+                                    span {{trf("Video encoder {0}%", &[&format_args!("{:.0}", encoder)])}}
+                                    LoadPlot {path:gpu_load_path(&samples,&gpu.id,|gpu|gpu.encoder_percent.map(f64::from)),stroke:"#aab7ff",label:tr("Video encoder utilization over the last 60 seconds")}
                                 }
                                 if let Some(decoder)=gpu.decoder_percent {
-                                    span {"Video decoder {decoder:.0}%"}
-                                    LoadPlot {path:gpu_load_path(&samples,&gpu.id,|gpu|gpu.decoder_percent.map(f64::from)),stroke:"#aab7ff",label:"Video decoder utilization over the last 60 seconds"}
+                                    span {{trf("Video decoder {0}%", &[&format_args!("{:.0}", decoder)])}}
+                                    LoadPlot {path:gpu_load_path(&samples,&gpu.id,|gpu|gpu.decoder_percent.map(f64::from)),stroke:"#aab7ff",label:tr("Video decoder utilization over the last 60 seconds")}
                                 }
                             }
                         }
                 } else if let Some(gpu)=latest.busiest_gpu_percent {
                     div {
-                        span {"Busiest GPU {gpu:.0}%"}
-                        LoadPlot {path:load_path(&samples,|sample|sample.busiest_gpu_percent.map(f64::from)),stroke:"#aab7ff",label:"Highest reported GPU usage over the last 60 seconds"}
+                        span {{trf("Busiest GPU {0}%", &[&format_args!("{:.0}", gpu)])}}
+                        LoadPlot {path:load_path(&samples,|sample|sample.busiest_gpu_percent.map(f64::from)),stroke:"#aab7ff",label:tr("Highest reported GPU usage over the last 60 seconds")}
                     }
                 }
             }
@@ -1990,9 +1994,9 @@ fn SceneInputStatus(project: Signal<Workspace>, orientation: Orientation) -> Ele
         })
         .collect();
     rsx! {div {class:"scene-input-status",
-        if inputs.is_empty() {span {"No sources in the selected scene"}}
+        if inputs.is_empty() {span {{tr("No sources in the selected scene")}}}
         for (name,connected,visual) in inputs {span {class:if connected {"input-connected"}else{"input-waiting"},
-            if visual {"{name}: overlay"}else if connected {"{name}: receiving"}else{"{name}: waiting for RTMP · no video"}
+            if visual {{trf("{0}: overlay", &[&name])}}else if connected {{trf("{0}: receiving", &[&name])}}else{{trf("{0}: waiting for RTMP · no video", &[&name])}}
         }}
     }}
 }
@@ -2007,9 +2011,9 @@ pub fn Field(
     rsx! {div {class:"field",
         label {"{label}",
             if !secret || revealed() {input {r#type:"text","aria-label":label,value:value.clone(),oninput:move |e|change.call(e.value())}}
-            else {span {class:"masked-key",if value.is_empty(){"No key configured"}else{"••••••••"}}}
+            else {span {class:"masked-key",if value.is_empty(){{tr("No key configured")}}else{"••••••••"}}}
         }
-        if secret {button {class:"key-toggle",onclick:move |_|revealed.set(!revealed()),if revealed(){"Hide key"}else{"Edit key"}}}
+        if secret {button {class:"key-toggle",onclick:move |_|revealed.set(!revealed()),if revealed(){{tr("Hide key")}}else{{tr("Edit key")}}}}
     }}
 }
 /// Commit after typing so a saved workspace snapshot cannot overwrite queued keys.
@@ -2051,8 +2055,8 @@ pub(crate) fn CommittedName(
         onkeydown:move |e|{if e.key()==Key::Named(NamedKey::Enter){e.prevent_default();let mut commit=commit;commit();}}
     }}if error(){
         span {class:"field-error",role:"alert",
-            if let Some(limit)=max_bytes {"Use a name with 1–{limit} bytes. Kept the previous name."}
-            else {"Enter a name. Kept the previous name."}
+            if let Some(limit)=max_bytes {{trf("Use a name with 1–{0} bytes. Kept the previous name.", &[&limit])}}
+            else {{tr("Enter a name. Kept the previous name.")}}
         }
     }}}
 }
@@ -2103,7 +2107,7 @@ pub(crate) fn NumberField(
             if e.key()==Key::Named(NamedKey::Enter) {e.prevent_default();let mut commit=commit;commit();}
             if e.key()==Key::Named(NamedKey::Escape){text.set(value.to_string());displayed.set(value.to_string());error.set(false);reset += 1;}
         }
-    }}if error(){span {class:"field-error",role:"alert","Use {min}–{max}, step {step}. Kept {value}."}}}}
+    }}if error(){span {class:"field-error",role:"alert",{trf("Use {0}–{1}, step {2}. Kept {3}.", &[&min, &max, &step, &value])}}}}}
 }
 
 fn valid_number(text: &str, min: u32, max: u32, step: u32) -> Option<u32> {
@@ -2125,6 +2129,7 @@ pub(crate) fn Choice(
     value: String,
     choices: Vec<String>,
     #[props(default)] values: Option<Vec<String>>,
+    #[props(default)] localize_options: bool,
     #[props(default)] disabled: bool,
     change: EventHandler<String>,
 ) -> Element {
@@ -2137,6 +2142,11 @@ pub(crate) fn Choice(
                 .and_then(|v| v.get(i))
                 .cloned()
                 .unwrap_or_else(|| label.clone());
+            let label = if localize_options {
+                tr_text(label)
+            } else {
+                label
+            };
             (key, label)
         })
         .collect::<Vec<_>>();

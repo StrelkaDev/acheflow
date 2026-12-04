@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use crate::project::Workspace;
 use acheflow_media_api::control::{ControlAction, ControlRequest, ControlSnapshot};
 use dioxus_native::prelude::*;
@@ -451,7 +452,7 @@ pub(crate) async fn fetch(
                 if is_command {
                     "Interaction command failed".into()
                 } else {
-                    format!("Server returned {status}.")
+                    trf("Server returned {0}.", &[&status])
                 }
             }));
     }
@@ -467,8 +468,8 @@ pub(crate) fn ConnectionNotice() -> Element {
     rsx! {
         if let Some(error)=client.connection.read().as_ref() {
             p {class:"field-error control-connection-notice",role:"status",
-                strong {"Integration status unavailable. "}
-                "{error}"
+                strong {{tr("Integration status unavailable. ")}}
+                {tr_text(error)}
             }
         }
     }

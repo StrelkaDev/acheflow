@@ -1,3 +1,4 @@
+use crate::localization::{tr, trf};
 use crate::{live_client::LiveClient, project::Workspace, slider::Slider};
 use acheflow_media_api::audio::{
     AudioMeter, AudioStrip, BusChange, MixerEdit, StripChange, TrackKey,
@@ -59,7 +60,7 @@ pub fn Meters(
                 let held=f64::from(meter.held_peak[channel]);
                 let readout=db_text(peak, "dBFS");
                 rsx! {div {class:"audio-meter-row",span {if channel==0 {"L"}else{"R"}}
-                    div {class:"audio-meter",role:"meter","aria-label":if channel==0 {"Left peak"}else{"Right peak"},"aria-valuemin":"-60","aria-valuemax":"6.02","aria-valuenow":format!("{:.1}",db.clamp(-60.,max_gain_db())),"aria-valuetext":readout.clone(),
+                    div {class:"audio-meter",role:"meter","aria-label":if channel==0 {tr("Left peak")}else{tr("Right peak")},"aria-valuemin":"-60","aria-valuemax":"6.02","aria-valuenow":format!("{:.1}",db.clamp(-60.,max_gain_db())),"aria-valuetext":readout.clone(),
                         div {class:"audio-level"}
                         div {class:"audio-meter-mask",style:format!("{}:{:.2}%;",if vertical {"height"}else{"width"},100.-percentage)}
                         div {class:"audio-meter-zero",title:"0 dBFS"}
@@ -73,7 +74,7 @@ pub fn Meters(
         }
         span {class:"field-error audio-meter-clip",role:"status",
             if meter.recently_clipped || meter.clipped_samples > 0 {
-                if source {"Full scale"} else {"Clipping"}
+                if source {{tr("Full scale")}} else {{tr("Clipping")}}
             }
         }
     }}
@@ -183,11 +184,11 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
         .filter(|s| s.kind.has_audio_input());
     rsx! {
         div {class:"page-heading mixer-heading",
-            h1 {"Audio mixer"}
-            span {class:"form-help",role:"status",if (client.scoped_pending)() {"Saving mix…"}}
+            h1 {{tr("Audio mixer")}}
+            span {class:"form-help",role:"status",if (client.scoped_pending)() {{tr("Saving mix…")}}}
         }
         if let Some(scene)=current {
-            div {class:"mixer-scenes",role:"group","aria-label":"Scene mix",
+            div {class:"mixer-scenes",role:"group","aria-label":tr("Scene mix"),
                 for option in &workspace.scenes {
                     {
                         let id=option.id;
@@ -200,28 +201,28 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                 }
             }
             div {class:"mixer-layout",
-            section {class:"panel mixer-buses",div {class:"panel-heading",h2 {"Output buses"}
+            section {class:"panel mixer-buses",div {class:"panel-heading",h2 {{tr("Output buses")}}
                 button {disabled:scene.audio.buses.len()>=8,onclick:move |_|{
                     let id=project.peek().scenes.iter().find(|s|s.id==scene.id)
                         .filter(|s|s.audio.buses.len()<8)
                         .map(|s|(1..=9).find(|id|!s.audio.buses.iter().any(|b|b.id==*id)).unwrap());
                     if let Some(id)=id {edit_bus(client,scene.id,id,BusChange::Add);}
-                },"+ Add bus"}
+                },{tr("+ Add bus")}}
             }
             div {class:"audio-bus-grid",for bus in scene.audio.buses.clone() {
                 div {key:"{scene.id}-{bus.id}",class:"audio-bus",
-                    if bus.id==1 {span {class:"mixer-default-bus","Default destination bus"}}
-                    crate::live::CommittedName {label:"Bus name",max_bytes:Some(128),value:bus.name.clone(),change:move |v|{edit_bus(client,scene.id,bus.id,BusChange::Name(v))}}
+                    if bus.id==1 {span {class:"mixer-default-bus",{tr("Default destination bus")}}}
+                    crate::live::CommittedName {label:tr("Bus name"),max_bytes:Some(128),value:bus.name.clone(),change:move |v|{edit_bus(client,scene.id,bus.id,BusChange::Name(v))}}
                     if visible {LiveMeters {target:MeterTarget::Bus {orientation:scene.orientation,scene_id:scene.id,bus_id:bus.id},fallback:status.as_ref().into_iter().flat_map(|s|&s.formats).flat_map(|f|&f.audio_buses).find(|b|b.scene_id==scene.id && b.bus_id==bus.id).map(|b|b.meter.clone()).unwrap_or_default()}}
-                    GainFader {label:"Master gain",gain:bus.gain,change:move |v:u32|{edit_bus(client,scene.id,bus.id,BusChange::Gain(v))}}
-                    div {class:"row",button {class:if bus.muted{"selected"}else{""},"aria-pressed":bus.muted.to_string(),onclick:move |_|{edit_bus(client,scene.id,bus.id,BusChange::Mute(!bus.muted))},"Mute"}
-                        if bus.id!=1 {button {onclick:move |_|edit_bus(client,scene.id,bus.id,BusChange::Remove),"Remove bus"}}
+                    GainFader {label:tr("Master gain"),gain:bus.gain,change:move |v:u32|{edit_bus(client,scene.id,bus.id,BusChange::Gain(v))}}
+                    div {class:"row",button {class:if bus.muted{"selected"}else{""},"aria-pressed":bus.muted.to_string(),onclick:move |_|{edit_bus(client,scene.id,bus.id,BusChange::Mute(!bus.muted))},{tr("Mute")}}
+                        if bus.id!=1 {button {onclick:move |_|edit_bus(client,scene.id,bus.id,BusChange::Remove),{tr("Remove bus")}}}
                     }
                 }
             }}
-            div {class:"panel-note","Removing a bus moves its destinations to Program. Meters reflect the active server mix."}
+            div {class:"panel-note",{tr("Removing a bus moves its destinations to Program. Meters reflect the active server mix.")}}
             }
-            section {class:"panel mixer-tracks",div {class:"panel-heading",h2 {"Source tracks"}span {class:"form-help","Stereo · 48 kHz"}}
+            section {class:"panel mixer-tracks",div {class:"panel-heading",h2 {{tr("Source tracks")}}span {class:"form-help",{tr("Stereo · 48 kHz")}}}
                 for source in audio_sources.clone() {
                     {
                         let input=status.as_ref().and_then(|s|s.sources.iter().find(|i|i.id==source.id));
@@ -237,12 +238,12 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                                 rsx! {div {key:"{scene.id}-{source.id}-{track_id}",class:"audio-strip",
                                     div {class:"audio-strip-heading",
                                         div {h3 {"{source.name}"}
-                                            p {class:"form-help","Track {track_id}"
-                                                if let Some(track)=track.as_ref() {" · {track.codec} · {track.sample_rate} Hz · {track.channels} ch"}
+                                            p {class:"form-help",{trf("Track {0}", &[&track_id])}
+                                                if let Some(track)=track.as_ref() {{trf(" · {0} · {1} Hz · {2} ch", &[&track.codec, &track.sample_rate, &track.channels])}}
                                             }
                                         }
                                         span {class:if receiving {"mixer-track-status receiving"} else {"mixer-track-status"},
-                                            if receiving {"Receiving"} else {"Waiting"}
+                                            if receiving {{tr("Receiving")}} else {{tr("Waiting")}}
                                         }
                                     }
                                     if let Some(error)=track.as_ref().and_then(|track|track.error.as_ref()) {
@@ -258,8 +259,8 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                                         }
                                     }
                                     StripControls {scene_id:scene.id,strip:strip.clone()}
-                                    div {class:"mixer-routing",role:"group","aria-label":"Bus sends",
-                                        h4 {"Bus sends"}
+                                    div {class:"mixer-routing",role:"group","aria-label":tr("Bus sends"),
+                                        h4 {{tr("Bus sends")}}
                                         div {class:"audio-sends",for bus in &scene.audio.buses {
                                             div {key:"{bus.id}",class:"mixer-send",
                                                 GainFader {label:bus.name.clone(),gain:strip.sends.get(&bus.id).copied().unwrap_or(0),reset_unity:false,change:{let id=bus.id;move |v:u32|edit_strip(client,scene.id,key,StripChange::Send {bus:id,gain:v})}}
@@ -272,11 +273,11 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                     }
                 }
                 if audio_sources.count()==0 {
-                    div {class:"empty-state",p {"Add a microphone or a stream with audio in Live / Sources."}}
+                    div {class:"empty-state",p {{tr("Add a microphone or a stream with audio in Live / Sources.")}}}
                 }
             }
             }
-        }else{div {class:"panel empty-state",h3 {"Create a scene first"}p {"Each scene has an independent audio mixer."}}}
+        }else{div {class:"panel empty-state",h3 {{tr("Create a scene first")}}p {{tr("Each scene has an independent audio mixer.")}}}}
     }
 }
 #[component]
@@ -288,11 +289,11 @@ pub(crate) fn StripControls(
     let key = strip.key();
     let client = use_context::<LiveClient>();
     rsx! {div {class:"form-grid",
-        if show_gain {GainFader {label:"Gain",gain:strip.gain,change:move |v:u32|edit_strip(client,scene_id,key,StripChange::Gain(v))}}
-        Slider {label:"Balance L / R",value:strip.pan,min:-100,max:100,reset:Some(0),change:move |v|edit_strip(client,scene_id,key,StripChange::Pan(v))}
-        div {class:"field",span {"Controls"}div {class:"row",
-            button {class:if strip.muted{"selected"}else{""},"aria-pressed":strip.muted.to_string(),onclick:move |_|edit_strip(client,scene_id,key,StripChange::Mute(!strip.muted)),"Mute"}
-            button {class:if strip.solo{"selected"}else{""},"aria-pressed":strip.solo.to_string(),onclick:move |_|edit_strip(client,scene_id,key,StripChange::Solo(!strip.solo)),"Solo"}
+        if show_gain {GainFader {label:tr("Gain"),gain:strip.gain,change:move |v:u32|edit_strip(client,scene_id,key,StripChange::Gain(v))}}
+        Slider {label:tr("Balance L / R"),value:strip.pan,min:-100,max:100,reset:Some(0),change:move |v|edit_strip(client,scene_id,key,StripChange::Pan(v))}
+        div {class:"field",span {{tr("Controls")}}div {class:"row",
+            button {class:if strip.muted{"selected"}else{""},"aria-pressed":strip.muted.to_string(),onclick:move |_|edit_strip(client,scene_id,key,StripChange::Mute(!strip.muted)),{tr("Mute")}}
+            button {class:if strip.solo{"selected"}else{""},"aria-pressed":strip.solo.to_string(),onclick:move |_|edit_strip(client,scene_id,key,StripChange::Solo(!strip.solo)),{tr("Solo")}}
         }}
     }}
 }

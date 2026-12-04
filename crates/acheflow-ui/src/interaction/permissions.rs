@@ -1,5 +1,6 @@
 //! Durable account/channel consent, separate from temporary live connections.
 use super::*;
+use crate::localization::{tr, trf};
 use crate::server_settings::ActionButton;
 use acheflow_extension_api::client_execution::{Capability, CapabilityGrant};
 
@@ -15,18 +16,18 @@ pub(super) fn WorkspacePermissions() -> Element {
         .cloned();
     rsx! {section {class:"panel workspace-capabilities",
         div {class:"panel-heading",
-            div {h2 {"Channel permissions"} p {class:"form-help","Saved for this workspace. New broadcasts reuse the same permissions."}}
-            ActionButton {expanded:Some(expanded()),onclick:move |_| expanded.set(!expanded()),if expanded() {"Hide permissions"} else {"Review permissions"}}
+            div {h2 {{tr("Channel permissions")}} p {class:"form-help",{tr("Saved for this workspace. New broadcasts reuse the same permissions.")}}}
+            ActionButton {expanded:Some(expanded()),onclick:move |_| expanded.set(!expanded()),if expanded() {{tr("Hide permissions")}} else {{tr("Review permissions")}}}
         }
         div {class:"padded permission-list",hidden:!expanded(),
             if let Some(state) = current {
                 if state.client_capabilities.is_empty() {
-                    div {class:"permission-empty",h3 {"No separate channel rules"} p {class:"form-help","Connected server accounts use the features enabled in their integration settings and authorized by the platform."}}
+                    div {class:"permission-empty",h3 {{tr("No separate channel rules")}} p {class:"form-help",{tr("Connected server accounts use the features enabled in their integration settings and authorized by the platform.")}}}
                 }
                 for grant in state.client_capabilities {
                     PermissionCard {key:"{grant.provider}:{grant.account_id}:{grant.channel_id}",grant}
                 }
-            } else {p {class:"form-help","Open the shared server workspace to manage channel access."}}
+            } else {p {class:"form-help",{tr("Open the shared server workspace to manage channel access.")}}}
         }
     }}
 }
@@ -65,7 +66,7 @@ fn PermissionCard(grant: CapabilityGrant) -> Element {
     };
     let title = channel
         .map(|c| c.label.clone())
-        .unwrap_or_else(|| "Saved channel access".into());
+        .unwrap_or_else(|| tr("Saved channel access").into());
     let stream = channel.and_then(|c| c.stream_id.clone());
     let disabled = (client.busy)()
         || !crate::server_access::allows(
@@ -75,29 +76,29 @@ fn PermissionCard(grant: CapabilityGrant) -> Element {
         provider.is_some_and(|i| i.manifest.subscriptions.iter().any(|s| s == "chat.send"));
     let identity = grant.clone();
     rsx! {article {class:"permission-card",
-        div {class:"permission-heading",div {h3 {"{name}"}p {class:"permission-channel","{title}"}}span {class:if revoked {"badge permission-revoked"} else if connected {"badge account-connected"} else {"badge"},"{label}"}}
-        div {class:"permission-controls",role:"group","aria-label":format!("{} channel permissions",name),
+        div {class:"permission-heading",div {h3 {"{name}"}p {class:"permission-channel","{title}"}}span {class:if revoked {"badge permission-revoked"} else if connected {"badge account-connected"} else {"badge"},{tr(label)}}}
+        div {class:"permission-controls",role:"group","aria-label":trf("{0} channel permissions", &[&name]),
             for (capability, label) in [(Capability::ChatRead,"Read chat"),(Capability::AudienceRead,"Read audience"),(Capability::ChatSend,"Send chat")] {
                 if capability != Capability::ChatSend || send_supported || grant.capabilities.contains(&capability) {
                     {let active=grant.capabilities.contains(&capability);let identity=grant.clone();
                     rsx! {ActionButton {
                         class:if capability==Capability::ChatSend && !active {"permission-toggle allow-chat-send"} else {"permission-toggle"},
                         pressed:Some(active),disabled,
-                        aria_label:Some(if capability==Capability::ChatSend && !active {format!("Allow sending to {} / {}",grant.provider,grant.channel_id)} else {format!("{} for {} / {}",label,grant.provider,grant.channel_id)}),
+                        aria_label:Some(if capability==Capability::ChatSend && !active {trf("Allow sending to {0} / {1}", &[&grant.provider,&grant.channel_id])} else {trf("{0} for {1} / {2}", &[&tr(label),&grant.provider,&grant.channel_id])}),
                         onclick:move |_| update(client,&identity,Some(capability)),
                         span {class:"permission-check","aria-hidden":"true",if active {"✓"} else {""}}
-                        "{label}"
+                        {tr(label)}
                     }}}
                 }
             }
         }
-        if revoked {p {class:"form-help","Connections cannot restore access. Choose permissions above to allow this channel again."}}
+        if revoked {p {class:"form-help",{tr("Connections cannot restore access. Choose permissions above to allow this channel again.")}}}
         div {class:"permission-footer",
-            ActionButton {class:"permission-details",expanded:Some(details()),onclick:move |_|details.set(!details()),if details() {"Hide account details"} else {"Account details"}}
-            ActionButton {class:"permission-revoke",disabled:disabled||revoked,aria_label:Some(format!("Revoke access to {} / {}",grant.provider,grant.channel_id)),onclick:move |_|update(client,&identity,None),"Revoke access"}
+            ActionButton {class:"permission-details",expanded:Some(details()),onclick:move |_|details.set(!details()),if details() {{tr("Hide account details")}} else {{tr("Account details")}}}
+            ActionButton {class:"permission-revoke",disabled:disabled||revoked,aria_label:Some(trf("Revoke access to {0} / {1}", &[&grant.provider,&grant.channel_id])),onclick:move |_|update(client,&identity,None),{tr("Revoke access")}}
         }
-        if details() {dl {class:"permission-identity",dt {"Account"}dd {"{grant.account_id}"}dt {"Channel"}dd {"{grant.channel_id}"}
-            if let Some(stream)=stream {dt {"Current broadcast"}dd {"{stream}"}}
+        if details() {dl {class:"permission-identity",dt {{tr("Account")}}dd {"{grant.account_id}"}dt {{tr("Channel")}}dd {"{grant.channel_id}"}
+            if let Some(stream)=stream {dt {{tr("Current broadcast")}}dd {"{stream}"}}
         }}
     }}
 }

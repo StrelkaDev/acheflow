@@ -3,15 +3,15 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 const source = () => readFileSync(new URL('./startup.js', import.meta.url), 'utf8');
-function fixture({gpu=true, secure=true}={}) {
+function fixture({gpu=true, secure=true, languages, preference}={}) {
   const elements=Object.fromEntries(['acheflow-startup','acheflow-startup-title','acheflow-startup-detail','acheflow-startup-retry'].map(id=>[id,{hidden:id.endsWith('retry'),textContent:'',attrs:{},setAttribute(k,v){this.attrs[k]=v;},remove(){this.removed=true;},addEventListener(){}}]));
   const events=new Map(),frames=[],timers=new Map(); let timer=0,complete,reject;
   class Queue {submit(commands){this.commands=commands;}onSubmittedWorkDone(){return new Promise((resolve,fail)=>{complete=resolve;reject=fail;});}}
   class Context {constructor(){this.canvas={nodeName:'CANVAS',isConnected:true,width:100,height:100};}configure(options){this.options=options;}getCurrentTexture(){return 'texture';}}
   const original={configure:Context.prototype.configure,texture:Context.prototype.getCurrentTexture,submit:Queue.prototype.submit};
-  const window={addEventListener(name,fn){events.set(name,fn);},removeEventListener(name){events.delete(name);}};
+  const window={localStorage:{getItem(){return JSON.stringify({preferences:{language:preference}});}},addEventListener(name,fn){events.set(name,fn);},removeEventListener(name){events.delete(name);}};
   const document={getElementById:id=>elements[id],documentElement:{dataset:{}}};
-  runInNewContext(source(),{window,document,navigator:{gpu:gpu?{}:undefined},isSecureContext:secure,GPUCanvasContext:Context,GPUQueue:Queue,requestAnimationFrame:fn=>frames.push(fn),setTimeout:fn=>{timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id),location:{reload(){}},console});
+  runInNewContext(source(),{window,document,navigator:{gpu:gpu?{}:undefined,languages},isSecureContext:secure,GPUCanvasContext:Context,GPUQueue:Queue,requestAnimationFrame:fn=>frames.push(fn),setTimeout:fn=>{timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id),location:{reload(){}},console});
   return {elements,events,frames,timers,Context,Queue,original,document,complete:()=>complete(),reject:()=>reject(Error('private failure')),async paint(){await Promise.resolve();while(frames.length)frames.shift()();}};
 }
 test('canvas creation and offscreen GPU work do not hide the loading screen',async()=>{
@@ -40,4 +40,13 @@ test('GPU failure retains an actionable screen without exposing exception data',
  const f=fixture(),queue=new f.Queue(),context=new f.Context();context.configure({device:{queue}});context.getCurrentTexture();queue.submit([]);f.reject();await f.paint();
  assert.equal(f.elements['acheflow-startup'].removed,undefined);assert.match(f.elements['acheflow-startup-title'].textContent,/could not start/);
  assert.equal(f.elements['acheflow-startup-retry'].hidden,false);assert.doesNotMatch(f.elements['acheflow-startup-detail'].textContent,/private failure/);
+});
+
+test('startup follows browser language and honors an explicit saved choice',()=>{
+ const russian=fixture({languages:['de-DE','ru-RU']});
+ assert.equal(russian.document.documentElement.lang,'ru');
+ assert.equal(russian.elements['acheflow-startup-title'].textContent,'Загрузка студии');
+ const english=fixture({languages:['ru-RU'],preference:'en'});
+ assert.equal(english.document.documentElement.lang,'en');
+ assert.equal(english.elements['acheflow-startup-title'].textContent,'Loading your studio');
 });

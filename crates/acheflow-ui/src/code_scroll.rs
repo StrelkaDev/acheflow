@@ -1,5 +1,6 @@
 //! Rails stay visible while their axis overflows. Blitz's native overlay
 //! scrollbars fade to zero at rest, which makes code overflow invisible.
+use crate::localization::tr;
 use dioxus_native::{NodeHandle, prelude::*};
 
 const RAIL_SIZE: f64 = 14.;
@@ -163,7 +164,7 @@ pub fn CodeScroll(width: String, height: usize, children: Element) -> Element {
             let fraction=if content>0.{(view/content).clamp(0.03,1.)}else{1.};
             let position=if content>view && view>0. {offset/(content-view)*(1.-fraction)}else{0.};
             rsx! {div {class:if horizontal{"code-rail horizontal"}else{"code-rail vertical"},
-                role:"scrollbar",tabindex:"0","aria-label":if horizontal{"Code horizontal scroll"}else{"Code vertical scroll"},
+                role:"scrollbar",tabindex:"0","aria-label":if horizontal{tr("Code horizontal scroll")}else{tr("Code vertical scroll")},
                 "aria-orientation":if horizontal{"horizontal"}else{"vertical"},"aria-valuemin":"0","aria-valuemax":(content-view).max(0.).round().to_string(),"aria-valuenow":offset.round().to_string(),
                 onmousedown:move |e| {e.prevent_default();let p=e.element_coordinates();let value=if horizontal{p.x}else{p.y};spawn(async move{scroll(handle,metrics,horizontal,(value/view.max(1.))*(content-view).max(0.));});},
                 onkeydown:move |e| {

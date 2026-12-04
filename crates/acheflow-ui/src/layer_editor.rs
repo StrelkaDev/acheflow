@@ -1,3 +1,4 @@
+use crate::localization::{tr, trf};
 use crate::{
     code_editor::{CodeEditor, CodeKind},
     project::{EffectKind, Layer, LayerEffect, Workspace},
@@ -143,26 +144,26 @@ pub(crate) fn LayerEditor(
     });
 
     rsx! {
-        div {class:"panel-heading",h3 {"Layers"}span {class:"form-help","Top of list = front"}}
+        div {class:"panel-heading",h3 {{tr("Layers")}}span {class:"form-help",{tr("Top of list = front")}}}
         div {class:"layer-stack",for (index,layer) in layers.iter().enumerate().rev() {
             {let layer_id = layer.id; rsx! {
             div {key:"{layer_id}",class:if selection()==Some(layer_id){"layer-stack-row active"}else{"layer-stack-row"},
                 crate::server_settings::ActionButton {class:"layer-select",pressed:Some(selection()==Some(layer_id)),onclick:move |_|selection.set(Some(layer_id)),
                     "{index + 1} · "
-                    {{workspace.sources.iter().find(|s|s.id==layer.source_id).map(|s|s.name.clone()).unwrap_or_else(||"Missing source".into())}}
+                    {{workspace.sources.iter().find(|s|s.id==layer.source_id).map(|s|s.name.clone()).unwrap_or_else(||tr("Missing source").into())}}
                 }
-                crate::server_settings::ActionButton {disabled:index+1==layers.len(),aria_label:Some("Bring forward".into()),onclick:move |_| {
+                crate::server_settings::ActionButton {disabled:index+1==layers.len(),aria_label:Some(tr("Bring forward").into()),onclick:move |_| {
                     move_layer(project,target,layer_id,1,history);
-                },"Forward"}
-                crate::server_settings::ActionButton {disabled:index==0,aria_label:Some("Send backward".into()),onclick:move |_| {
+                },{tr("Forward")}}
+                crate::server_settings::ActionButton {disabled:index==0,aria_label:Some(tr("Send backward").into()),onclick:move |_| {
                     move_layer(project,target,layer_id,-1,history);
-                },"Backward"}
+                },{tr("Backward")}}
             }
-        }}}if layers.is_empty(){p {class:"padded form-help","Add a source above to create a layer."}}}
+        }}}if layers.is_empty(){p {class:"padded form-help",{tr("Add a source above to create a layer.")}}}}
         for layer in layers.iter().filter(|l| visited.read().contains(&l.id)) {
             LayerInspector { key:"{layer.id}", project, target, layer_id:layer.id, selected:selection()==Some(layer.id), selection, history }
         }
-        if selection().is_none() && !layers.is_empty(){p {class:"padded form-help","Select a layer on the canvas or in this list to resize, crop and add effects."}}
+        if selection().is_none() && !layers.is_empty(){p {class:"padded form-help",{tr("Select a layer on the canvas or in this list to resize, crop and add effects.")}}}
     }
 }
 
@@ -315,17 +316,17 @@ fn LayerInspector(
     };
     rsx! {
             div {class:"layer-inspector",style:if selected {"display:block"}else{"display:none"},
-                div {class:"panel-heading",h3 {"Selected layer · {index + 1}"}button {onclick:move |_| {
+                div {class:"panel-heading",h3 {{trf("Selected layer · {0}", &[&(index + 1)])}}button {onclick:move |_| {
                     if let Some(layers)=project.write().scenes.iter_mut().find(|s|s.id==target.scene).and_then(|s|target.layers_mut(s))
                         && let Some(index)=layers.iter().position(|layer|layer.id==layer_id) {
                         if let Some(mut history)=history {history.write().record_presence(target,layers,index,false);}
                         layers.remove(index);
                         selection.set(None);
                     }
-                },"Remove layer"}}
+                },{tr("Remove layer")}}}
                 if workspace.sources.iter().any(|s|s.id==layer.source_id && matches!(s.kind,acheflow_media_api::visual::SourceKind::Chat(_))){crate::visual_sources::ChatSettings{project,source_id:layer.source_id}}
-                div {class:"panel-heading",h3 {"Layer CSS"}}
-                p {class:"inspector-help form-help","One stylesheet controls position, size, crop and appearance. Target .layer (or :layer). Crop uses --crop-left/top/right/bottom in source px or %. Use object-fit and object-position to place the image inside."}
+                div {class:"panel-heading",h3 {{tr("Layer CSS")}}}
+                p {class:"inspector-help form-help",{tr("One stylesheet controls position, size, crop and appearance. Target .layer (or :layer). Crop uses --crop-left/top/right/bottom in source px or %. Use object-fit and object-position to place the image inside.")}}
                 div {class:"row padded",
                     for fit in ["fill","contain","cover","none","scale-down"] {
                         button {onclick:move |_|edit_css(project,target,layer_id,history,|layer|
@@ -334,32 +335,32 @@ fn LayerInspector(
                     }
                     button {onclick:move |_|edit_css(project,target,layer_id,history,|layer|
                         acheflow_media_api::appearance::managed_css(&layer_css(layer),"frame",".layer {border:4px solid #ff9944;border-radius:24px;}")
-                    ),"+ Border"}
+                    ),{tr("+ Border")}}
                     button {onclick:move |_|edit_css(project,target,layer_id,history,|layer|
                         acheflow_media_api::appearance::managed_css(&layer_css(layer),"animation","@keyframes layer_pulse {from {opacity:0.45;} to {opacity:1;}} .layer {animation:layer_pulse 2s ease-in-out infinite alternate;}")
-                    ),"+ Animation"}
+                    ),{tr("+ Animation")}}
                 }
-                CodeEditor {label:"Layer CSS",kind:CodeKind::Css,value:layer_css(layer),change:move |value|edit_css(project,target,layer_id,history,|_|value)}
-                div {class:"panel-heading",h3 {"Layer effects"}span {class:"badge","{layer.effects.len()} / 8"}}
-                p {class:"inspector-help form-help","GPU effects run from top to bottom after cropping. CSS decorates the processed layer. Audio is unchanged."}
-                div {class:"row padded effect-add",for kind in EffectKind::ADDABLE {button {disabled:layer.effects.len()>=8,onclick:move |_|edit_effects(project,target,layer_id,history,None,|effects|{if effects.len()<8{effects.push(LayerEffect::new(kind));}}),"+ {kind.label()}"}}}
+                CodeEditor {label:tr("Layer CSS"),kind:CodeKind::Css,value:layer_css(layer),change:move |value|edit_css(project,target,layer_id,history,|_|value)}
+                div {class:"panel-heading",h3 {{tr("Layer effects")}}span {class:"badge","{layer.effects.len()} / 8"}}
+                p {class:"inspector-help form-help",{tr("GPU effects run from top to bottom after cropping. CSS decorates the processed layer. Audio is unchanged.")}}
+                div {class:"row padded effect-add",for kind in EffectKind::ADDABLE {button {disabled:layer.effects.len()>=8,onclick:move |_|edit_effects(project,target,layer_id,history,None,|effects|{if effects.len()<8{effects.push(LayerEffect::new(kind));}}),"+ "{tr(kind.label())}}}}
                 for (effect_index,entry) in layer.effects.iter().enumerate() {
                     {let effect_id=entry.id; let effect=entry; rsx! {
                     div {key:"{effect_id}",class:"effect-row",
-                        div {class:"row",strong {"{effect.kind.label()}"}
-                            button {"aria-pressed":effect.enabled.to_string(),onclick:move |_|edit_effect(project,target,layer_id,effect_id,history,None,|e|e.enabled = !e.enabled),if effect.enabled {"Enabled"}else{"Disabled"}}
-                            button {disabled:effect_index==0,"aria-label":"Move effect earlier",onclick:move |_|move_effect(project,target,layer_id,effect_id,-1,history),"↑"}
-                            button {disabled:effect_index+1==layer.effects.len(),"aria-label":"Move effect later",onclick:move |_|move_effect(project,target,layer_id,effect_id,1,history),"↓"}
-                            button {onclick:move |_|edit_effects(project,target,layer_id,history,None,|effects|effects.retain(|e| e.id!=effect_id)),"Remove"}
+                        div {class:"row",strong {{tr(effect.kind.label())}}
+                            button {"aria-pressed":effect.enabled.to_string(),onclick:move |_|edit_effect(project,target,layer_id,effect_id,history,None,|e|e.enabled = !e.enabled),if effect.enabled {{tr("Enabled")}}else{{tr("Disabled")}}}
+                            button {disabled:effect_index==0,"aria-label":tr("Move effect earlier"),onclick:move |_|move_effect(project,target,layer_id,effect_id,-1,history),"↑"}
+                            button {disabled:effect_index+1==layer.effects.len(),"aria-label":tr("Move effect later"),onclick:move |_|move_effect(project,target,layer_id,effect_id,1,history),"↓"}
+                            button {onclick:move |_|edit_effects(project,target,layer_id,history,None,|effects|effects.retain(|e| e.id!=effect_id)),{tr("Remove")}}
                         }
                         if effect.kind==EffectKind::ColorCorrection {
                             ColorCorrectionControls {project,target,layer_id,effect_id,history,correction:effect.color_correction.unwrap_or_default()}
                         } else {
-                            Slider {label:effect.kind.amount_label(),unit:if effect.kind==EffectKind::Blur {"px"}else{"%"},value:effect.amount as i32,min:0,max:effect.kind.max() as i32,reset:Some(effect.kind.default_amount() as i32),change:move |v:i32|edit_effect(project,target,layer_id,effect_id,history,Some("amount"),|e|e.amount=v as u32)}
+                            Slider {label:tr(effect.kind.amount_label()),unit:if effect.kind==EffectKind::Blur {"px"}else{"%"},value:effect.amount as i32,min:0,max:effect.kind.max() as i32,reset:Some(effect.kind.default_amount() as i32),change:move |v:i32|edit_effect(project,target,layer_id,effect_id,history,Some("amount"),|e|e.amount=v as u32)}
                         }
                         if effect.kind==EffectKind::Wgsl {
-                            p {class:"form-help","fn effect(uv, color) → vec4f · sample_source(uv) · params.time (seconds), params.strength, params.size. Bounded fragment functions; no loops or custom bindings."}
-                            CodeEditor {label:"WGSL shader",kind:CodeKind::Wgsl,value:effect.shader.clone(),change:move |v|edit_effect(project,target,layer_id,effect_id,history,None,|e|e.shader=v)}
+                            p {class:"form-help",{tr("fn effect(uv, color) → vec4f · sample_source(uv) · params.time (seconds), params.strength, params.size. Bounded fragment functions; no loops or custom bindings.")}}
+                            CodeEditor {label:tr("WGSL shader"),kind:CodeKind::Wgsl,value:effect.shader.clone(),change:move |v|edit_effect(project,target,layer_id,effect_id,history,None,|e|e.shader=v)}
                         }
                         if effect.kind==EffectKind::ChromaKey {
                             ChromaKeyControls {project,target,layer_id,effect_id,history,key_settings:effect.chroma_key.unwrap_or_default()}
@@ -435,7 +436,7 @@ fn ColorCorrectionControls(
     ];
     rsx! {
         for (label, value, reset, min, max, set) in sliders {
-            Slider {key:"{label}",label,value:value as i32,min:min as i32,max:max as i32,reset:Some(reset as i32),unit:"%",
+            Slider {key:"{label}",label:tr(label),value:value as i32,min:min as i32,max:max as i32,reset:Some(reset as i32),unit:"%",
                 format_value:(label=="Gamma").then(|| Callback::new(|v:i32|format!("{:.2}", f64::from(v)/100.))),
                 change:move |v:i32|edit_effect(project,target,layer_id,effect_id,history,Some(label),|effect|{
                     set(effect.color_correction.get_or_insert_with(ColorCorrection::default),v as u32);
@@ -464,18 +465,18 @@ fn ChromaKeyControls(
     let valid = parse_key_color(&color.read()).is_some();
     rsx! {
         div {class:"chroma-key-controls",
-            crate::live::Field {label:"Key color (hex)",value:color(),change:move |value:String| {
+            crate::live::Field {label:tr("Key color (hex)"),value:color(),change:move |value:String| {
                 let parsed=parse_key_color(&value);
                 color.set(value);
                 if let Some(rgb)=parsed {
                     edit_key(project,target,layer_id,effect_id,history,"color",|key| key.color=rgb);
                 }
             }}
-            if !valid {p {class:"field-error","Enter a color such as #0DBF14."}}
-            Slider {label:"Tolerance",unit:"%",value:key_settings.tolerance as i32,min:0,max:100,reset:Some(defaults.tolerance as i32),change:move |v:i32|edit_key(project,target,layer_id,effect_id,history,"tolerance",|key|key.tolerance=v as u8)}
-            Slider {label:"Softness",unit:"%",value:key_settings.softness as i32,min:1,max:100,reset:Some(defaults.softness as i32),change:move |v:i32|edit_key(project,target,layer_id,effect_id,history,"softness",|key|key.softness=v as u8)}
-            Slider {label:"Edge smoothing",unit:" px",value:key_settings.edge as i32,min:0,max:ChromaKey::MAX_EDGE as i32,reset:Some(defaults.edge as i32),change:move |v:i32|edit_key(project,target,layer_id,effect_id,history,"edge",|key|key.edge=v as u8)}
-            Slider {label:"Despill",unit:"%",value:key_settings.despill as i32,min:0,max:100,reset:Some(defaults.despill as i32),change:move |v:i32|edit_key(project,target,layer_id,effect_id,history,"despill",|key|key.despill=v as u8)}
+            if !valid {p {class:"field-error",{tr("Enter a color such as #0DBF14.")}}}
+            Slider {label:tr("Tolerance"),unit:"%",value:key_settings.tolerance as i32,min:0,max:100,reset:Some(defaults.tolerance as i32),change:move |v:i32|edit_key(project,target,layer_id,effect_id,history,"tolerance",|key|key.tolerance=v as u8)}
+            Slider {label:tr("Softness"),unit:"%",value:key_settings.softness as i32,min:1,max:100,reset:Some(defaults.softness as i32),change:move |v:i32|edit_key(project,target,layer_id,effect_id,history,"softness",|key|key.softness=v as u8)}
+            Slider {label:tr("Edge smoothing"),unit:" px",value:key_settings.edge as i32,min:0,max:ChromaKey::MAX_EDGE as i32,reset:Some(defaults.edge as i32),change:move |v:i32|edit_key(project,target,layer_id,effect_id,history,"edge",|key|key.edge=v as u8)}
+            Slider {label:tr("Despill"),unit:"%",value:key_settings.despill as i32,min:0,max:100,reset:Some(defaults.despill as i32),change:move |v:i32|edit_key(project,target,layer_id,effect_id,history,"despill",|key|key.despill=v as u8)}
         }
     }
 }

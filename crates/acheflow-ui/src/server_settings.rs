@@ -1,5 +1,6 @@
 //! Shared connection settings and native-only process controls.
 mod callback_proxy;
+use crate::localization::{tr, tr_text, trf};
 use crate::project::Workspace;
 use acheflow_media_api::server::ServerInfo;
 use dioxus_native::prelude::*;
@@ -171,7 +172,7 @@ fn local_endpoint_if_current(
 pub(crate) fn ServerSettings(
     project: Signal<Workspace>,
     catalog: Signal<crate::workspaces::Catalog>,
-    storage_status: Signal<String>,
+    storage_status: Signal<crate::workspaces::StorageStatus>,
 ) -> Element {
     let mut state = use_context::<ServerState>();
     let mut address = use_signal(|| project.peek().server_url.clone());
@@ -185,24 +186,24 @@ pub(crate) fn ServerSettings(
     };
     rsx! {
         section {class:"panel server-settings",
-            div {class:"panel-heading",div {h2 {"Server"}p {"Choose the server for this workspace."}}span {class:"badge",role:"status","{availability}"}}
+            div {class:"panel-heading",div {h2 {{tr("Server")}}p {{tr("Choose the server for this workspace.")}}}span {class:"badge",role:"status",{tr(availability)}}}
             div {class:"padded",
                 div {class:"server-connection",
-                    label {class:"field",span {"Workspace server address"}
-                        input {r#type:"text","aria-label":"Workspace server address",value:address(),disabled:!crate::media::can_choose_server(),oninput:move|e|address.set(e.value())}
+                    label {class:"field",span {{tr("Workspace server address")}}
+                        input {r#type:"text","aria-label":tr("Workspace server address"),value:address(),disabled:!crate::media::can_choose_server(),oninput:move|e|address.set(e.value())}
                     }
                     ActionButton {disabled:!crate::media::can_choose_server(),onclick:move |_|{
                         match acheflow_media_api::workspace::normalize_server_url(&address.peek()) {
                             Ok(url)=>{let mut project=project;project.write().server_url=url;state.error.set(String::new());},
                             Err(error)=>state.error.set(error),
                         }
-                    },"Connect"}
+                    },{tr("Connect")}}
                 }
-                if let Some(info)=(state.info)() {p {class:"form-help","Server v{info.version}"}}
-                if !crate::media::can_choose_server() {p {class:"form-help","This browser client is connected to the server hosting it."}}
+                if let Some(info)=(state.info)() {p {class:"form-help",{trf("Server v{0}", &[&info.version])}}}
+                if !crate::media::can_choose_server() {p {class:"form-help",{tr("This browser client is connected to the server hosting it.")}}}
                 {local_controls(project, catalog, state)}
-                if !(state.error)().is_empty() {p {class:"error",role:"alert","{state.error}"}}
-                p {class:"form-help",role:"status","{storage_status}"}
+                if !(state.error)().is_empty() {p {class:"error",role:"alert",{tr_text((state.error)())}}}
+                p {class:"form-help",role:"status",{storage_status.read().label()}}
             }
         }
         callback_proxy::CallbackProxySettings{project}
@@ -220,7 +221,7 @@ fn local_controls(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (project, catalog, state);
-        rsx! {p {class:"form-help","To start a local server, open the desktop app."}}
+        rsx! {p {class:"form-help",{tr("To start a local server, open the desktop app.")}}}
     }
 }
 
@@ -273,19 +274,19 @@ fn LocalControls(
         .unwrap_or_else(|| "—".into());
     rsx! {
         div {class:"local-server",
-            div {class:"server-section-heading",h3 {"Local server"}span {class:"badge",role:"status","{label}"}}
+            div {class:"server-section-heading",h3 {{tr("Local server")}}span {class:"badge",role:"status",{tr(label)}}}
             div {class:"server-actions",
-                ActionButton {id:"local-server-start",disabled:busy||owned||external.is_some()||manager.is_none(),onclick:move|_|native::action(state,project,preferences_start.clone(),"start",start_manager.clone()),"Start server"}
-                ActionButton {id:"local-server-stop",disabled:!owned||process.phase==Phase::Stopping,onclick:move|_|native::action(state,project,preferences_stop.clone(),"stop",stop_manager.clone()),"Stop server"}
-                ActionButton {id:"local-server-restart",disabled:busy||!owned,onclick:move|_|native::action(state,project,preferences_restart.clone(),"restart",restart_manager.clone()),"Restart server"}
-                ActionButton {id:"use-local-server",disabled:busy||!can_connect,onclick:move|_|project.write().server_url=local_endpoint.clone(),"Use local server"}
+                ActionButton {id:"local-server-start",disabled:busy||owned||external.is_some()||manager.is_none(),onclick:move|_|native::action(state,project,preferences_start.clone(),"start",start_manager.clone()),{tr("Start server")}}
+                ActionButton {id:"local-server-stop",disabled:!owned||process.phase==Phase::Stopping,onclick:move|_|native::action(state,project,preferences_stop.clone(),"stop",stop_manager.clone()),{tr("Stop server")}}
+                ActionButton {id:"local-server-restart",disabled:busy||!owned,onclick:move|_|native::action(state,project,preferences_restart.clone(),"restart",restart_manager.clone()),{tr("Restart server")}}
+                ActionButton {id:"use-local-server",disabled:busy||!can_connect,onclick:move|_|project.write().server_url=local_endpoint.clone(),{tr("Use local server")}}
             }
-            if external.is_some()&&!owned {p {class:"form-help","This server was started outside this client. It can be used here; stop it from its owner."}}
-            if owned {p {class:"form-help","Owned process: {process.pid.unwrap_or_default()}"}}
-            p {class:"form-help","Endpoint: http://127.0.0.1:{preferences.http_port} · Version: {version}"}
+            if external.is_some()&&!owned {p {class:"form-help",{tr("This server was started outside this client. It can be used here; stop it from its owner.")}}}
+            if owned {p {class:"form-help",{trf("Owned process: {0}", &[&process.pid.unwrap_or_default()])}}}
+            p {class:"form-help",{trf("Endpoint: http://127.0.0.1:{0} · Version: {1}", &[&preferences.http_port, &version])}}
             div {class:"server-ports",
-                label {class:"field",span {"HTTP port"}input {r#type:"text",inputmode:"numeric",pattern:"[0-9]*","aria-label":"Local HTTP port",value:http(),disabled:owned||busy,oninput:move|e|http.set(e.value())}}
-                label {class:"field",span {"RTMP port"}input {r#type:"text",inputmode:"numeric",pattern:"[0-9]*","aria-label":"Local RTMP port",value:rtmp(),disabled:owned||busy,oninput:move|e|rtmp.set(e.value())}}
+                label {class:"field",span {{tr("HTTP port")}}input {r#type:"text",inputmode:"numeric",pattern:"[0-9]*","aria-label":tr("Local HTTP port"),value:http(),disabled:owned||busy,oninput:move|e|http.set(e.value())}}
+                label {class:"field",span {{tr("RTMP port")}}input {r#type:"text",inputmode:"numeric",pattern:"[0-9]*","aria-label":tr("Local RTMP port"),value:rtmp(),disabled:owned||busy,oninput:move|e|rtmp.set(e.value())}}
                 ActionButton {disabled:owned||busy,onclick:move|_|{
                     let mut prefs=catalog.peek().server_preferences();
                     let parsed=http.peek().parse::<u16>().ok().zip(rtmp.peek().parse::<u16>().ok());
@@ -294,24 +295,24 @@ fn LocalControls(
                         Ok(())=>{catalog.write().set_server_preferences(prefs);ports_error.set(String::new());},
                         Err(error)=>ports_error.set(error),
                     }
-                },"Save ports"}
+                },{tr("Save ports")}}
             }
-            if !ports_error().is_empty() {p {class:"error",role:"alert","{ports_error}"}}
+            if !ports_error().is_empty() {p {class:"error",role:"alert",{tr_text(ports_error())}}}
             FfmpegPathSetting {catalog,busy}
             div {class:"server-preferences",
                 label {input {r#type:"checkbox",id:"server-allow-network",checked:preferences.allow_network,disabled:busy,
                     onkeydown:move|e|{if !busy && !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.allow_network= !prefs.allow_network;catalog.write().set_server_preferences(prefs);}},
                     oninput:move|e|{if !busy {let mut prefs=catalog.peek().server_preferences();prefs.allow_network=e.checked();catalog.write().set_server_preferences(prefs);}}
-                }span {"Allow connections from other devices"}}
+                }span {{tr("Allow connections from other devices")}}}
             }
-            p {class:"form-help","Keep off for localhost only. Enable for network access; start or restart the server to apply."}
-            if preferences.allow_network {p {class:"form-help","On another device, use this computer’s network IP and HTTP port {preferences.http_port}."}}
+            p {class:"form-help",{tr("Keep off for localhost only. Enable for network access; start or restart the server to apply.")}}
+            if preferences.allow_network {p {class:"form-help",{trf("On another device, use this computer’s network IP and HTTP port {0}.", &[&preferences.http_port])}}}
             div {class:"server-preferences",
-                label {input {r#type:"checkbox",id:"server-auto-start",checked:preferences.start_with_client,onkeydown:move|e|{if !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.start_with_client= !prefs.start_with_client;catalog.write().set_server_preferences(prefs);}},oninput:move|e|{let mut prefs=catalog.peek().server_preferences();prefs.start_with_client=e.checked();catalog.write().set_server_preferences(prefs);}}span {"Start local server with the desktop app"}}
-                label {input {r#type:"checkbox",id:"server-keep-running",checked:preferences.keep_running_on_exit,onkeydown:move|e|{if !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.keep_running_on_exit= !prefs.keep_running_on_exit;if let Some(manager)=&keyboard_manager {manager.set_keep_running_on_exit(prefs.keep_running_on_exit);}catalog.write().set_server_preferences(prefs);}},oninput:move|e|{let mut prefs=catalog.peek().server_preferences();prefs.keep_running_on_exit=e.checked();if let Some(manager)=&manager {manager.set_keep_running_on_exit(prefs.keep_running_on_exit);}catalog.write().set_server_preferences(prefs);}}span {"Keep local server running when the app closes"}}
+                label {input {r#type:"checkbox",id:"server-auto-start",checked:preferences.start_with_client,onkeydown:move|e|{if !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.start_with_client= !prefs.start_with_client;catalog.write().set_server_preferences(prefs);}},oninput:move|e|{let mut prefs=catalog.peek().server_preferences();prefs.start_with_client=e.checked();catalog.write().set_server_preferences(prefs);}}span {{tr("Start local server with the desktop app")}}}
+                label {input {r#type:"checkbox",id:"server-keep-running",checked:preferences.keep_running_on_exit,onkeydown:move|e|{if !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.keep_running_on_exit= !prefs.keep_running_on_exit;if let Some(manager)=&keyboard_manager {manager.set_keep_running_on_exit(prefs.keep_running_on_exit);}catalog.write().set_server_preferences(prefs);}},oninput:move|e|{let mut prefs=catalog.peek().server_preferences();prefs.keep_running_on_exit=e.checked();if let Some(manager)=&manager {manager.set_keep_running_on_exit(prefs.keep_running_on_exit);}catalog.write().set_server_preferences(prefs);}}span {{tr("Keep local server running when the app closes")}}}
             }
-            if let Some(error)=process.error && (state.error)().is_empty() {p {class:"error",role:"alert","{error}"}}
-            if process.forced_stop {p {class:"form-help","The last process needed forced termination."}}
+            if let Some(error)=process.error && (state.error)().is_empty() {p {class:"error",role:"alert",{tr_text(error.to_string())}}}
+            if process.forced_stop {p {class:"form-help",{tr("The last process needed forced termination.")}}}
         }
     }
 }
@@ -328,8 +329,8 @@ fn FfmpegPathSetting(mut catalog: Signal<crate::workspaces::Catalog>, busy: bool
     let mut error = use_signal(String::new);
     rsx! {
         div {class:"server-actions",
-            label {class:"field",span {"FFmpeg executable"}
-                input {id:"local-ffmpeg-path",r#type:"text",value:draft(),placeholder:"Automatic discovery",disabled:busy,
+            label {class:"field",span {{tr("FFmpeg executable")}}
+                input {id:"local-ffmpeg-path",r#type:"text",value:draft(),placeholder:tr("Automatic discovery"),disabled:busy,
                     oninput:move |event| {draft.set(event.value());error.set(String::new());}}
             }
             ActionButton {id:"save-local-ffmpeg-path",disabled:busy||draft().trim()==saved,onclick:move |_| {
@@ -344,10 +345,10 @@ fn FfmpegPathSetting(mut catalog: Signal<crate::workspaces::Catalog>, busy: bool
                     }
                     Err(message)=>error.set(message),
                 }
-            },"Save FFmpeg path"}
+            },{tr("Save FFmpeg path")}}
         }
-        p {class:"form-help","Enter an absolute path if automatic discovery misses FFmpeg. Restart the local server to apply."}
-        if !error().is_empty() {p {class:"error",role:"alert","{error}"}}
+        p {class:"form-help",{tr("Enter an absolute path if automatic discovery misses FFmpeg. Restart the local server to apply.")}}
+        if !error().is_empty() {p {class:"error",role:"alert",{tr_text(error())}}}
     }
 }
 
@@ -356,9 +357,9 @@ pub(crate) fn StartupLogs() -> Element {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let state = use_context::<ServerState>();
-        rsx! {details {class:"startup-logs",summary {"Local process output"}
-            p {class:"form-help","Output captured from the local server started by this client. It may differ from the selected server."}
-            pre {class:"server-logs",tabindex:"0","aria-label":"Recent local server logs",if (state.logs)().is_empty(){"No output from this client’s server yet."}else{"{(state.logs)().join(\"\")}"}}
+        rsx! {details {class:"startup-logs",summary {{tr("Local process output")}}
+            p {class:"form-help",{tr("Output captured from the local server started by this client. It may differ from the selected server.")}}
+            pre {class:"server-logs",tabindex:"0","aria-label":tr("Recent local server logs"),if (state.logs)().is_empty(){{tr("No output from this client’s server yet.")}}else{"{(state.logs)().join(\"\")}"}}
         }}
     }
     #[cfg(target_arch = "wasm32")]

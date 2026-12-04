@@ -1,4 +1,5 @@
 //! Shared native/WASM slider: Blitz does not implement HTML range controls.
+use crate::localization::{tr_text, trf};
 use dioxus_native::prelude::dioxus_html::input_data::MouseButton;
 use dioxus_native::{NodeHandle, prelude::*};
 
@@ -61,14 +62,18 @@ pub(crate) fn Slider(
         0.
     };
     let position = fraction.clamp(0., 1.) * 100.;
-    let format =
-        |value| format_value.map_or_else(|| format!("{value}{unit}"), |format| format.call(value));
+    let format = |value| {
+        format_value.map_or_else(
+            || format!("{value}{}", tr_text(&unit)),
+            |format| format.call(value),
+        )
+    };
     let readout = format(current());
     rsx! {div {class:if vertical {"value-slider vertical-slider"}else{"value-slider"},
         div {class:"slider-caption",span {"{label}"}if !vertical {span {class:"slider-readout","{readout}"}}}
         div {class:if vertical {"slider-control vertical"}else{"slider-control"},role:"slider",tabindex:0,
             "aria-label":label.clone(),"aria-valuemin":min.to_string(),"aria-valuemax":max.to_string(),"aria-valuenow":current().to_string(),"aria-valuetext":readout.clone(),"aria-orientation":if vertical {"vertical"}else{"horizontal"},
-            title:format!("{label}: {readout}. Arrow keys: one step; Page Up/Down: ten steps."),
+            title:trf("{0}: {1}. Arrow keys: one step; Page Up/Down: ten steps.", &[&label, &readout]),
             onmounted:move |e|handle.set(e.data().downcast::<NodeHandle>().cloned()),
             onpointerdown:move |e|{
                 if !e.is_primary() || e.trigger_button().is_some_and(|b|b!=MouseButton::Primary){return;}
@@ -121,6 +126,6 @@ pub(crate) fn Slider(
             if dragging() {div {class:"slider-drag-shield"}}
         }
         if vertical {span {class:"slider-readout","{readout}"}}
-        if let Some(reset)=reset {button {class:"slider-reset",title:format!("Reset {label} to {}",format(reset)),"aria-label":format!("Reset {label} to {}",format(reset)),onclick:move |_|update(reset),"↺"}}
+        if let Some(reset)=reset {button {class:"slider-reset",title:trf("Reset {0} to {1}", &[&label, &format(reset)]),"aria-label":trf("Reset {0} to {1}", &[&label, &format(reset)]),onclick:move |_|update(reset),"↺"}}
     }}
 }

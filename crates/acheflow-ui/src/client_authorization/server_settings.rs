@@ -1,5 +1,6 @@
 //! A separate, ephemeral authorizer for the server part. No device vault access.
 use super::*;
+use crate::localization::{tr, tr_text, trf};
 use crate::{control_client::ControlClient, server_access, server_settings::ActionButton};
 use acheflow_extension_api::{integration::GuestManifest, parts::ExecutionHost};
 use acheflow_media_api::access::Permission as P;
@@ -54,14 +55,14 @@ pub(crate) fn ServerSettings() -> Element {
         }
     });
     if !server_access::allows(P::ExtensionsConfigure) {
-        return rsx! {p{class:"form-help","Your role can view shared chat. Server integration settings require extension configuration permission."}};
+        return rsx! {p{class:"form-help",{tr("Your role can view shared chat. Server integration settings require extension configuration permission.")}}};
     }
     match &*catalog.read_unchecked() {
         Some(Ok(manifests)) => {
             rsx! {for source in manifests {ServerCard{key:"{identity():?}:{source}",source:source.clone()}}}
         }
-        Some(Err(error)) => rsx! {p{class:"field-error","{error}"}},
-        None => rsx! {p{class:"form-help","Loading server integrations…"}},
+        Some(Err(error)) => rsx! {p{class:"field-error",{tr_text(error)}}},
+        None => rsx! {p{class:"form-help",{tr("Loading server integrations…")}}},
     }
 }
 #[component]
@@ -93,13 +94,13 @@ fn ServerCard(source: String) -> Element {
     rsx! {section{class:"panel extension-card server-integration",
         div{class:"panel-heading",
             div{class:"extension-card-heading",
-                div{class:"extension-identity",h2{"{manifest.name}"}span{class:if state=="running"{"badge account-connected"}else{"badge"},"{label}"}}
-                if let Some(binding)=current {p{class:"form-help","{binding.account_id} · Channel {binding.channel_id}"}}
-                else{p{class:"form-help","Connect the server account to collect shared chat."}}
+                div{class:"extension-identity",h2{"{manifest.name}"}span{class:if state=="running"{"badge account-connected"}else{"badge"},{tr(label)}}}
+                if let Some(binding)=current {p{class:"form-help",{trf("{0} · Channel {1}", &[&binding.account_id, &binding.channel_id])}}}
+                else{p{class:"form-help",{tr("Connect the server account to collect shared chat.")}}}
             }
-            ActionButton{expanded:Some(expanded()),onclick:move|_|expanded.set(!expanded()),if expanded(){"Close settings"}else{"Account & settings"}}
+            ActionButton{expanded:Some(expanded()),onclick:move|_|expanded.set(!expanded()),if expanded(){{tr("Close settings")}}else{{tr("Account & settings")}}}
         }
-        if state=="storage_unavailable" {p{class:"padded form-help",role:"alert","The server could not open the saved account. Unlock Keychain on the server, then choose Retry saved account in Account & settings."}}
+        if state=="storage_unavailable" {p{class:"padded form-help",role:"alert",{tr("The server could not open the saved account. Unlock Keychain on the server, then choose Retry saved account in Account & settings.")}}}
         if expanded(){div{class:"padded extension-settings",ServerLoad{source}}}
     }}
 }
@@ -167,8 +168,8 @@ fn ServerLoad(source: String) -> Element {
         Some(Ok((module, settings))) => {
             rsx! {ServerAuthorization{source,module:module.clone(),adapter,settings_source:settings.clone()}}
         }
-        Some(Err(error)) => rsx! {p{class:"field-error","{error}"}},
-        None => rsx! {p{class:"form-help","Loading authorization…"}},
+        Some(Err(error)) => rsx! {p{class:"field-error",{tr_text(error)}}},
+        None => rsx! {p{class:"form-help",{tr("Loading authorization…")}}},
     }
 }
 #[component]
@@ -182,7 +183,7 @@ fn ServerAuthorization(
     let mut manifest: GuestManifest = serde_json::from_str(&source).unwrap();
     manifest = match manifest.select_part(ExecutionHost::Server) {
         Ok(Some(m)) => m,
-        _ => return rsx! {p{class:"field-error","Invalid server extension part."}},
+        _ => return rsx! {p{class:"field-error",{tr("Invalid server extension part.")}}},
     };
     let id = manifest.id.clone();
     let name = manifest.name.clone();
@@ -256,7 +257,7 @@ fn ServerAuthorization(
     let needs_sign_in = provider_state(original, &id).as_deref() == Some("needs_authorization");
     let authorize = server_access::allows(P::ExtensionsRun) && (!bound || change_account());
     rsx! {div{class:"server-authorization",
-        div{class:"extension-settings-group",h3{"Server features"}
+        div{class:"extension-settings-group",h3{{tr("Server features")}}
             div{class:"extension-functions",for setting in manifest.settings.iter().filter(|s|!s.secret&&s.toggle).cloned(){crate::interaction::ExtensionSetting{extension:id.clone(),setting,local:true}}}
             div{class:"extension-fields",for setting in manifest.settings.iter().filter(|s|!s.secret&&!s.toggle&&!manifest.application_setup.as_ref().is_some_and(|setup|setup.settings.contains(&s.id))).cloned(){crate::interaction::ExtensionSetting{extension:id.clone(),setting,local:true}}}
         }
@@ -265,9 +266,9 @@ fn ServerAuthorization(
             server_account::ServerAccount{id:id.clone(),offer_authorization:false}
             if server_access::allows(P::ExtensionsRun){ActionButton{
                 class:if needs_sign_in {"primary"}else{"access-text-button"},onclick:move |_|change_account.set(true),
-                if needs_sign_in {"Reconnect server account"}else{"Change server account"}
+                if needs_sign_in {{tr("Reconnect server account")}}else{{tr("Change server account")}}
             }}
-            else{p{class:"form-help","Execution permission is required to authorize an account or start/stop collection."}}
+            else{p{class:"form-help",{tr("Execution permission is required to authorize an account or start/stop collection.")}}}
         }
     }}
 }

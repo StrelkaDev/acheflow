@@ -16,6 +16,7 @@ mod interaction_tests;
 mod layer_editor;
 mod live;
 mod live_client;
+mod localization;
 mod media;
 mod microphone_sources;
 #[cfg(target_arch = "wasm32")]

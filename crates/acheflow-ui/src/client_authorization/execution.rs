@@ -1,5 +1,6 @@
 //! Persistent native execution for enabled, locally authorized guest installations.
 use super::*;
+use crate::localization::{tr, tr_text};
 use acheflow_client::{
     bridge::ExecutorConnection,
     runtime::{Identity, ProviderRuntime},
@@ -185,10 +186,10 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
         }
     });
     rsx! {div{class:"local-execution-panel",
-        p{class:"form-help",role:"status","{state}"}
-        if !error().is_empty(){p{class:"field-error",role:"alert","{error}"}}
+        p{class:"form-help",role:"status",{tr_text(state())}}
+        if !error().is_empty(){p{class:"field-error",role:"alert",{tr_text(error())}}}
         if let Some(panel)=panel.read().as_ref(){
-            h3{"{panel.title}"}
+            h3{{tr_text(&panel.title)}}
             for widget in panel.widgets.clone() {{widget_view(widget,action)}}
         }
     }}
@@ -444,12 +445,12 @@ async fn authorize(
 
 fn widget_view(widget: PanelWidget, action: Callback<Value>) -> Element {
     match widget {
-        PanelWidget::Label { text } => rsx! {p{class:"form-help","{text}"}},
+        PanelWidget::Label { text } => rsx! {p{class:"form-help",{tr_text(&text)}}},
         PanelWidget::CopyText { label, value } => {
-            rsx! {crate::extension_panel::CopyText{label,value}}
+            rsx! {crate::extension_panel::CopyText{label:tr_text(label),value}}
         }
         PanelWidget::Button { id, label, .. } => {
-            rsx! {button{class:"local-extension-action",onclick:move|_|action.call(json!({"type":"action","action_id":id,"value":""})),"{label}"}}
+            rsx! {button{class:"local-extension-action",onclick:move|_|action.call(json!({"type":"action","action_id":id,"value":""})),{tr_text(&label)}}}
         }
         PanelWidget::Select {
             id,
@@ -457,15 +458,15 @@ fn widget_view(widget: PanelWidget, action: Callback<Value>) -> Element {
             value,
             options,
         } => {
-            rsx! {crate::extension_panel::PanelSelect{label,value,options,onselect:move|value|action.call(json!({"type":"action","action_id":id,"value":value}))}}
+            rsx! {crate::extension_panel::PanelSelect{label:tr_text(label),value,options,onselect:move|value|action.call(json!({"type":"action","action_id":id,"value":value}))}}
         }
         PanelWidget::Row { widgets } => {
             rsx! {div{class:"extension-action-row",for widget in widgets{{widget_view(widget,action)}}}}
         }
         PanelWidget::Disclosure { label, widgets } => {
-            rsx! {crate::extension_panel::PanelDisclosure{label,widgets,render:Callback::new(move|w|widget_view(w,action))}}
+            rsx! {crate::extension_panel::PanelDisclosure{label:tr_text(label),widgets,render:Callback::new(move|w|widget_view(w,action))}}
         }
-        _ => rsx! {p{class:"form-help","Unsupported live provider control"}},
+        _ => rsx! {p{class:"form-help",{tr("Unsupported live provider control")}}},
     }
 }
 

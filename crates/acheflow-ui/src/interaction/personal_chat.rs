@@ -1,5 +1,6 @@
 //! Device accounts send directly; no personal token is submitted to the server.
 use super::*;
+use crate::localization::{tr, tr_text};
 use crate::{client_authorization::Sessions, server_access};
 use acheflow_client::direct_action::PlatformHttp;
 use acheflow_extension_api::{client_execution::ExecutionOutcome, integration::Channel};
@@ -90,17 +91,17 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
         .unwrap_or_else(|| "Not connected on this device".into());
     let send_catalog = catalog.clone();
     rsx! {div{class:"chat-compose personal-chat-compose",
-        div{class:"chat-sender row",span{"Send from this device:"}strong{"{sender}"}}
-        div{class:"chat-targets",role:"group","aria-label":"Send message to",
+        div{class:"chat-sender row",span{{tr("Send from this device:")}}strong{"{sender}"}}
+        div{class:"chat-targets",role:"group","aria-label":tr("Send message to"),
             for channel in &channels {
                 {let key=channel.key();let selected=key==choice;let key_press=key.clone();let label=channel.label.clone();
                  rsx!{ActionButton{class:if selected{"chat-target selected"}else{"chat-target"},pressed:Some(selected),aria_label:Some(label.clone()),disabled:running,onclick:move|_|targets.set(vec![key_press.clone()]),"{label}"}}}
             }
         }
-        if channel.is_none() && !choice.is_empty(){p{class:"field-error","The selected channel disconnected. Choose a connected channel; the draft will not be redirected automatically."}}
-        if account.is_none(){p{class:"form-help","Connect your account in Extensions → Client on this device. The server account is independent."}}
-        if !server_access::allows(P::ChatSend){p{class:"form-help","This device has read-only chat access."}}
-        div{class:"chat-compose-input",input{"aria-label":"Message",placeholder:"Write a message…",disabled:!can_send,maxlength:8192,value:"{text}",oninput:move|e|text.set(e.value())}
+        if channel.is_none() && !choice.is_empty(){p{class:"field-error",{tr("The selected channel disconnected. Choose a connected channel; the draft will not be redirected automatically.")}}}
+        if account.is_none(){p{class:"form-help",{tr("Connect your account in Extensions → Client on this device. The server account is independent.")}}}
+        if !server_access::allows(P::ChatSend){p{class:"form-help",{tr("This device has read-only chat access.")}}}
+        div{class:"chat-compose-input",input{"aria-label":tr("Message"),placeholder:tr("Write a message…"),disabled:!can_send,maxlength:8192,value:"{text}",oninput:move|e|text.set(e.value())}
             ActionButton{id:"personal-chat-send",class:"primary",disabled:!can_send||text().trim().is_empty(),onclick:move|_|{
                 if pending.peek().is_some()||!server_access::allows(P::ChatSend){return;}
                 let Some(channel)=channel.clone() else{return;};let Some((account,revision))=account.clone() else{return;};
@@ -128,16 +129,16 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
                         Err(error)=>{let mut next=request;next.running=false;next.outcome=ExecutionOutcome::Rejected;next.error=Some(error);pending.set(Some(next));},
                     }
                 });
-            },"Send"}
+            },{tr("Send")}}
         }
         if let Some(last)=pending(){
             p{class:if last.error.is_some(){"field-error"}else{"form-help"},role:"status",
-                if last.running{"Checking this device's account and sending…"}
-                else if last.outcome==ExecutionOutcome::Unknown{"Delivery is uncertain. Check the platform before sending again; this request will not be repeated."}
-                else if let Some(ref message)=last.error{"{message}"}
-                else{"Not sent. Check this account's platform permissions and reconnect if necessary."}
+                if last.running{{tr("Checking this device's account and sending…")}}
+                else if last.outcome==ExecutionOutcome::Unknown{{tr("Delivery is uncertain. Check the platform before sending again; this request will not be repeated.")}}
+                else if let Some(ref message)=last.error{{tr_text(message)}}
+                else{{tr("Not sent. Check this account's platform permissions and reconnect if necessary.")}}
             }
-            ActionButton{id:"personal-chat-new",disabled:last.running,onclick:move|_|pending.set(None),"New message"}
+            ActionButton{id:"personal-chat-new",disabled:last.running,onclick:move|_|pending.set(None),{tr("New message")}}
         }
     }}
 }

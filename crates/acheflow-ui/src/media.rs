@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use crate::project::{Orientation, Workspace};
 use acheflow_media_api::{MediaCapabilities, MediaType, codec_label};
 use dioxus_native::prelude::*;
@@ -63,12 +64,12 @@ async fn fetch(url: String, refresh: bool) -> Result<MediaCapabilities, String> 
         .timeout(std::time::Duration::from_secs(25))
         .send()
         .await
-        .map_err(|e| format!("Cannot reach media server: {e}"))?
+        .map_err(|e| trf("Cannot reach media server: {0}", &[&e]))?
         .error_for_status()
-        .map_err(|e| format!("Media API failed: {e}"))?
+        .map_err(|e| trf("Media API failed: {0}", &[&e]))?
         .json()
         .await
-        .map_err(|e| format!("Invalid media API response: {e}"))
+        .map_err(|e| trf("Invalid media API response: {0}", &[&e]))
 }
 
 #[component]
@@ -78,25 +79,25 @@ pub fn FfmpegStatus(capabilities: Capabilities, mut refresh: Signal<u32>) -> Ele
     let snapshot = capabilities.read().clone();
     rsx! {section {class:"panel ffmpeg-status",
         div {class:"panel-heading",h2 {"FFmpeg"}div {class:"row",
-            button {disabled:loading,onclick:move |_| {*refresh.write()+=1;},if loading {"Detecting…"}else{"Refresh encoders"}}
-            button {onclick:move |_|inventory.set(!inventory()),if inventory(){"Hide inventory"}else{"Encoder inventory"}}
+            button {disabled:loading,onclick:move |_| {*refresh.write()+=1;},if loading {{tr("Detecting…")}}else{{tr("Refresh encoders")}}}
+            button {onclick:move |_|inventory.set(!inventory()),if inventory(){{tr("Hide inventory")}}else{{tr("Encoder inventory")}}}
         }}
         div {class:"padded",
             if let Some(Ok(caps))=snapshot.as_ref() {
                 if caps.available {
                     strong {{caps.version.as_deref().unwrap_or("FFmpeg")}}
-                    p {"{caps.encoders.iter().filter(|e|e.media_type==MediaType::Video).count()} video encoders · {caps.encoders.iter().filter(|e|e.media_type==MediaType::Audio).count()} audio encoders"}
-                    p {if caps.rtmp_output && caps.flv_muxer {"RTMP output / FLV muxer detected"}else{"This FFmpeg build cannot publish RTMP / FLV"}}
-                    p {if caps.srt_output {"SRT output / MPEG-TS muxer detected"}else{"This FFmpeg build cannot publish SRT / MPEG-TS"}}
-                    p {class:"form-help","Software / Hardware types are reported by FFmpeg. Hardware availability is checked when encoding starts."}
-                    if inventory() {div {class:"encoder-inventory",role:"table","aria-label":"FFmpeg encoders",
+                    p {{trf("{0} video encoders · {1} audio encoders", &[&caps.encoders.iter().filter(| e | e.media_type == MediaType::Video).count(), &caps.encoders.iter().filter(| e | e.media_type == MediaType::Audio).count()])}}
+                    p {if caps.rtmp_output && caps.flv_muxer {{tr("RTMP output / FLV muxer detected")}}else{{tr("This FFmpeg build cannot publish RTMP / FLV")}}}
+                    p {if caps.srt_output {{tr("SRT output / MPEG-TS muxer detected")}}else{{tr("This FFmpeg build cannot publish SRT / MPEG-TS")}}}
+                    p {class:"form-help",{tr("Software / Hardware types are reported by FFmpeg. Hardware availability is checked when encoding starts.")}}
+                    if inventory() {div {class:"encoder-inventory",role:"table","aria-label":tr("FFmpeg encoders"),
                         for encoder in caps.encoders.iter() {div {class:"encoder-inventory-row",role:"row",
-                            span {role:"cell","{encoder.name}"}span {role:"cell","{encoder.codec}"}span {role:"cell",if encoder.media_type!=MediaType::Video {"—"}else if encoder.hardware {"Hardware"}else{"Software"}}span {role:"cell","{encoder.description}" if encoder.accepts_yuv420p==Some(false) {" · unavailable for Studio output"}}
+                            span {role:"cell","{encoder.name}"}span {role:"cell","{encoder.codec}"}span {role:"cell",if encoder.media_type!=MediaType::Video {"—"}else if encoder.hardware {{tr("Hardware")}}else{{tr("Software")}}}span {role:"cell","{encoder.description}" if encoder.accepts_yuv420p==Some(false) {{tr(" · unavailable for Studio output")}}}
                         }}
                     }}
                 }else {p {role:"alert",class:"field-error",{{caps.error.as_deref().unwrap_or("FFmpeg is unavailable on the server")}}}}
-            }else if let Some(Err(error))=snapshot.as_ref() {p {role:"alert",class:"field-error","{error}"}}
-            else {p {"Reading encoders from the media server…"}}
+            }else if let Some(Err(error))=snapshot.as_ref() {p {role:"alert",class:"field-error",{tr_text(error)}}}
+            else {p {{tr("Reading encoders from the media server…")}}}
         }
     }}
 }
@@ -151,8 +152,8 @@ pub fn EncoderPicker(
         .as_ref()
         .is_none_or(|name| encoders.iter().any(|e| &e.name == name));
     rsx! {div {class:"field codec-picker",
-        span {"Video codec"}
-        div {class:"row",role:"group","aria-label":"Video codec",
+        span {{tr("Video codec")}}
+        div {class:"row",role:"group","aria-label":tr("Video codec"),
             for codec in offered {button {class:if output.codec==codec {"selected"}else{""},"aria-pressed":(output.codec==codec).to_string(),onclick:{
                 let codec=codec.clone();
                 let encoder=capabilities.as_ref().and_then(|caps| caps.preferred_video_encoder(&codec,selected.as_ref().is_some_and(|e|e.hardware)).or_else(||caps.resolve_video_encoder(&codec,None).ok())).map(|e|e.name.clone());
@@ -160,24 +161,24 @@ pub fn EncoderPicker(
             },"{codec_label(&codec)}"}}
         }
         if codec_available {
-            span {"Encoding type"}
-            div {class:"row",role:"group","aria-label":"Encoding type",
+            span {{tr("Encoding type")}}
+            div {class:"row",role:"group","aria-label":tr("Encoding type"),
                 for (hardware,preferred) in types {
                     button {disabled:preferred.is_none(),class:if selected.as_ref().is_some_and(|e|e.hardware==hardware){"selected"}else{""},"aria-pressed":selected.as_ref().is_some_and(|e|e.hardware==hardware).to_string(),onclick:{
                         let name=preferred.map(|e|e.name);
                         move |_| {if let Some(name)=name.as_ref(){project.write().stream_mut(orientation).outputs[index].encoder=Some(name.clone());}}
-                    },if hardware {"Hardware"}else{"Software (CPU)"}}
+                    },if hardware {{tr("Hardware")}}else{{tr("Software (CPU)")}}}
                 }
             }
-            span {"FFmpeg encoder"}
-            div {class:"row",role:"group","aria-label":"FFmpeg video encoder",
+            span {{tr("FFmpeg encoder")}}
+            div {class:"row",role:"group","aria-label":tr("FFmpeg video encoder"),
                 for encoder in encoders.iter().filter(|e| selected.as_ref().is_none_or(|s|s.hardware==e.hardware)) {button {class:if selected.as_ref().is_some_and(|s|s.name==encoder.name) {"selected"}else{""},"aria-pressed":selected.as_ref().is_some_and(|s|s.name==encoder.name).to_string(),title:encoder.description.clone(),onclick:{let name=encoder.name.clone();move |_|project.write().stream_mut(orientation).outputs[index].encoder=Some(name.clone())},"{encoder.name}"}}
             }
-            if let Some(encoder)=selected.as_ref(){span {class:"form-help","Selected: {encoder.name} · ",if encoder.hardware {"Hardware"}else{"Software"},if output.encoder.is_none(){" (automatic default)"}}}
-            if !encoders.iter().any(|e|e.hardware){span {class:"form-help","No hardware encoder detected for this codec."}}
-            if output.protocol==crate::project::OutputProtocol::Rtmp && output.codec!="h264" {span {class:"form-help","Enhanced RTMP · destination must support this codec"}}
-        }else {span {class:"field-error",role:"status","Saved codec: {codec_label(&output.codec)}. No matching {output.protocol.label()} encoder detected on this server."}}
-        if !encoder_available {span {class:"field-error",role:"status","Saved encoder is unavailable on this server. Choose another encoder."}}
+            if let Some(encoder)=selected.as_ref(){span {class:"form-help",{trf("Selected: {0} · ", &[&encoder.name])},if encoder.hardware {{tr("Hardware")}}else{{tr("Software")}},if output.encoder.is_none(){{tr(" (automatic default)")}}}}
+            if !encoders.iter().any(|e|e.hardware){span {class:"form-help",{tr("No hardware encoder detected for this codec.")}}}
+            if output.protocol==crate::project::OutputProtocol::Rtmp && output.codec!="h264" {span {class:"form-help",{tr("Enhanced RTMP · destination must support this codec")}}}
+        }else {span {class:"field-error",role:"status",{trf("Saved codec: {0}. No matching {1} encoder detected on this server.", &[&codec_label(&output.codec), &output.protocol.label()])}}}
+        if !encoder_available {span {class:"field-error",role:"status",{tr("Saved encoder is unavailable on this server. Choose another encoder.")}}}
     }}
 }
 

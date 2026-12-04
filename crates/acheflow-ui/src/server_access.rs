@@ -1,5 +1,6 @@
 //! Device pairing, permissions and server-scoped authenticated requests.
 mod identity;
+use crate::localization::{tr, trf};
 use crate::project::Workspace;
 use crate::server_settings::ActionButton;
 use acheflow_media_api::access::{
@@ -339,11 +340,11 @@ struct ReadyInvitation {
 
 #[component]
 fn RolePicker(mut grants: Signal<BTreeSet<P>>, available: BTreeSet<P>, busy: bool) -> Element {
-    rsx! {div {class:"access-role-list",role:"group","aria-label":"Invitation role",
+    rsx! {div {class:"access-role-list",role:"group","aria-label":tr("Invitation role"),
         for role in Role::ALL.into_iter().filter(|r|r.grants().is_subset(&available)) {
             ActionButton {class:if *grants.read()==role.grants(){"access-role selected"}else{"access-role"},pressed:Some(*grants.read()==role.grants()),disabled:busy,onclick:move |_|grants.set(role.grants()),
                 span {class:"access-radio","aria-hidden":"true"}
-                span {class:"access-role-copy",strong {"{role.title()}"}span {"{role.description()}"}}
+                span {class:"access-role-copy",strong {{tr(role.title())}}span {{tr(role.description())}}}
             }
         }
     }}
@@ -359,11 +360,11 @@ fn PermissionEditor(
         ("Production",vec![P::ChatSend,P::ScenesManage,P::MediaManage,P::WorkspaceManage,P::InteractiveManage]),
         ("Extensions",vec![P::ExtensionsConfigure,P::ExtensionsRun,P::ExtensionsInstall]),
         ("Administration",vec![P::AccessManage]),
-    ] {if permissions.iter().any(|p|available.contains(p)) {div {class:"access-permission-group",h4 {"{label}"}
+    ] {if permissions.iter().any(|p|available.contains(p)) {div {class:"access-permission-group",h4 {{tr(label)}}
         for permission in permissions.into_iter().filter(|p|available.contains(p)) {
             ActionButton {class:if grants.read().contains(&permission){"access-permission selected"}else{"access-permission"},pressed:Some(grants.read().contains(&permission)),disabled:busy,onclick:move |_|{let mut values=grants.write();if !values.remove(&permission){values.insert(permission);}},
                 span {class:"access-check","aria-hidden":"true",if grants.read().contains(&permission){"✓"}}
-                span {"{permission.label()}"}
+                span {{tr(permission.label())}}
             }
         }
     }}}}}
@@ -607,52 +608,52 @@ pub(crate) fn Panel(project: Signal<Workspace>) -> Element {
         });
     };
     rsx! {div {class:"access-page",
-        div {class:"access-intro",div {h2 {"Your studio, together"}p {"Connect your devices and choose who can watch or take control."}}
-            span {class:if session.is_some(){"access-status connected"}else{"access-status"},span {class:"access-status-dot"}if session.is_some(){"Connected"}else{"Not connected"}}
+        div {class:"access-intro",div {h2 {{tr("Your studio, together")}}p {{tr("Connect your devices and choose who can watch or take control.")}}}
+            span {class:if session.is_some(){"access-status connected"}else{"access-status"},span {class:"access-status-dot"}if session.is_some(){{tr("Connected")}}else{{tr("Not connected")}}}
         }
         if let Some(session)=session.as_ref() {
-            div {class:"access-current",span {class:"access-device-icon","aria-hidden":"true","◈"}div {strong {"{session.device.name}"}p {if session.device.id=="owner"{"This computer owns the server."}else{"This device is connected to the server."}}}
-                span {class:"access-role-badge","{role_name(&session.device.permissions)}"}
-                if session.device.id!="owner" {ActionButton {class:"access-text-button",disabled:busy(),onclick:disconnect,"Disconnect"}}
+            div {class:"access-current",span {class:"access-device-icon","aria-hidden":"true","◈"}div {strong {"{session.device.name}"}p {if session.device.id=="owner"{{tr("This computer owns the server.")}}else{{tr("This device is connected to the server.")}}}}
+                span {class:"access-role-badge",{tr(role_name(&session.device.permissions))}}
+                if session.device.id!="owner" {ActionButton {class:"access-text-button",disabled:busy(),onclick:disconnect,{tr("Disconnect")}}}
             }
         } else {
-            section {class:"access-card access-connect-card",div {class:"access-card-heading",span {class:"access-connect-icon","aria-hidden":"true","↔"}h3 {"Connect this device"}p {"Enter a device link from your profile, or an invitation from an administrator."}}
+            section {class:"access-card access-connect-card",div {class:"access-card-heading",span {class:"access-connect-icon","aria-hidden":"true","↔"}h3 {{tr("Connect this device")}}p {{tr("Enter a device link from your profile, or an invitation from an administrator.")}}}
                 div {class:"access-connect-form","data-text-submit":"",onsubmit:move |event|{event.prevent_default();if !busy() && !code.peek().is_empty(){connect(());}},
-                    label {class:"field",span {"Device name"}input {r#type:"text",maxlength:80,value:name(),disabled:busy(),oninput:move|e|name.set(e.value())}}
-                    label {class:"field",span {"Invitation or device-link code"}input {r#type:"password",autocomplete:"off",maxlength:64,placeholder:"Paste your invitation code",value:code(),disabled:busy(),oninput:move|e|code.set(e.value()),onkeydown:move|event|{if event.key()==Key::Named(NamedKey::Enter) && !code.peek().is_empty(){event.prevent_default();connect(());}}}}
-                    ActionButton {id:"access-connect",class:"primary",disabled:busy() || code.read().is_empty(),onclick:connect,if busy(){"Connecting…"}else{"Connect device"}}
+                    label {class:"field",span {{tr("Device name")}}input {r#type:"text",maxlength:80,value:name(),disabled:busy(),oninput:move|e|name.set(e.value())}}
+                    label {class:"field",span {{tr("Invitation or device-link code")}}input {r#type:"password",autocomplete:"off",maxlength:64,placeholder:tr("Paste your invitation code"),value:code(),disabled:busy(),oninput:move|e|code.set(e.value()),onkeydown:move|event|{if event.key()==Key::Named(NamedKey::Enter) && !code.peek().is_empty(){event.prevent_default();connect(());}}}}
+                    ActionButton {id:"access-connect",class:"primary",disabled:busy() || code.read().is_empty(),onclick:connect,if busy(){{tr("Connecting…")}}else{{tr("Connect device")}}}
                 }
-                p {class:"access-footnote","Invitations are private, work once and expire after 10 minutes."}
+                p {class:"access-footnote",{tr("Invitations are private, work once and expire after 10 minutes.")}}
             }
         }
         if session.is_some() {identity::Identity {project}}
         if !warning.is_empty(){div {class:"access-error",role:"alert","{warning}"}}
         if administrator {div {class:"access-layout",
-            section {class:"access-card",div {class:"access-card-heading",span {class:"access-eyebrow","SHARE YOUR STUDIO"}h3 {"Invite a participant"}p {"Create a separate profile for someone else. Choose their access below."}}
+            section {class:"access-card",div {class:"access-card-heading",span {class:"access-eyebrow",{tr("SHARE YOUR STUDIO")}}h3 {{tr("Invite a participant")}}p {{tr("Create a separate profile for someone else. Choose their access below.")}}}
                 if let Some(ready)=invitation.read().clone() {
-                    div {class:"access-invitation-ready",span {class:"access-ready-icon","aria-hidden":"true","✓"}h4 {"Your invitation is ready"}
-                        p {"{ready.role} · {ready.permission_count} permissions"}
-                        div {class:"access-invitation-code",input {r#type:if show_code(){"text"}else{"password"},readonly:true,value:ready.code.clone(),"aria-label":"One-time invitation code"}
-                            ActionButton {class:"access-text-button",onclick:move |_|show_code.set(!show_code()),if show_code(){"Hide"}else{"Show"}}
+                    div {class:"access-invitation-ready",span {class:"access-ready-icon","aria-hidden":"true","✓"}h4 {{tr("Your invitation is ready")}}
+                        p {{trf("{0} · {1} permissions", &[&tr(ready.role), &ready.permission_count])}}
+                        div {class:"access-invitation-code",input {r#type:if show_code(){"text"}else{"password"},readonly:true,value:ready.code.clone(),"aria-label":tr("One-time invitation code")}
+                            ActionButton {class:"access-text-button",onclick:move |_|show_code.set(!show_code()),if show_code(){{tr("Hide")}}else{{tr("Show")}}}
                         }
-                        ActionButton {class:"primary access-copy",onclick:move |_|{let value=invitation.peek().as_ref().map(|v|v.code.clone());if let Some(value)=value {spawn(async move {if let Some(client)=clipboard {if client.copy_text(value).await {copied.set(true);}}else{error.set("Select the code to copy it.".into());}});}},if copied(){"Copied ✓"}else{"Copy invitation"}}
-                        p {class:"access-footnote","One use. Expires 10 minutes after creation."}
-                        ActionButton {class:"access-text-button",onclick:move |_|invitation.set(None),"Create another invitation"}
+                        ActionButton {class:"primary access-copy",onclick:move |_|{let value=invitation.peek().as_ref().map(|v|v.code.clone());if let Some(value)=value {spawn(async move {if let Some(client)=clipboard {if client.copy_text(value).await {copied.set(true);}}else{error.set("Select the code to copy it.".into());}});}},if copied(){{tr("Copied ✓")}}else{{tr("Copy invitation")}}}
+                        p {class:"access-footnote",{tr("One use. Expires 10 minutes after creation.")}}
+                        ActionButton {class:"access-text-button",onclick:move |_|invitation.set(None),{tr("Create another invitation")}}
                     }
                 } else {
                     RolePicker {grants,available:available.clone(),busy:busy()}
-                    div {class:"access-custom",ActionButton {class:"access-custom-toggle",expanded:Some(advanced()),disabled:busy(),onclick:move |_|advanced.set(!advanced()),span {"Customize permissions"}span {class:"access-custom-count","{grants.read().len()} selected"}span {"aria-hidden":"true",if advanced(){"−"}else{"+"}}}
+                    div {class:"access-custom",ActionButton {class:"access-custom-toggle",expanded:Some(advanced()),disabled:busy(),onclick:move |_|advanced.set(!advanced()),span {{tr("Customize permissions")}}span {class:"access-custom-count",{trf("{0} selected", &[&grants.read().len()])}}span {"aria-hidden":"true",if advanced(){"−"}else{"+"}}}
                         if advanced(){PermissionEditor {grants,available:available.clone(),busy:busy()}}
                     }
-                    div {class:"access-invite-footer",ActionButton {id:"access-create-invitation",class:"primary",disabled:busy() || grants.read().is_empty(),onclick:create,if busy(){"Creating…"}else{"Create invitation"}}p {"Private · single use · 10 minutes"}}
+                    div {class:"access-invite-footer",ActionButton {id:"access-create-invitation",class:"primary",disabled:busy() || grants.read().is_empty(),onclick:create,if busy(){{tr("Creating…")}}else{{tr("Create invitation")}}}p {{tr("Private · single use · 10 minutes")}}}
                 }
             }
-            section {class:"access-card access-devices-card",div {class:"access-card-heading access-devices-heading",div {span {class:"access-eyebrow","CONNECTED TO THIS SERVER"}h3 {"Devices"}}span {class:"access-device-count","{devices.read().len()}"}}
-                if devices.read().is_empty(){div {class:"access-empty",span {class:"access-empty-icon","aria-hidden":"true","◈"}h4 {"Ready for another device"}p {"Create an invitation to connect a phone or another computer."}}}
-                for device in devices.read().clone(){div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}"}p {"{role_name(&device.permissions)}"}if device.id==current_id {span {class:"access-this-device","This device"}}}
-                    ActionButton {class:"access-revoke",disabled:busy() || !device.permissions.is_subset(&available),onclick:move |_|revoke(device.id.clone()),"Remove"}
+            section {class:"access-card access-devices-card",div {class:"access-card-heading access-devices-heading",div {span {class:"access-eyebrow",{tr("CONNECTED TO THIS SERVER")}}h3 {{tr("Devices")}}}span {class:"access-device-count","{devices.read().len()}"}}
+                if devices.read().is_empty(){div {class:"access-empty",span {class:"access-empty-icon","aria-hidden":"true","◈"}h4 {{tr("Ready for another device")}}p {{tr("Create an invitation to connect a phone or another computer.")}}}}
+                for device in devices.read().clone(){div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}"}p {{tr(role_name(&device.permissions))}}if device.id==current_id {span {class:"access-this-device",{tr("This device")}}}}
+                    ActionButton {class:"access-revoke",disabled:busy() || !device.permissions.is_subset(&available),onclick:move |_|revoke(device.id.clone()),{tr("Remove")}}
                 }}
-                p {class:"access-devices-note","Removing a device ends its access to this server."}
+                p {class:"access-devices-note",{tr("Removing a device ends its access to this server.")}}
             }
         }}
     }}

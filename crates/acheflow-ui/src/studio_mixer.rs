@@ -1,4 +1,5 @@
 //! Compact controls for the scene actually being mixed in each Studio format.
+use crate::localization::{tr, tr_text, trf};
 use crate::{
     audio_mixer::{GainFader, LiveMeters, StripControls, edit_bus, edit_strip},
     live_client::LiveClient,
@@ -97,14 +98,14 @@ pub(crate) fn StudioMixer(
         })
     });
     rsx! {div {class:"studio-mixer",
-        div {class:"panel-heading",div {h3 {"Audio mixer"}
+        div {class:"panel-heading",div {h3 {{tr("Audio mixer")}}
             if let Some(scene)=scene.as_ref() {p {"{scene.name}"}}
         }div {class:"row studio-mixer-heading-actions",
-            span {class:"badge",if running.is_some(){"Live levels"}else if input_levels {"Input levels"}else{"Offline"}}
-            if (client.scoped_pending)() {span {class:"form-help",role:"status","Saving mix…"}}
+            span {class:"badge",if running.is_some(){{tr("Live levels")}}else if input_levels {{tr("Input levels")}}else{{tr("Offline")}}}
+            if (client.scoped_pending)() {span {class:"form-help",role:"status",{tr("Saving mix…")}}}
         }}
         if let Some(scene)=scene {
-            div {class:"studio-mixer-scroll",tabindex:0,role:"region","aria-label":"Scene audio mixer channels",
+            div {class:"studio-mixer-scroll",tabindex:0,role:"region","aria-label":tr("Scene audio mixer channels"),
             div {class:"studio-mixer-strips",
                 for (key,strip) in strips.clone() {
                     {
@@ -114,19 +115,19 @@ pub(crate) fn StudioMixer(
                         let sends=scene.audio.buses.iter().filter(|b|strip.sends.get(&b.id).is_some_and(|gain|*gain>0)).map(|b|b.name.as_str()).collect::<Vec<_>>().join(", ");
                         rsx! {div {key:"{scene.id}-{key.source_id}-{key.track_id}",class:"studio-mixer-channel",role:"group","aria-label":format!("{} · track {}",source.map(|s|s.name.as_str()).unwrap_or("Missing source"),key.track_id),
                             div {class:"studio-mixer-title",strong {title:source.map(|s|s.name.clone()).unwrap_or_default(),"{source.map(|s|s.name.as_str()).unwrap_or(\"Missing source\")}"}
-                                span {class:"badge","Track {key.track_id} · ",if track.is_some_and(|t|t.active){"Receiving"}else{"Waiting"}}
+                                span {class:"badge",{trf("Track {0} · ", &[&key.track_id])},if track.is_some_and(|t|t.active){{tr("Receiving")}}else{{tr("Waiting")}}}
                             }
-                            p {class:"form-help",if sends.is_empty(){"Not routed"}else{"Sends → {sends}"}}
+                            p {class:"form-help",if sends.is_empty(){{tr("Not routed")}}else{{trf("Sends → {0}", &[&sends])}}}
                             div {class:"studio-fader-bank",
-                                GainFader {label:"Gain",vertical:true,gain:strip.gain,change:move |v:u32|edit_strip(client,scene.id,key,StripChange::Gain(v))}
+                                GainFader {label:tr("Gain"),vertical:true,gain:strip.gain,change:move |v:u32|edit_strip(client,scene.id,key,StripChange::Gain(v))}
                                 if visible {LiveMeters {vertical:true,target:MeterTarget::Source {source_id:key.source_id,track_id:key.track_id},fallback:track.map(|t|t.meter.clone()).unwrap_or_default()}}
                             }
                             if visible {
                                 crate::audio_monitor::MonitorButton {target:crate::audio_monitor::Target::Source {source:key.source_id,track:key.track_id},disabled:track.is_none_or(|track|!track.active)}
                             }
-                            if let Some(error)=track.and_then(|t|t.error.as_ref()){p {class:"field-error",role:"alert","{error}"}}
+                            if let Some(error)=track.and_then(|t|t.error.as_ref()){p {class:"field-error",role:"alert",{tr_text(error)}}}
                             if source.is_some_and(|source| source.kind.is_audio_only()) {
-                                Slider {label:"Audio delay",unit:" ms",value:strip.active_sync_offset().max(0),min:0,max:MAX_SYNC_OFFSET_MS,reset:Some(0),
+                                Slider {label:tr("Audio delay"),unit:tr(" ms"),value:strip.active_sync_offset().max(0),min:0,max:MAX_SYNC_OFFSET_MS,reset:Some(0),
                                     change:move |ms:i32|edit_strip(client,scene.id,key,StripChange::ManualDelay(ms))}
                             } else {
                                 TrackSyncControls {scene_id:scene.id,strip:strip.clone(),sync}
@@ -135,7 +136,7 @@ pub(crate) fn StudioMixer(
                         }}
                     }
                 }
-                if strips.is_empty(){p {class:"padded form-help","No tracks assigned. Add source layers or configure sends in Live / Mixer."}}
+                if strips.is_empty(){p {class:"padded form-help",{tr("No tracks assigned. Add source layers or configure sends in Live / Mixer.")}}}
                 for bus in &scene.audio.buses {
                 {
                     let levels=running.into_iter().flat_map(|f|&f.audio_buses).find(|b|b.scene_id==scene.id && b.bus_id==bus.id);
@@ -144,24 +145,24 @@ pub(crate) fn StudioMixer(
                     }else{
                         workspace.stream(orientation).outputs.iter().filter(|o|o.enabled && o.audio.bus(scene.id)==bus.id).map(|o|o.name.as_str()).collect::<Vec<_>>()
                     }.join(", ");
-                    rsx! {div {key:"{scene.id}-{bus.id}",class:"studio-mixer-channel studio-mixer-bus",role:"group","aria-label":format!("{} bus",bus.name),
-                        div {class:"studio-mixer-title",strong {"{bus.name}"}span {class:"badge","Bus"}}
-                        p {class:"form-help",if destinations.is_empty(){"No destinations"}else{"→ {destinations}"}}
+                    rsx! {div {key:"{scene.id}-{bus.id}",class:"studio-mixer-channel studio-mixer-bus",role:"group","aria-label":trf("{0} bus", &[&bus.name]),
+                        div {class:"studio-mixer-title",strong {"{bus.name}"}span {class:"badge",{tr("Bus")}}}
+                        p {class:"form-help",if destinations.is_empty(){{tr("No destinations")}}else{"→ {destinations}"}}
                         div {class:"studio-fader-bank",
-                            GainFader {label:"Gain",vertical:true,gain:bus.gain,change:{let id=bus.id;move |gain:u32|{edit_bus(client,scene.id,id,BusChange::Gain(gain))}}}
+                            GainFader {label:tr("Gain"),vertical:true,gain:bus.gain,change:{let id=bus.id;move |gain:u32|{edit_bus(client,scene.id,id,BusChange::Gain(gain))}}}
                             if visible {LiveMeters {vertical:true,target:MeterTarget::Bus {orientation,scene_id:scene.id,bus_id:bus.id},fallback:levels.map(|b|b.meter.clone()).unwrap_or_default()}}
                         }
                         if visible {
                             crate::audio_monitor::MonitorButton {target:crate::audio_monitor::Target::Bus {orientation,scene:scene.id,bus:bus.id},disabled:levels.is_none()}
                         }
                         div {class:"studio-mixer-master",
-                            button {class:if bus.muted{"selected"}else{""},"aria-label":format!("Mute {} bus",bus.name),"aria-pressed":bus.muted.to_string(),onclick:{let id=bus.id;let muted=bus.muted;move |_|edit_bus(client,scene.id,id,BusChange::Mute(!muted))},"Mute"}
+                            button {class:if bus.muted{"selected"}else{""},"aria-label":trf("Mute {0} bus", &[&bus.name]),"aria-pressed":bus.muted.to_string(),onclick:{let id=bus.id;let muted=bus.muted;move |_|edit_bus(client,scene.id,id,BusChange::Mute(!muted))},{tr("Mute")}}
                         }
                     }}
                 }
                 }
             }}
-        }else{p {class:"padded form-help",if running.is_some(){"No applied scene mixer is available. Select a scene and Apply."}else{"Select a scene to display its mixer."}}}
+        }else{p {class:"padded form-help",if running.is_some(){{tr("No applied scene mixer is available. Select a scene and Apply.")}}else{{tr("Select a scene to display its mixer.")}}}}
     }}
 }
 
@@ -173,33 +174,33 @@ fn TrackSyncControls(scene_id: u32, strip: AudioStrip, sync: Option<TrackSyncSta
     let video_delay = requested.unsigned_abs();
     rsx! {
         div {class:"studio-track-sync",
-            span {"Sync mode"}
-            div {class:"row studio-sync-modes",role:"group","aria-label":"Sync mode",
+            span {{tr("Sync mode")}}
+            div {class:"row studio-sync-modes",role:"group","aria-label":tr("Sync mode"),
                 for (mode,label) in [(SyncMode::Auto,"Auto"),(SyncMode::AutoTrim,"Auto + trim"),(SyncMode::Manual,"Manual")] {
                     button {key:"{label}",class:if strip.sync_mode==mode {"selected"}else{""},
                         "aria-pressed":(strip.sync_mode==mode).to_string(),
-                        onclick:move |_|edit_strip(client,scene_id,key,StripChange::SyncMode(mode)),"{label}"}
+                        onclick:move |_|edit_strip(client,scene_id,key,StripChange::SyncMode(mode)),{tr(label)}}
                 }
             }
             if strip.sync_mode != SyncMode::Auto {
-                Slider {label:"Sync offset",unit:" ms",value:strip.sync_offset_ms,min:-MAX_SYNC_OFFSET_MS,max:MAX_SYNC_OFFSET_MS,reset:Some(0),
+                Slider {label:tr("Sync offset"),unit:tr(" ms"),value:strip.sync_offset_ms,min:-MAX_SYNC_OFFSET_MS,max:MAX_SYNC_OFFSET_MS,reset:Some(0),
                     change:move |ms:i32|edit_strip(client,scene_id,key,StripChange::SyncOffset(ms))}
                 small {class:"form-help",
-                    if requested > 0 {"Delay audio by {requested} ms"}
-                    else if requested < 0 {"Delay source video by {video_delay} ms"}
-                    else {"Positive delays audio. Negative delays source video."}
+                    if requested > 0 {{trf("Delay audio by {0} ms", &[&requested])}}
+                    else if requested < 0 {{trf("Delay source video by {0} ms", &[&video_delay])}}
+                    else {{tr("Positive delays audio. Negative delays source video.")}}
                 }
             }
             if let Some(sync)=sync {
                 span {class:"badge",
-                    if sync.buffering || sync.video_delay_limited {"Sync buffering"}
-                    else if sync.mode==SyncMode::Manual {"Manual sync"}
-                    else if sync.tracking_pts {"Tracking source PTS"}
-                    else {"No common A/V timestamp"}
+                    if sync.buffering || sync.video_delay_limited {{tr("Sync buffering")}}
+                    else if sync.mode==SyncMode::Manual {{tr("Manual sync")}}
+                    else if sync.tracking_pts {{tr("Tracking source PTS")}}
+                    else {{tr("No common A/V timestamp")}}
                 }
-                small {class:"form-help","Applied · A {sync.audio_delay_ms} ms · V {sync.video_delay_ms} ms"}
+                small {class:"form-help",{trf("Applied · A {0} ms · V {1} ms", &[&sync.audio_delay_ms, &sync.video_delay_ms])}}
                 if let Some(offset)=sync.estimated_clock_offset_ms {
-                    small {class:"form-help","Clock correction: {offset:+.0} ms"}
+                    small {class:"form-help",{trf("Clock correction: {0} ms", &[&format_args!("{:+.0}", offset)])}}
                 }
             }
         }

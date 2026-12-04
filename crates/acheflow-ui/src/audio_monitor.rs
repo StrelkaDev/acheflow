@@ -1,4 +1,5 @@
 //! Local playback of a single Studio monitoring target.
+use crate::localization::{tr, tr_text};
 use crate::project::{Orientation, Workspace};
 use acheflow_media_api::{
     access::Permission,
@@ -193,16 +194,16 @@ pub(crate) fn MonitorButton(target: Target, #[props(default)] disabled: bool) ->
                 onclick:move |_| {
                     if active && !failed {monitor.stop();} else {monitor.start(scope,target);}
                 },
-                if failed {"Retry audio"} else if active {"Stop listening"} else {"Listen"}
+                if failed {{tr("Retry audio")}} else if active {{tr("Stop listening")}} else {{tr("Listen")}}
             }
             if active && !failed {
-                crate::slider::Slider {label:"Monitor volume",unit:"%",min:0,max:100,
+                crate::slider::Slider {label:tr("Monitor volume"),unit:"%",min:0,max:100,
                     value:(monitor.volume)() as i32,change:move |value:i32|monitor.volume.set(value as u32)
                 }
             }
             match state {
-                Some(PlaybackState::Connecting) => rsx! {p {class:"form-help",role:"status","Connecting to audio…"}},
-                Some(PlaybackState::Error(error)) => rsx! {p {class:"field-error",role:"alert","{error}"}},
+                Some(PlaybackState::Connecting) => rsx! {p {class:"form-help",role:"status",{tr("Connecting to audio…")}}},
+                Some(PlaybackState::Error(error)) => rsx! {p {class:"field-error",role:"alert",{tr_text(&error)}}},
                 _ => rsx! {},
             }
         }

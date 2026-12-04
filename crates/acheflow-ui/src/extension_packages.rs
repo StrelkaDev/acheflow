@@ -1,4 +1,5 @@
 //! Review code and authority separately from installation and enabling a guest.
+use crate::localization::{tr, tr_text};
 use crate::{control_client::ControlClient, server_access, server_settings::ActionButton};
 use acheflow_extension_api::package::{InstallPackage, PackageReview};
 use acheflow_media_api::access::Permission as P;
@@ -51,14 +52,14 @@ pub(crate) fn Packages(server: bool) -> Element {
     if server && !can_upload && !can_install && !can_run {
         return rsx! {};
     }
-    rsx! {section {class:"panel package-manager",div{class:"panel-heading",div{h2{"Extension packages"}p{class:"form-help",if server{"Install on this server. Installation leaves execution disabled."}else{if cfg!(target_arch="wasm32"){"Browser clients use their bundled client parts. Upload server packages in the Server tab."}else{"Install on this desktop. Restart the app after allowing execution."}}}}
+    rsx! {section {class:"panel package-manager",div{class:"panel-heading",div{h2{{tr("Extension packages")}}p{class:"form-help",if server{{tr("Install on this server. Installation leaves execution disabled.")}}else{if cfg!(target_arch="wasm32"){{tr("Browser clients use their bundled client parts. Upload server packages in the Server tab.")}}else{{tr("Install on this desktop. Restart the app after allowing execution.")}}}}}
         PackageAction{id:if server{"server-packages-expand"}else{"client-packages-expand"},label:(if expanded(){"Hide"}else{"Manage packages"}).to_owned(),disabled:busy(),onclick:move|_|expanded.set(!expanded())}}
         if expanded(){div{class:"padded",
-            if !supported {p{class:"form-help","This browser uses bundled client extensions. You can upload server packages from the Server tab."}}
+            if !supported {p{class:"form-help",{tr("This browser uses bundled client extensions. You can upload server packages from the Server tab.")}}}
             if supported && can_upload {div{class:"row",PackageAction{id:if server{"server-package-choose"}else{"client-package-choose"},label:"Choose ZIP package".to_owned(),disabled:busy(),onclick:move|_|{
                 if busy(){return;}let target=owner_now(client);busy.set(true);error.set(String::new());review.set(None);trusted.set(false);
                 spawn(async move{
-                    if let Some(file)=rfd::AsyncFileDialog::new().add_filter("Extension package",&["zip"]).pick_file().await {
+                    if let Some(file)=rfd::AsyncFileDialog::new().add_filter(tr("Extension package"),&["zip"]).pick_file().await {
                         let bytes=file.read().await;
                         if target==owner_now(client){match stage(server,client,bytes).await{Ok(value) if target==owner_now(client)=>review.set(Some(value)),Err(message) if target==owner_now(client)=>error.set(message),_=>{}}}
                     }
@@ -67,12 +68,12 @@ pub(crate) fn Packages(server: bool) -> Element {
             }}}}
             if let Some(package)=review(){
                 div{class:"package-review",h3{"{package.name}"}p{class:"form-help","{package.id} · {package.digest}"}
-                    p{"Capabilities: " {package.capabilities.join(", ")}}
-                    p{"Actions: " {package.supported_actions.join(", ")}}
-                    p{"Network access: " {package.services.join(", ")}}
-                    if package.requires_authorization {p{class:"form-help","This part declares account authorization. Installing it does not connect an account."}}
-                    if package.replaces.is_some(){p{class:"form-help","This replaces an installed package and retires its running instance."}}
-                    label{class:"toggle-field",input{r#type:"checkbox",checked:trusted(),onchange:move|event|trusted.set(event.checked())}span{if server{"I trust this code and the declared access on this server."}else{"I trust this code and the declared access on this device."}}}
+                    p{{tr("Capabilities: ")} {package.capabilities.join(", ")}}
+                    p{{tr("Actions: ")} {package.supported_actions.join(", ")}}
+                    p{{tr("Network access: ")} {package.services.join(", ")}}
+                    if package.requires_authorization {p{class:"form-help",{tr("This part declares account authorization. Installing it does not connect an account.")}}}
+                    if package.replaces.is_some(){p{class:"form-help",{tr("This replaces an installed package and retires its running instance.")}}}
+                    label{class:"toggle-field",input{r#type:"checkbox",checked:trusted(),onchange:move|event|trusted.set(event.checked())}span{if server{{tr("I trust this code and the declared access on this server.")}}else{{tr("I trust this code and the declared access on this device.")}}}}
                     PackageAction{id:if server{"server-package-install"}else{"client-package-install"},label:"Install, leave disabled".to_owned(),disabled:busy()||!trusted()||!can_install,onclick:move|_|{
                         if busy()||!trusted(){return;}let target=owner_now(client);let package=package.clone();busy.set(true);error.set(String::new());
                         spawn(async move{let result=install(server,client,&package).await;if target==owner_now(client){match result {Ok(())=>{
@@ -80,18 +81,18 @@ pub(crate) fn Packages(server: bool) -> Element {
                             notice.set(if server{"Installed. Execution requires a separate permission below."}else{"Installed. Allow execution below, then restart this app."}.into());revision.with_mut(|v|*v+=1);
                         },Err(message)=>error.set(message)}}busy.set(false);});
                     }}
-                    if !can_install {p{class:"form-help","Your device can upload this package but cannot install it."}}
+                    if !can_install {p{class:"form-help",{tr("Your device can upload this package but cannot install it.")}}}
                 }
             }
             for package in installed(){div{class:"package-installed",strong{"{package.name}"}p{class:"form-help","{package.id} · {package.digest}"}
-                if package.execution_allowed {p{class:"form-help","Execution allowed; workspace controls and grants still apply."}}
+                if package.execution_allowed {p{class:"form-help",{tr("Execution allowed; workspace controls and grants still apply.")}}}
                 else {PackageAction{id:format!("package-allow-{server}-{}",package.id),label:"Allow execution".to_owned(),disabled:busy()||!can_run,onclick:move|_|{
                     if busy(){return;}let target=owner_now(client);let package=package.clone();busy.set(true);error.set(String::new());
                     spawn(async move{let result=allow(server,client,&package).await;if target==owner_now(client){match result{Ok(())=>{notice.set(if server{"Execution allowed. Configure and enable this extension in the workspace."}else{"Execution allowed. Restart this app to load the client part."}.into());revision.with_mut(|v|*v+=1);},Err(message)=>error.set(message)}}busy.set(false);});
                 }}}
             }}
-            if !notice().is_empty(){p{class:"form-help",role:"status","{notice}"}}
-            if !error().is_empty(){p{class:"field-error",role:"alert","{error}"}}
+            if !notice().is_empty(){p{class:"form-help",role:"status",{tr_text(notice())}}}
+            if !error().is_empty(){p{class:"field-error",role:"alert",{tr_text(error())}}}
         }}
     }}
 }
@@ -258,7 +259,7 @@ fn PackageAction(
     #[props(default)] disabled: bool,
     onclick: EventHandler<()>,
 ) -> Element {
-    rsx! {ActionButton{id,disabled,onclick,"{label}"}}
+    rsx! {ActionButton{id,disabled,onclick,{tr_text(label)}}}
 }
 
 #[cfg(not(target_arch = "wasm32"))]

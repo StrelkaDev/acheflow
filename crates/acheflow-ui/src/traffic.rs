@@ -1,3 +1,4 @@
+use crate::localization::{tr, trf};
 use acheflow_media_api::{live::LiveStatus, workspace::Workspace};
 use dioxus_native::prelude::*;
 use std::collections::{BTreeMap, VecDeque};
@@ -53,7 +54,7 @@ impl History {
                     .iter()
                     .find(|s| s.id == source.id)
                     .map(|s| s.name.clone())
-                    .unwrap_or_else(|| format!("Source {}", source.id)),
+                    .unwrap_or_else(|| trf("Source {0}", &[&source.id])),
             );
             sample.rates.insert(
                 key,
@@ -69,7 +70,7 @@ impl History {
                 let key = format!("out:{}:{}", format.orientation.label(), output.index);
                 self.labels.insert(
                     key.clone(),
-                    format!("{} · {}", output.name, format.orientation.label()),
+                    format!("{} · {}", output.name, tr(format.orientation.label())),
                 );
                 sample.rates.insert(key, output.bitrate_kbps);
             }
@@ -132,19 +133,19 @@ pub fn TrafficCharts() -> Element {
     let sending = history.latest("out:total") / 1000.;
     rsx! {
         div {class:"stats traffic-stats",
-            div {class:"stat",span {class:"stat-label","TOTAL RECEIVING"}strong {"{receiving:.2} Mbps"}span {class:"stat-detail","All incoming sources"}}
-            div {class:"stat",span {class:"stat-label","TOTAL SENDING"}strong {"{sending:.2} Mbps"}span {class:"stat-detail","All outgoing destinations"}}
+            div {class:"stat",span {class:"stat-label",{tr("TOTAL RECEIVING")}}strong {{trf("{0} Mbps", &[&format_args!("{:.2}", receiving)])}}span {class:"stat-detail",{tr("All incoming sources")}}}
+            div {class:"stat",span {class:"stat-label",{tr("TOTAL SENDING")}}strong {{trf("{0} Mbps", &[&format_args!("{:.2}", sending)])}}span {class:"stat-detail",{tr("All outgoing destinations")}}}
         }
         div {class:"traffic-charts",for (prefix,title) in [("in:","Receiving"),("out:","Sending")] {
-            TrafficChart {history:history.clone(),prefix,title}
+            TrafficChart {history:history.clone(),prefix,title:tr(title)}
         }}
-        p {class:"form-help","Last 2 minutes · rolling media bitrate, including audio. Incoming: compressed media payload; outgoing: encoded FLV or MPEG-TS bytes. Excludes network protocol overhead and preview traffic."}
+        p {class:"form-help",{tr("Last 2 minutes · rolling media bitrate, including audio. Incoming: compressed media payload; outgoing: encoded FLV or MPEG-TS bytes. Excludes network protocol overhead and preview traffic.")}}
     }
 }
 #[component]
 fn TrafficChart(history: History, prefix: &'static str, title: &'static str) -> Element {
     let total_key = format!("{prefix}total");
-    let mut series = vec![(total_key.clone(), "Total".to_owned())];
+    let mut series = vec![(total_key.clone(), tr("Total").to_owned())];
     series.extend(
         history
             .labels
@@ -161,9 +162,9 @@ fn TrafficChart(history: History, prefix: &'static str, title: &'static str) -> 
         .fold(1000., f64::max)
         * 1.1;
     rsx! {section {class:"panel traffic-panel",
-        div {class:"panel-heading",h2 {"{title}"}span {class:"badge","Mbps"}}
+        div {class:"panel-heading",h2 {"{title}"}span {class:"badge",{tr("Mbps")}}}
         div {class:"traffic-plot",div {class:"traffic-canvas",
-            svg {view_box:"0 0 800 212",role:"img","aria-label":format!("{title} bitrate over the last two minutes"),
+            svg {view_box:"0 0 800 212",role:"img","aria-label":trf("{0} bitrate over the last two minutes", &[&title]),
                 for fraction in [0.,0.5,1.] {
                     line {x1:"52",x2:"780",y1:format!("{}",180.-fraction*156.),y2:format!("{}",180.-fraction*156.),stroke:"#303b4e",stroke_width:"1"}
                 }
@@ -174,12 +175,12 @@ fn TrafficChart(history: History, prefix: &'static str, title: &'static str) -> 
             for fraction in [0.,0.5,1.] {
                 span {class:"traffic-axis-label",style:format!("top:{}%;",(180.-fraction*156.)/212.*100.),"{ceiling*fraction/1000.:.1}"}
             }
-            span {class:"traffic-time-start","−2 min"}span {class:"traffic-time-end","Now"}
+            span {class:"traffic-time-start",{tr("−2 min")}}span {class:"traffic-time-end",{tr("Now")}}
         }}
         div {class:"traffic-legend",for (i,(key,label)) in series.iter().enumerate() {
-            div {class:"traffic-series",span {class:"traffic-swatch",style:format!("background:{}",COLORS[i%COLORS.len()])}span {"{label}"}strong {"{history.latest(key)/1000.:.2} Mbps"}}
+            div {class:"traffic-series",span {class:"traffic-swatch",style:format!("background:{}",COLORS[i%COLORS.len()])}span {"{label}"}strong {{trf("{0} Mbps", &[&format_args!("{:.2}", history.latest(key) / 1000.)])}}}
         }}
-        if history.samples.is_empty(){p {class:"padded form-help","Waiting for server measurements…"}}
+        if history.samples.is_empty(){p {class:"padded form-help",{tr("Waiting for server measurements…")}}}
     }}
 }
 #[cfg(test)]

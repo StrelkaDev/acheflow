@@ -52,7 +52,7 @@ fn app() -> Element {
         request_generation: use_signal(|| 0),
     };
     use_context_provider(|| control);
-    let storage_status = use_signal(|| "Saved locally".into());
+    let storage_status = use_signal(|| crate::workspaces::StorageStatus::Saved);
     let effects = use_signal(|| false);
     harness.state.set(Some(state));
     harness.project.set(Some(project));

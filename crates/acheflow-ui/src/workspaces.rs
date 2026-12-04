@@ -1,4 +1,5 @@
 mod sync;
+use crate::localization::{tr, tr_text, trf};
 use crate::{live::Field, project::Workspace};
 use acheflow_client::catalog::ClientCatalog;
 use dioxus_native::prelude::*;
@@ -18,6 +19,7 @@ pub struct WorkspaceRecord {
 #[serde(default, deny_unknown_fields)]
 struct Preferences {
     background_animation: bool,
+    language: crate::localization::LanguagePreference,
     preview_fps: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     monitor_output: Option<crate::audio_monitor::OutputDevice>,
@@ -27,6 +29,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             background_animation: true,
+            language: Default::default(),
             preview_fps: crate::video_preview::DEFAULT_PREVIEW_FPS,
             monitor_output: None,
             server: Default::default(),
@@ -70,6 +73,12 @@ impl Catalog {
         preferences: crate::server_settings::ServerPreferences,
     ) {
         self.preferences.server = preferences;
+    }
+    pub(crate) fn language(&self) -> crate::localization::LanguagePreference {
+        self.preferences.language
+    }
+    pub(crate) fn set_language(&mut self, language: crate::localization::LanguagePreference) {
+        self.preferences.language = language;
     }
     pub fn background_animation(&self) -> bool {
         self.preferences.background_animation
@@ -151,7 +160,30 @@ impl Catalog {
     }
 }
 
-pub fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<String>) {
+#[derive(Clone)]
+pub(crate) enum StorageStatus {
+    Saved,
+    Unavailable(String),
+    SaveFailed(String),
+}
+
+impl StorageStatus {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Saved => tr("Saved locally").into(),
+            Self::Unavailable(error) => trf(
+                "Local storage unavailable: {0}. Export to keep changes.",
+                &[&tr_text(error)],
+            ),
+            Self::SaveFailed(error) => trf(
+                "Could not save locally: {0}. Export to keep changes.",
+                &[&tr_text(error)],
+            ),
+        }
+    }
+}
+
+pub(crate) fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<StorageStatus>) {
     let client_catalog = use_hook(|| Rc::new(ClientCatalog::discover()));
     use_context_provider(|| client_catalog.clone());
     let loaded = use_hook(|| {
@@ -169,8 +201,8 @@ pub fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<String>) 
     let mut catalog = use_signal(|| loaded.clone().unwrap_or_default());
     let project = use_signal(|| catalog.peek().current().clone());
     let mut status = use_signal(|| match &loaded {
-        Ok(_) => "Saved locally".to_owned(),
-        Err(e) => format!("Local storage unavailable: {e}. Export to keep changes."),
+        Ok(_) => StorageStatus::Saved,
+        Err(e) => StorageStatus::Unavailable(e.clone()),
     });
     // Read only the active configuration here. Switching updates both signals
     // in the same event; changes are copied into that workspace before saving.
@@ -184,8 +216,8 @@ pub fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<String>) 
         let snapshot = catalog.read().clone();
         if saving_enabled {
             status.set(match save(&snapshot) {
-                Ok(()) => "Saved locally".into(),
-                Err(e) => format!("Could not save locally: {e}. Export to keep changes."),
+                Ok(()) => StorageStatus::Saved,
+                Err(e) => StorageStatus::SaveFailed(e),
             });
         }
     });
@@ -196,7 +228,7 @@ pub fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<String>) 
 pub fn WorkspaceSwitcher(project: Signal<Workspace>, mut open: Signal<bool>) -> Element {
     let name = project.read().name.clone();
     rsx! {
-        button {class:"workspace-switch",title:"{name}","aria-label":"Choose workspace: {name}","aria-expanded":open().to_string(),"aria-controls":"workspace-manager",onclick:move |_|open.set(!open()),
+        button {class:"workspace-switch",title:"{name}","aria-label":trf("Choose workspace: {0}", &[&name]),"aria-expanded":open().to_string(),"aria-controls":"workspace-manager",onclick:move |_|open.set(!open()),
             span {class:"workspace-icon","A"}
             span {class:"workspace-switch-name","{name}"}
             span {class:"workspace-switch-caret","▾"}
@@ -208,7 +240,7 @@ pub fn WorkspaceSwitcher(project: Signal<Workspace>, mut open: Signal<bool>) -> 
 pub fn Workspaces(
     mut project: Signal<Workspace>,
     mut catalog: Signal<Catalog>,
-    storage_status: Signal<String>,
+    storage_status: Signal<StorageStatus>,
     mut open: Signal<bool>,
 ) -> Element {
     let client_catalog = use_context::<Rc<ClientCatalog>>();
@@ -219,12 +251,12 @@ pub fn Workspaces(
     let server = crate::media::server_url(&project.read(), "").unwrap_or_else(|e| e);
     rsx! {div {class:"workspace-controls",
         if open() {section {class:"workspace-manager",id:"workspace-manager",
-            div {class:"panel-heading",div {h2 {"Workspace settings"}p {"Sources, scenes and both stream formats belong to this workspace."}}button {onclick:move |_|open.set(false),"Close"}}
+            div {class:"panel-heading",div {h2 {{tr("Workspace settings")}}p {{tr("Sources, scenes and both stream formats belong to this workspace.")}}}button {onclick:move |_|open.set(false),{tr("Close")}}}
             div {class:"padded",
-                Field {label:"Workspace name",value:project.read().name.clone(),change:move |v|project.write().name=v}
-                p {class:"form-help","Server: {server}"}
+                Field {label:tr("Workspace name"),value:project.read().name.clone(),change:move |v|project.write().name=v}
+                p {class:"form-help",{trf("Server: {0}", &[&server])}}
                 crate::server_workspace::SavedWorkspace {project,open}
-                div {class:"workspace-list",role:"group","aria-label":"Workspaces",
+                div {class:"workspace-list",role:"group","aria-label":tr("Workspaces"),
                     for workspace in catalog.read().workspaces.clone() {
                         button {class:if workspace.id==catalog.read().active {"selected"}else{""},onclick:move |_| {
                             let mut next=catalog.peek().clone();next.update(project.peek().clone());next.active=workspace.id;
@@ -234,25 +266,25 @@ pub fn Workspaces(
                     }
                 }
                 div {class:"row",
-                    button {class:"primary",onclick:move |_|creating.set(true),"+ New workspace"}
+                    button {class:"primary",onclick:move |_|creating.set(true),{tr("+ New workspace")}}
                     button {disabled:busy(),onclick:move |_| {
                         match project.read().json() {
                             Err(e)=>notice.set(e),
                             Ok(json)=>{busy.set(true);spawn(async move {
                                 if let Some(file)=rfd::AsyncFileDialog::new().set_file_name("acheflow-workspace.json").add_filter("JSON",&["json"]).save_file().await {
-                                    notice.set(match file.write(json.as_bytes()).await {Ok(())=>"Workspace exported".into(),Err(e)=>format!("Export failed: {e}")});
+                                    notice.set(match file.write(json.as_bytes()).await {Ok(())=>"Workspace exported".into(),Err(e)=>trf("Export failed: {0}", &[&e])});
                                 }busy.set(false);
                             });}
                         }
-                    },"Export workspace"}
+                    },{tr("Export workspace")}}
                     button {disabled:busy(),onclick:move |_| {busy.set(true);let client_catalog=client_catalog.clone();spawn(async move {
                         if let Some(file)=rfd::AsyncFileDialog::new().add_filter("JSON",&["json"]).pick_file().await {
                             match Workspace::from_json(&file.read().await) {
                                 Ok(mut config)=>{config.migrate_client_extensions(client_catalog.installed.keys().map(String::as_str));config.id=crate::project::new_token();if let Some(sync)=sync {sync.local();}let mut next=catalog.peek().clone();next.update(project.peek().clone());next.add(config.clone());project.set(config);catalog.set(next);notice.set("Workspace added from file".into());},
-                                Err(e)=>notice.set(format!("File rejected: {e}")),
+                                Err(e)=>notice.set(trf("File rejected: {0}", &[&e])),
                             }
                         }busy.set(false);
-                    });},"Add from file"}
+                    });},{tr("Add from file")}}
                 }
                 if creating() {
                     WorkspaceCreation {
@@ -267,9 +299,9 @@ pub fn Workspaces(
                         }
                     }
                 }
-                p {class:"form-help",role:"status","{storage_status}"}
-                p {class:"form-help","Workspace files and local storage include RTMP keys."}
-                if !notice.read().is_empty(){p {role:"status","{notice}"}}
+                p {class:"form-help",role:"status",{storage_status.read().label()}}
+                p {class:"form-help",{tr("Workspace files and local storage include RTMP keys.")}}
+                if !notice.read().is_empty(){p {role:"status",{tr_text(notice())}}}
             }
         }}
     }}
@@ -304,17 +336,17 @@ fn WorkspaceCreation(
     rsx! {form {class:"workspace-create","data-text-submit":"",onsubmit:move |event|{event.prevent_default();submit();},onkeydown:move |event| {
         if event.key()==Key::Named(NamedKey::Enter) {event.prevent_default();submit();}
     },
-        h3 {"New workspace"}
+        h3 {{tr("New workspace")}}
         div {class:"form-grid",
-            label {class:"field",span {"Workspace name"}input {r#type:"text","aria-label":"New workspace name",value:name.peek().clone(),oninput:move |event|name.set(event.value())}}
-            div {class:"field",span {"Server address"}
-                if choose_server {input {r#type:"text","aria-label":"Server address",placeholder:"http://127.0.0.1:21295",value:server.peek().clone(),oninput:move |event|server.set(event.value())}}
-                else {div {class:"readonly-field",role:"textbox","aria-label":"Server address","aria-readonly":"true",tabindex:"0","{server.peek()}"}}
+            label {class:"field",span {{tr("Workspace name")}}input {r#type:"text","aria-label":tr("New workspace name"),value:name.peek().clone(),oninput:move |event|name.set(event.value())}}
+            div {class:"field",span {{tr("Server address")}}
+                if choose_server {input {r#type:"text","aria-label":tr("Server address"),placeholder:"http://127.0.0.1:21295",value:server.peek().clone(),oninput:move |event|server.set(event.value())}}
+                else {div {class:"readonly-field",role:"textbox","aria-label":tr("Server address"),"aria-readonly":"true",tabindex:"0","{server.peek()}"}}
             }
         }
-        p {class:"form-help",if choose_server {"Enter the server's HTTP(S) address. API requests, previews and RTMP connection details use this server."}else{"This workspace uses the server hosting this interface. RTMP connection details are discovered automatically."}}
-        if let Some(message)=error(){p {class:"field-error",role:"alert","{message}"}}
-        div {class:"row",button {r#type:"button",class:"primary",onclick:move |_|submit(),"Create workspace"}button {r#type:"button",onclick:move |_|cancel.call(()),"Cancel"}}
+        p {class:"form-help",if choose_server {{tr("Enter the server's HTTP(S) address. API requests, previews and RTMP connection details use this server.")}}else{{tr("This workspace uses the server hosting this interface. RTMP connection details are discovered automatically.")}}}
+        if let Some(message)=error(){p {class:"field-error",role:"alert",{tr_text(&message)}}}
+        div {class:"row",button {r#type:"button",class:"primary",onclick:move |_|submit(),{tr("Create workspace")}}button {r#type:"button",onclick:move |_|cancel.call(()),{tr("Cancel")}}}
     }}
 }
 
@@ -391,6 +423,38 @@ fn save_at(path: &std::path::Path, catalog: &Catalog) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn language_preference_is_device_local_and_older_catalogs_default_to_system() {
+        use crate::localization::LanguagePreference;
+
+        let mut catalog = Catalog::default();
+        catalog.set_language(LanguagePreference::Ru);
+        let mut json = serde_json::to_value(&catalog).unwrap();
+        assert_eq!(json["preferences"]["language"], "ru");
+        assert_eq!(
+            Catalog::decode(&serde_json::to_vec(&json).unwrap())
+                .unwrap()
+                .language(),
+            LanguagePreference::Ru,
+        );
+        assert!(
+            serde_json::to_value(catalog.current())
+                .unwrap()
+                .get("language")
+                .is_none()
+        );
+        json["preferences"]
+            .as_object_mut()
+            .unwrap()
+            .remove("language");
+        assert_eq!(
+            Catalog::decode(&serde_json::to_vec(&json).unwrap())
+                .unwrap()
+                .language(),
+            LanguagePreference::System,
+        );
+    }
+
     #[test]
     fn creating_and_importing_keep_workspace_configuration_isolated() {
         let mut c = Catalog::default();

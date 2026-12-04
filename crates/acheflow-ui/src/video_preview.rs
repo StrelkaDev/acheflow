@@ -1,4 +1,5 @@
 //! Reuse GPU textures rather than growing Blitz's URL/image caches per snapshot.
+use crate::localization::{tr, tr_text};
 use acheflow_media_api::{live::PREVIEW_FRAME_ID_HEADER, workspace::Resolution};
 use anyrender::{PaintRef, PaintScene, RenderContext, ResourceId, Scene};
 use blitz_dom::{Widget, node::ComputedStyles};
@@ -51,7 +52,7 @@ pub(crate) fn PreviewRate(#[props(default)] compact: bool) -> Element {
     };
     let slider = rsx! {
         crate::slider::Slider {
-            label:"Preview FPS",unit:" FPS",value:catalog.read().preview_fps() as i32,
+            label:tr("Preview FPS"),unit:" FPS",value:catalog.read().preview_fps() as i32,
             min:1,max:MAX_PREVIEW_FPS as i32,reset:Some(DEFAULT_PREVIEW_FPS as i32),
             change:move |fps:i32| catalog.write().set_preview_fps(fps as u32),
         }
@@ -61,9 +62,9 @@ pub(crate) fn PreviewRate(#[props(default)] compact: bool) -> Element {
     }
     rsx! {
         section {class:"panel",
-            div {class:"panel-heading",h2 {"Preview"}}
+            div {class:"panel-heading",h2 {{tr("Preview")}}}
             div {class:"padded", {slider}
-                p {class:"form-help","Studio previews sample up to the format FPS. Actual refresh depends on the source, server and connection."}
+                p {class:"form-help",{tr("Studio previews sample up to the format FPS. Actual refresh depends on the source, server and connection.")}}
             }
         }
     }
@@ -177,11 +178,11 @@ pub fn VideoPreview(
     rsx! {
         div {class:"video-preview-wrapper",
             object {class,style:if has_frame {""}else{"visibility:hidden"},
-                "data":widget,"data-frame":"{version}",role:"img","aria-label":label}
+                "data":widget,"data-frame":"{version}",role:"img","aria-label":tr(label)}
             if let Some(message)=message {
                 div {class:"video-preview-message", role:"status",
-                    if frozen {strong {"Preview frozen · "}}
-                    "{message}"
+                    if frozen {strong {{tr("Preview frozen · ")}}}
+                    {tr_text(message)}
                 }
             }
         }

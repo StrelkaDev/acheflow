@@ -1,5 +1,6 @@
 mod permissions;
 mod personal_chat;
+use crate::localization::{tr, tr_text, trf};
 use crate::{
     control_client::ControlClient,
     live_client::{Action, LiveClient},
@@ -17,16 +18,16 @@ pub fn Notice() -> Element {
     let live = use_context::<LiveClient>();
     rsx! {
         crate::control_client::ConnectionNotice {}
-        if let Some(error)=client.error.read().as_ref(){p{class:"field-error",role:"alert","{error}"}}
+        if let Some(error)=client.error.read().as_ref(){p{class:"field-error",role:"alert",{tr_text(error)}}}
         if (client.sync_conflict)() && try_consume_context::<crate::workspace_sync::WorkspaceSync>().is_none() {
             div{class:"panel-note row",
-                button{disabled:(client.busy)() || (live.busy)(),onclick:move |_|client.resolve_sync_conflict(true),"Use server workspace"}
-                button{disabled:(client.busy)() || (live.busy)(),onclick:move |_|client.resolve_sync_conflict(false),"Keep local edits"}
+                button{disabled:(client.busy)() || (live.busy)(),onclick:move |_|client.resolve_sync_conflict(true),{tr("Use server workspace")}}
+                button{disabled:(client.busy)() || (live.busy)(),onclick:move |_|client.resolve_sync_conflict(false),{tr("Keep local edits")}}
             }
         }
         if client.connection.read().is_none() && client.state.read().as_ref().is_some_and(|s|s.workspace_id.as_deref()!=Some(client.project.read().id.as_str())) {
-            div{class:"panel-note row",p{"Apply this workspace to connect its chat and extensions."}
-                if Action::Apply.allowed() {button{disabled:live.media_controls_disabled(),onclick:move |_|live.command(Action::Apply),"Apply workspace"}}
+            div{class:"panel-note row",p{{tr("Apply this workspace to connect its chat and extensions.")}}
+                if Action::Apply.allowed() {button{disabled:live.media_controls_disabled(),onclick:move |_|live.command(Action::Apply),{tr("Apply workspace")}}}
             }
         }
     }
@@ -76,13 +77,13 @@ pub fn Audience() -> Element {
         .collect::<Vec<_>>()
         .join(" ");
     rsx! {section{class:"panel audience-panel",
-        div{class:"panel-heading",h2{"Audience"}span{class:"badge",if audience.partial{"Partial data"}else{"Current session"}}}
-        div{class:"stats padded",div{class:"stat",span{class:"stat-label","CURRENT VIEWERS"}strong{"{total}"}p{"Sum across platforms"}}div{class:"stat",span{class:"stat-label","SESSION PEAK"}strong{"{peak}"}p{"Simultaneous sampled audience"}}}
-        if !points.is_empty(){svg{class:"audience-chart",view_box:"0 0 600 110",role:"img","aria-label":"Current session viewer history",polyline{points:"{points}",fill:"none",stroke:"#ff975c",stroke_width:"2"}}}
-        if audience.channels.is_empty(){p{class:"padded form-help","Connect a platform to see its audience."}}
+        div{class:"panel-heading",h2{{tr("Audience")}}span{class:"badge",if audience.partial{{tr("Partial data")}}else{{tr("Current session")}}}}
+        div{class:"stats padded",div{class:"stat",span{class:"stat-label",{tr("CURRENT VIEWERS")}}strong{"{total}"}p{{tr("Sum across platforms")}}}div{class:"stat",span{class:"stat-label",{tr("SESSION PEAK")}}strong{"{peak}"}p{{tr("Simultaneous sampled audience")}}}}
+        if !points.is_empty(){svg{class:"audience-chart",view_box:"0 0 600 110",role:"img","aria-label":tr("Current session viewer history"),polyline{points:"{points}",fill:"none",stroke:"#ff975c",stroke_width:"2"}}}
+        if audience.channels.is_empty(){p{class:"padded form-help",{tr("Connect a platform to see its audience.")}}}
         for channel in audience.channels {
-            div{class:"audience-row",strong{"{channel.sample.platform} / {channel.sample.channel_id}"}span{if let Some(count)=channel.current{"{count} viewers"}else if channel.stale{"Data is stale"}else{"Unavailable"}}
-                if let Some(unique)=channel.unique {p{class:"form-help","Unique viewers: {unique.value} · {unique.scope} · ","{date(unique.period_start_ms)} – {date(unique.period_end_ms)}",if unique.provisional{" · Provisional"}}}
+            div{class:"audience-row",strong{"{channel.sample.platform} / {channel.sample.channel_id}"}span{if let Some(count)=channel.current{{trf("{0} viewers", &[&count])}}else if channel.stale{{tr("Data is stale")}}else{{tr("Unavailable")}}}
+                if let Some(unique)=channel.unique {p{class:"form-help",{trf("Unique viewers: {0} · {1} · ", &[&unique.value, &unique.scope])},"{date(unique.period_start_ms)} – {date(unique.period_end_ms)}",if unique.provisional{{tr(" · Provisional")}}}}
             }
         }
     }}
@@ -187,10 +188,10 @@ pub fn ChatPanel() -> Element {
         .collect::<Vec<_>>();
     rsx! {
         section{class:"panel chat-panel",
-            div{class:"panel-heading",h2{"Chat"}if channels.is_empty(){span{class:"form-help","No connected channel"}}}
+            div{class:"panel-heading",h2{{tr("Chat")}}if channels.is_empty(){span{class:"form-help",{tr("No connected channel")}}}}
             Notice{}
-            div{class:"chat-history",role:"log","aria-label":"Chat messages",
-                if state.chat.entries.is_empty(){p{class:"form-help","Messages will appear when a connected channel receives chat."}}
+            div{class:"chat-history",role:"log","aria-label":tr("Chat messages"),
+                if state.chat.entries.is_empty(){p{class:"form-help",{tr("Messages will appear when a connected channel receives chat.")}}}
                 for entry in state.chat.entries.clone() {
                     {
                         let (icon, name) = chat_brand(&catalog, &entry.message.platform);
@@ -199,12 +200,12 @@ pub fn ChatPanel() -> Element {
                         rsx!{div{key:"{entry.cursor}",class:"chat-message",
                             span{class:"chat-origin chat-tooltip",tabindex:"0","aria-label":help.clone(),title:help.clone(),ChatIcon{path:icon}span{class:"chat-tooltip-text",role:"tooltip","{help}"}}
                             strong{"{entry.message.display_name}"}
-                            span{class:"chat-body",if entry.deleted{"Message deleted"}else{"{entry.message.text}"}}
+                            span{class:"chat-body",if entry.deleted{{tr("Message deleted")}}else{"{entry.message.text}"}}
                             for delivery in entry.delivery {
                                 {
                                     let provider = delivery.channel.split(':').next().unwrap_or_default();
                                     let (icon, name) = chat_brand(&catalog, provider);
-                                    let help = format!("{name} · {}: {}{}", delivery.channel, delivery.state, delivery.error.as_ref().map(|e|format!(" · {e}")).unwrap_or_default());
+                                    let help = format!("{name} · {}: {}{}", delivery.channel, tr_text(&delivery.state), delivery.error.as_ref().map(|e|format!(" · {e}")).unwrap_or_default());
                                     rsx!{span{class:"chat-delivery chat-tooltip",tabindex:"0",title:help.clone(),"aria-label":help.clone(),ChatIcon{path:icon}span{class:"chat-delivery-state","{delivery_symbol(&delivery.state)}"}span{class:"chat-tooltip-text",role:"tooltip","{help}"}}}
                                 }
                             }
@@ -251,19 +252,19 @@ pub fn InteractivePage() -> Element {
     };
     let poll_target = target.clone();
     rsx! {
-        div{class:"page-heading",div{h1{"Interactive"}p{"Polls and viewer interactions with your scenes."}}}
+        div{class:"page-heading",div{h1{{tr("Interactive")}}p{{tr("Polls and viewer interactions with your scenes.")}}}}
         Notice{}
         div{class:"interaction-channel",
-            crate::live::Choice{label:"Channel",value:target.clone(),choices:std::iter::once("All channels".to_owned()).chain(channels.iter().map(|key|state.channels.iter().find(|c|c.key()==*key).map(|c|c.label.clone()).unwrap_or_else(||key.clone()))).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(channels.iter().cloned()).collect::<Vec<_>>()),change:move |id|channel.set(id)}
-            if channels.is_empty(){p{class:"form-help","Connect a channel in Extensions to start polls and configure commands."}}
+            crate::live::Choice{label:tr("Channel"),value:target.clone(),choices:std::iter::once("All channels".to_owned()).chain(channels.iter().map(|key|state.channels.iter().find(|c|c.key()==*key).map(|c|c.label.clone()).unwrap_or_else(||key.clone()))).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(channels.iter().cloned()).collect::<Vec<_>>()),change:move |id|channel.set(id)}
+            if channels.is_empty(){p{class:"form-help",{tr("Connect a channel in Extensions to start polls and configure commands.")}}}
         }
         div{class:"interaction-grid",
-                section{class:"panel",div{class:"panel-heading",h2{"Polls"}}
-                    div{class:"padded",label{class:"field",span{"Question"}input{value:"{question}",maxlength:500,oninput:move|e|question.set(e.value())}}label{class:"field",span{"Options, separated by ;"}input{value:"{options}",oninput:move|e|options.set(e.value())}}button{disabled:(client.busy)() || channels.is_empty() || question().trim().is_empty(),onclick:move |_|client.command(ControlAction::CreatePoll{poll:PollRequest{question:question(),options:options().split(';').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect::<Vec<_>>(),channels:if poll_target.is_empty(){vec![]}else{vec![poll_target.clone()]},duration_seconds:60}}),"Start 60-second poll"}p{class:"form-help","Results are updated by the selected extensions."}}
-                    for poll in state.polls.iter().rev().take(5).cloned(){div{class:"poll-result",strong{"{poll.question}"}for (index,option) in poll.options.iter().enumerate(){p{"{index+1}. {option} — {poll.votes[index]}"}}for target in poll.targets.clone() {p{class:"form-help","{target.channel}: {target.state}"}if let Some(error)=target.error{p{class:"field-error","{error}"}}}if !poll.closed && poll.targets.iter().any(|t| t.state!="closing"){div{class:"row",button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:false}),"Close"}button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:true}),"Cancel"}}}else{p{class:"form-help",if !poll.closed{"Collecting final results…"}else if poll.cancelled{"Cancelled"}else{"Closed"}}}}}
+                section{class:"panel",div{class:"panel-heading",h2{{tr("Polls")}}}
+                    div{class:"padded",label{class:"field",span{{tr("Question")}}input{value:"{question}",maxlength:500,oninput:move|e|question.set(e.value())}}label{class:"field",span{{tr("Options, separated by ;")}}input{value:"{options}",oninput:move|e|options.set(e.value())}}button{disabled:(client.busy)() || channels.is_empty() || question().trim().is_empty(),onclick:move |_|client.command(ControlAction::CreatePoll{poll:PollRequest{question:question(),options:options().split(';').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect::<Vec<_>>(),channels:if poll_target.is_empty(){vec![]}else{vec![poll_target.clone()]},duration_seconds:60}}),{tr("Start 60-second poll")}}p{class:"form-help",{tr("Results are updated by the selected extensions.")}}}
+                    for poll in state.polls.iter().rev().take(5).cloned(){div{class:"poll-result",strong{"{poll.question}"}for (index,option) in poll.options.iter().enumerate(){p{"{index+1}. {option} — {poll.votes[index]}"}}for target in poll.targets.clone() {p{class:"form-help","{target.channel}: "{tr_text(&target.state)}}if let Some(error)=target.error{p{class:"field-error",{tr_text(&error)}}}}if !poll.closed && poll.targets.iter().any(|t| t.state!="closing"){div{class:"row",button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:false}),{tr("Close")}}button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:true}),{tr("Cancel")}}}}else{p{class:"form-help",if !poll.closed{{tr("Collecting final results…")}}else if poll.cancelled{{tr("Cancelled")}}else{{tr("Closed")}}}}}}
                 }
             CommandEditor{channel:state.channels.iter().find(|c|c.capabilities.iter().any(|s|s=="chat.send")).map(|c|c.key()).unwrap_or_default()}
-            section{class:"panel",div{class:"panel-heading",h2{"Donations"}}div{class:"padded",if state.donations.is_empty(){p{class:"form-help","Incoming donations appear here."}}for donation in state.donations.iter().rev(){div{class:"row",strong{"{donation.display_name}"}span{"{money(donation.amount_minor,donation.decimal_places)} {donation.currency}"}span{"{donation.message}"}}}}}
+            section{class:"panel",div{class:"panel-heading",h2{{tr("Donations")}}}div{class:"padded",if state.donations.is_empty(){p{class:"form-help",{tr("Incoming donations appear here.")}}}for donation in state.donations.iter().rev(){div{class:"row",strong{"{donation.display_name}"}span{"{money(donation.amount_minor,donation.decimal_places)} {donation.currency}"}span{"{donation.message}"}}}}}
         }
     }
 }
@@ -312,17 +313,17 @@ fn CommandEditor(channel: String) -> Element {
     } else {
         object()
     };
-    rsx! {section{class:"panel",div{class:"panel-heading",h2{"Chat commands"}}div{class:"padded",
-        label{class:"field",span{"Command (without !)"}input{value:"{name}",maxlength:32,oninput:move|e|name.set(e.value())}}
-        crate::live::Choice{label:"Scene",value:scene_id.to_string(),choices:scenes.iter().map(|s|s.name.clone()).collect::<Vec<_>>(),values:Some(scenes.iter().map(|s|s.id.to_string()).collect::<Vec<_>>()),change:move |id:String|{scene.set(id.parse().unwrap_or(0));object.set(0);}}
-        crate::live::Choice{label:"Object",value:object_id.to_string(),choices:objects.iter().map(|o|o.name.clone()).collect::<Vec<_>>(),values:Some(objects.iter().map(|o|o.id.to_string()).collect::<Vec<_>>()),change:move |id:String|object.set(id.parse().unwrap_or(0))}
-        crate::live::Choice{label:"Who may use it",value:role(),choices:vec!["Moderators".into(),"Broadcaster".into(),"Everyone".into()],values:Some(vec!["moderator".into(),"broadcaster".into(),String::new()]),change:move |value|role.set(value)}
-        button{disabled:channel.is_empty() || object_id==0 || (client.busy)(),onclick:move |_|client.command(ControlAction::SetCommand{command:CommandRule{name:name(),channel:channel.clone(),roles:if role().is_empty(){vec![]}else{vec![role()]},cooldown_ms:5000,scene_id,object_id,rotation:[0.,45.,0.],enabled:true}}),"Bind to 45° Y rotation"}
-        crate::live::Choice{label:"Interaction",value:interaction_key.clone(),choices:std::iter::once("New interaction".into()).chain(state.interactions.iter().map(|i|i.label.clone())).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(state.interactions.iter().map(|i|i.id.clone())).collect::<Vec<_>>()),change:move|id|interaction_id.set(id)}
-        button{disabled:object_id==0 || (client.busy)(),onclick:move |_|client.command(ControlAction::SetInteraction{interaction:acheflow_extension_api::integration::Interaction {id:if interaction_key.is_empty(){name()}else{interaction_key.clone()},label:interaction_label.clone(),action:Some(acheflow_extension_api::integration::SceneAction {scene_id,object_id,rotation:[0.,45.,0.]}),enabled:true}}),"Save interaction binding"}
-        for interaction in state.interactions.clone(){div{class:"row",span{"{interaction.label}"}button{disabled:!interaction.enabled || interaction.id.split_once(':').is_some_and(|(origin,_)| origin!="acheflow" && !state.extensions.iter().any(|e| e.id==origin && !matches!(e.state.as_str(),"stopped"|"failed"))) || (client.busy)(),onclick:move |_|client.command(ControlAction::TriggerInteraction{id:interaction.id.clone()}),"Trigger"}}}
-        p{class:"form-help","Five-second cooldown. Select a 3D object to enable the binding."}
-        for rule in state.commands.clone(){div{class:"row command-row",span{"!{rule.name}"}button{onclick:{let mut rule=rule.clone();rule.enabled = !rule.enabled;move |_|client.command(ControlAction::SetCommand{command:rule.clone()})},if rule.enabled{"Disable"}else{"Enable"}}}}
+    rsx! {section{class:"panel",div{class:"panel-heading",h2{{tr("Chat commands")}}}div{class:"padded",
+        label{class:"field",span{{tr("Command (without !)")}}input{value:"{name}",maxlength:32,oninput:move|e|name.set(e.value())}}
+        crate::live::Choice{label:tr("Scene"),value:scene_id.to_string(),choices:scenes.iter().map(|s|s.name.clone()).collect::<Vec<_>>(),values:Some(scenes.iter().map(|s|s.id.to_string()).collect::<Vec<_>>()),change:move |id:String|{scene.set(id.parse().unwrap_or(0));object.set(0);}}
+        crate::live::Choice{label:tr("Object"),value:object_id.to_string(),choices:objects.iter().map(|o|o.name.clone()).collect::<Vec<_>>(),values:Some(objects.iter().map(|o|o.id.to_string()).collect::<Vec<_>>()),change:move |id:String|object.set(id.parse().unwrap_or(0))}
+        crate::live::Choice{label:tr("Who may use it"),value:role(),choices:vec!["Moderators".into(),"Broadcaster".into(),"Everyone".into()],localize_options:true,values:Some(vec!["moderator".into(),"broadcaster".into(),String::new()]),change:move |value|role.set(value)}
+        button{disabled:channel.is_empty() || object_id==0 || (client.busy)(),onclick:move |_|client.command(ControlAction::SetCommand{command:CommandRule{name:name(),channel:channel.clone(),roles:if role().is_empty(){vec![]}else{vec![role()]},cooldown_ms:5000,scene_id,object_id,rotation:[0.,45.,0.],enabled:true}}),{tr("Bind to 45° Y rotation")}}
+        crate::live::Choice{label:tr("Interaction"),value:interaction_key.clone(),choices:std::iter::once("New interaction".into()).chain(state.interactions.iter().map(|i|i.label.clone())).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(state.interactions.iter().map(|i|i.id.clone())).collect::<Vec<_>>()),change:move|id|interaction_id.set(id)}
+        button{disabled:object_id==0 || (client.busy)(),onclick:move |_|client.command(ControlAction::SetInteraction{interaction:acheflow_extension_api::integration::Interaction {id:if interaction_key.is_empty(){name()}else{interaction_key.clone()},label:interaction_label.clone(),action:Some(acheflow_extension_api::integration::SceneAction {scene_id,object_id,rotation:[0.,45.,0.]}),enabled:true}}),{tr("Save interaction binding")}}
+        for interaction in state.interactions.clone(){div{class:"row",span{"{interaction.label}"}button{disabled:!interaction.enabled || interaction.id.split_once(':').is_some_and(|(origin,_)| origin!="acheflow" && !state.extensions.iter().any(|e| e.id==origin && !matches!(e.state.as_str(),"stopped"|"failed"))) || (client.busy)(),onclick:move |_|client.command(ControlAction::TriggerInteraction{id:interaction.id.clone()}),{tr("Trigger")}}}}
+        p{class:"form-help",{tr("Five-second cooldown. Select a 3D object to enable the binding.")}}
+        for rule in state.commands.clone(){div{class:"row command-row",span{"!{rule.name}"}button{onclick:{let mut rule=rule.clone();rule.enabled = !rule.enabled;move |_|client.command(ControlAction::SetCommand{command:rule.clone()})},if rule.enabled{{tr("Disable")}}else{{tr("Enable")}}}}}
     }}}
 }
 
@@ -355,8 +356,8 @@ pub fn ExtensionsPage() -> Element {
     };
     let server = crate::media::server_url(&workspace, "").unwrap_or_else(|e| e);
     rsx! {
-        div {class:"page-heading",div {h1 {"Extensions"}p {"Integrations and logic for this workspace."}}}
-        nav{class:"subnav extension-scope-tabs",role:"tablist","aria-label":"Extension scope",
+        div {class:"page-heading",div {h1 {{tr("Extensions")}}p {{tr("Integrations and logic for this workspace.")}}}}
+        nav{class:"subnav extension-scope-tabs",role:"tablist","aria-label":tr("Extension scope"),
             for (index,label) in [(0,"Client"),(1,"Server")] {
                 button{class:if scope()==index{"selected"}else{""},role:"tab",id:if index==0{"extensions-tab-client"}else{"extensions-tab-server"},
                     "aria-selected":(scope()==index).to_string(),"aria-controls":if index==0{"extensions-panel-client"}else{"extensions-panel-server"},tabindex:if scope()==index{0}else{-1},
@@ -373,15 +374,15 @@ pub fn ExtensionsPage() -> Element {
                         };
                         event.prevent_default();select_extension_scope(scope,handles,next);
                     },
-                    "{label}"
+                    {tr(label)}
                 }
             }
         }
         section{class:"extension-scope-panel",id:"extensions-panel-client",role:"tabpanel","aria-labelledby":"extensions-tab-client",hidden:scope()!=0,tabindex:0,
-            p{class:"form-help extension-scope-context","{client_label} · {workspace.name}"}
-            div{class:"extension-scope-intro",h2{"Your accounts"}p{class:"form-help","Send messages as yourself. Accounts and settings belong to this device; everyone reads the shared server chat."}}
-            for error in &local.errors {p{class:"field-error","{error}"}}
-            if local.installed.is_empty() {p{class:"form-help","No integrations are installed in this client."}}
+            p{class:"form-help extension-scope-context",{tr(client_label)}" · {workspace.name}"}
+            div{class:"extension-scope-intro",h2{{tr("Your accounts")}}p{class:"form-help",{tr("Send messages as yourself. Accounts and settings belong to this device; everyone reads the shared server chat.")}}}
+            for error in &local.errors {p{class:"field-error",{tr_text(error)}}}
+            if local.installed.is_empty() {p{class:"form-help",{tr("No integrations are installed in this client.")}}}
             if client_loaded() {for (id,installed) in &local.installed {
                 ClientIntegrationCard {key:"client:{workspace.id}:{id}",id:id.clone(),name:installed.manifest.name.clone()}
             }
@@ -389,13 +390,13 @@ pub fn ExtensionsPage() -> Element {
             crate::extension_packages::Packages {server:false}
         }
         section{class:"extension-scope-panel",id:"extensions-panel-server",role:"tabpanel","aria-labelledby":"extensions-tab-server",hidden:scope()!=1,tabindex:0,
-            p{class:"form-help extension-scope-context","Server: {server}"}
-            div{class:"extension-scope-intro",h2{"Shared studio integrations"}p{class:"form-help","The server collects chat once for everyone, using its own account. Your role controls which settings you can change."}}
+            p{class:"form-help extension-scope-context",{trf("Server: {0}", &[&server])}}
+            div{class:"extension-scope-intro",h2{{tr("Shared studio integrations")}}p{class:"form-help",{tr("The server collects chat once for everyone, using its own account. Your role controls which settings you can change.")}}}
             Notice {}
             if !crate::server_access::allows(acheflow_media_api::access::Permission::ExtensionsConfigure) {ServerProviders {}}
             if scope()==1 {crate::client_authorization::server_settings::ServerSettings {}}
-            if client.state.read().is_none() && client.connection.read().is_none(){p{class:"form-help","Connecting to the selected server…"}}
-            if client.state.read().is_some() && extensions.is_empty() {p{class:"form-help","No logic extensions are installed on this server."}}
+            if client.state.read().is_none() && client.connection.read().is_none(){p{class:"form-help",{tr("Connecting to the selected server…")}}}
+            if client.state.read().is_some() && extensions.is_empty() {p{class:"form-help",{tr("No logic extensions are installed on this server.")}}}
             for status in extensions {
                 ExtensionCard {key:"server:{server}:{workspace.id}:{status.id}", id:status.id, name:status.name, busy:(live.busy)()}
             }
@@ -424,11 +425,11 @@ fn ServerProviders() -> Element {
     if providers.is_empty() {
         return rsx! {};
     }
-    rsx! {section {class:"panel server-providers",div {class:"panel-heading",div {h2 {"Server integrations"}p {class:"form-help","These channels are managed by the server, independently of this client."}}}
+    rsx! {section {class:"panel server-providers",div {class:"panel-heading",div {h2 {{tr("Server integrations")}}p {class:"form-help",{tr("These channels are managed by the server, independently of this client.")}}}}
         div {class:"padded",for provider in providers {
             div {key:"{provider.provider}",class:"server-provider row",strong {"{provider.name}"}
                 span {class:"badge",match provider.state.as_str(){"running"=>"Connected","needs_authorization"=>"Account authorization required","not_authorized"=>"Channel permission required","reconnecting"=>"Reconnecting","failed"=>"Unavailable","stopped"=>"Stopped",_=>"Connecting"}}
-                if let Some(channel)=provider.channel_id {span {class:"form-help","Channel: {channel}"}}
+                if let Some(channel)=provider.channel_id {span {class:"form-help",{trf("Channel: {0}", &[&channel])}}}
             }
         }}
     }}
@@ -503,9 +504,9 @@ fn ExtensionCard(id: String, name: String, busy: bool) -> Element {
     rsx! {
         section {class:if enabled {"panel extension-card enabled"} else {"panel extension-card"},
             div {class:"panel-heading",
-                div {class:"extension-identity",h2 {"{name}"}if let Some(label) = state_label {span {class:"badge","{label}"}}}
+                div {class:"extension-identity",h2 {"{name}"}if let Some(label) = state_label {span {class:"badge",{tr(label)}}}}
                 button {class:if enabled {"extension-toggle selected"} else {"extension-toggle"},
-                    role:"switch", "aria-label":"Enable {name} for this workspace", "aria-checked":enabled.to_string(),
+                    role:"switch", "aria-label":trf("Enable {0} for this workspace", &[&name]), "aria-checked":enabled.to_string(),
                     "aria-expanded":enabled.to_string(), "aria-controls":body_id.clone(), disabled:unavailable,
                     onclick:move |_|client.set_extension(toggle_id.clone(), !enabled),
                     onkeydown:move |event| {
@@ -514,7 +515,7 @@ fn ExtensionCard(id: String, name: String, busy: bool) -> Element {
                             client.set_extension(keyboard_id.clone(), !enabled);
                         }
                     },
-                    if enabled {"Enabled"} else {"Disabled"}
+                    if enabled {{tr("Enabled")}} else {{tr("Disabled")}}
                 }
             }
             if enabled {
@@ -524,15 +525,15 @@ fn ExtensionCard(id: String, name: String, busy: bool) -> Element {
                     }}
                     div{class:"extension-functions",for setting in status.settings.iter().filter(|s|!s.secret && s.toggle).cloned(){ExtensionSetting{key:"{setting.id}",extension:id.clone(),setting,local:false}}}
                     if active {
-                        if let Some(account) = status.account {p {"Account: {account}"}}
-                        if !capabilities.is_empty() {p {class:"form-help","Capabilities: {capabilities}"}}
+                        if let Some(account) = status.account {p {{trf("Account: {0}", &[&account])}}}
+                        if !capabilities.is_empty() {p {class:"form-help",{trf("Capabilities: {0}", &[&capabilities])}}}
                         for panel in snapshot.panels.iter().filter(|p| p.extension_id == id) {
                             {crate::extension_panel::render(panel)}
                         }
                     }
                 }
             }
-            if let Some(error) = error {div {class:"panel-note",p {class:"field-error",role:"alert","{error}"}}}
+            if let Some(error) = error {div {class:"panel-note",p {class:"field-error",role:"alert",{tr_text(&error)}}}}
         }
     }
 }
@@ -562,9 +563,9 @@ pub(crate) fn ExtensionSetting(
         return rsx! {div{class:"extension-setting-toggle",button{class:if enabled{"selected"}else{""},role:"switch","aria-checked":enabled.to_string(),onclick:move |_|{
             let mut w=client.project.write();let map=if local{&mut w.client_extensions}else{&mut w.extensions};
             map.entry(extension.clone()).or_default().config.insert(setting.id.clone(),(!enabled).to_string());
-        },span{class:"extension-function-mark","aria-hidden":"true",if enabled{"✓"}else{"−"}}"{setting.label}"}}};
+        },span{class:"extension-function-mark","aria-hidden":"true",if enabled{"✓"}else{"−"}}{tr_text(&setting.label)}}}};
     }
-    rsx! {label{class:"field",span{"{setting.label}"}input{r#type:"text",value:value.clone(),maxlength:setting.max_length as i64,oninput:move|event|{let mut w=client.project.write();let map=if local{&mut w.client_extensions}else{&mut w.extensions};map.entry(extension.clone()).or_default().config.insert(setting.id.clone(),event.value());}}if !setting.help.is_empty(){p{class:"form-help","{setting.help}"}}}}
+    rsx! {label{class:"field",span{{tr_text(&setting.label)}}input{r#type:"text",value:value.clone(),maxlength:setting.max_length as i64,oninput:move|event|{let mut w=client.project.write();let map=if local{&mut w.client_extensions}else{&mut w.extensions};map.entry(extension.clone()).or_default().config.insert(setting.id.clone(),event.value());}}if !setting.help.is_empty(){p{class:"form-help",{tr_text(&setting.help)}}}}}
 }
 
 #[component]
@@ -584,13 +585,13 @@ fn ClientIntegrationCard(id: String, name: String) -> Element {
     rsx! {
         section{class:if enabled{"panel extension-card enabled client-integration"}else{"panel extension-card client-integration"},
             div{class:"panel-heading",
-                div{class:"extension-identity",h2{"{name}"}if enabled{crate::client_authorization::AccountSummary{id:id.clone()}}else{span{class:"badge","Disabled"}}}
+                div{class:"extension-identity",h2{"{name}"}if enabled{crate::client_authorization::AccountSummary{id:id.clone()}}else{span{class:"badge",{tr("Disabled")}}}}
                 div{class:"extension-card-actions",
-                if enabled{crate::server_settings::ActionButton{id:format!("client-settings-{id}"),expanded:Some(expanded()),onclick:move |_|expanded.set(!expanded()),if expanded(){"Close settings"}else{"Account & settings"}}}
-                button{class:if enabled{"extension-toggle selected"}else{"extension-toggle"},role:"switch","aria-label":"Enable {name} locally for this workspace","aria-checked":enabled.to_string(),"aria-controls":"client-extension-{id}",
+                if enabled{crate::server_settings::ActionButton{id:format!("client-settings-{id}"),expanded:Some(expanded()),onclick:move |_|expanded.set(!expanded()),if expanded(){{tr("Close settings")}}else{{tr("Account & settings")}}}}
+                button{class:if enabled{"extension-toggle selected"}else{"extension-toggle"},role:"switch","aria-label":trf("Enable {0} locally for this workspace", &[&name]),"aria-checked":enabled.to_string(),"aria-controls":"client-extension-{id}",
                     onclick:move |_|{client.project.write().client_extensions.entry(toggle_id.clone()).or_default().enabled = !enabled;},
                     onkeydown:move |event|{if event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into()){event.prevent_default();client.project.write().client_extensions.entry(key_id.clone()).or_default().enabled = !enabled;}},
-                    if enabled{"Enabled"}else{"Disabled"}
+                    if enabled{{tr("Enabled")}}else{{tr("Disabled")}}
                 }
             }
             }

@@ -1,4 +1,5 @@
 //! Local diagnostic history and the Settings / Logs viewer.
+use crate::localization::{tr, tr_text, trf};
 use acheflow_media_api::diagnostics::{LogBuffer, LogEntry};
 use dioxus_native::prelude::*;
 use std::sync::OnceLock;
@@ -132,20 +133,20 @@ pub(crate) fn LogsPanel(project: Signal<crate::project::Workspace>) -> Element {
     });
     let text = render_entries(&entries.read(), &filter());
     rsx! {section {class:"panel logs-panel",
-        div {class:"panel-heading",h2 {"Logs"}span {class:"badge",if paused(){"Paused"}else{"Updating every second"}}}
+        div {class:"panel-heading",h2 {{tr("Logs")}}span {class:"badge",if paused(){{tr("Paused")}}else{{tr("Updating every second")}}}}
         div {class:"padded",
-            nav {class:"settings-tabs","aria-label":"Log source",
-                TabButton {id:"logs-client",selected:source()=="Client",label:"Client",onclick:move |_|source.set("Client")}
-                TabButton {id:"logs-server",selected:source()=="Server",label:"Server",onclick:move |_|source.set("Server")}
+            nav {class:"settings-tabs","aria-label":tr("Log source"),
+                TabButton {id:"logs-client",selected:source()=="Client",label:tr("Client"),onclick:move |_|source.set("Client")}
+                TabButton {id:"logs-server",selected:source()=="Server",label:tr("Server"),onclick:move |_|source.set("Server")}
             }
             div {class:"logs-toolbar",
-                label {class:"field",span {"Search logs"}input {id:"logs-filter",r#type:"search",value:filter(),oninput:move|event|filter.set(event.value())}}
-                TabButton {id:"logs-pause",selected:paused(),label:if paused(){"Resume"}else{"Pause"},onclick:move |_|paused.set(!paused())}
+                label {class:"field",span {{tr("Search logs")}}input {id:"logs-filter",r#type:"search",value:filter(),oninput:move|event|filter.set(event.value())}}
+                TabButton {id:"logs-pause",selected:paused(),label:if paused(){tr("Resume")}else{tr("Pause")},onclick:move |_|paused.set(!paused())}
             }
-            p {class:"form-help",if source()=="Client"{"This client session: connections, commands and extension runtime events."}else{"Selected server: startup, API operations and runtime events. History resets when the server restarts."}}
-            if !error().is_empty(){p {class:"field-error",role:"alert","{error}"}}
-            pre {id:"diagnostic-log",class:"diagnostic-log",tabindex:"0","aria-label":format!("{} log entries",source()),
-                if text.is_empty(){if filter().is_empty(){"No log entries yet."}else{"No entries match this search."}}else{"{text}"}
+            p {class:"form-help",if source()=="Client"{{tr("This client session: connections, commands and extension runtime events.")}}else{{tr("Selected server: startup, API operations and runtime events. History resets when the server restarts.")}}}
+            if !error().is_empty(){p {class:"field-error",role:"alert",{tr_text(error())}}}
+            pre {id:"diagnostic-log",class:"diagnostic-log",tabindex:"0","aria-label":trf("{0} log entries", &[&tr(source())]),
+                if text.is_empty(){if filter().is_empty(){{tr("No log entries yet.")}}else{{tr("No entries match this search.")}}}else{"{text}"}
             }
             if source()=="Server"{crate::server_settings::StartupLogs {}}
         }

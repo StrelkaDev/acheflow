@@ -1,4 +1,5 @@
 use super::Monitor;
+use crate::localization::{tr, tr_text, trf};
 use dioxus_native::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -6,6 +7,20 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Device {
     pub(super) id: String,
     label: String,
+}
+
+impl Device {
+    fn display_name(&self, number: Option<usize>) -> String {
+        if self.label.is_empty() {
+            if let Some(number) = number {
+                trf("Audio output {0}", &[&number])
+            } else {
+                tr("Audio output").to_owned()
+            }
+        } else {
+            self.label.clone()
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -42,10 +57,16 @@ pub(crate) fn OutputSettings() -> Element {
     let output = monitor.catalog.read().monitor_output().cloned();
     let result = inventory.read().clone();
     let devices = result.as_ref().and_then(|r| r.as_ref().ok());
-    let mut choices = vec!["System default".to_string()];
+    let mut choices = vec![tr("System default").to_owned()];
     let mut ids = vec![String::new()];
     if let Some(devices) = devices {
-        choices.extend(devices.devices.iter().map(|device| device.label.clone()));
+        choices.extend(
+            devices
+                .devices
+                .iter()
+                .enumerate()
+                .map(|(index, device)| device.display_name(Some(index + 1))),
+        );
         ids.extend(devices.devices.iter().map(|device| device.id.clone()));
     }
     let selected = output
@@ -55,9 +76,9 @@ pub(crate) fn OutputSettings() -> Element {
     let unavailable = result.is_some() && !ids.iter().any(|id| id == selected);
     rsx! {
         section {class:"panel",
-            div {class:"panel-heading",h2 {"Audio monitoring"}}
+            div {class:"panel-heading",h2 {{tr("Audio monitoring")}}}
             div {class:"padded",
-                crate::live::Choice {label:"Monitor output",value:selected.to_owned(),choices,values:Some(ids),
+                crate::live::Choice {label:tr("Monitor output"),value:selected.to_owned(),choices,values:Some(ids),
                     disabled:choosing(),
                     change:move |id: String| {
                         let device = if id.is_empty() {
@@ -73,21 +94,21 @@ pub(crate) fn OutputSettings() -> Element {
                         set_output(monitor, device);
                     }
                 }
-                p {class:"form-help","Changing the output stops local listening. Use Listen to resume."}
+                p {class:"form-help",{tr("Changing the output stops local listening. Use Listen to resume.")}}
                 if let Some(device) = output.filter(|_| unavailable) {
-                    p {class:"form-help",role:"status","Saved output: {device.label}. Reconnect or grant access to this device, then refresh the list."}
+                    p {class:"form-help",role:"status",{trf("Saved output: {0}. Reconnect or grant access to this device, then refresh the list.", &[&device.display_name(None)])}}
                 }
                 if let Some(message) = devices.and_then(|list| list.message.as_deref()) {
-                    p {class:"form-help",role:"status","{message}"}
+                    p {class:"form-help",role:"status",{tr_text(message)}}
                 }
                 if let Some(Err(error)) = result.as_ref() {
-                    p {class:"field-error",role:"alert","{error}"}
+                    p {class:"field-error",role:"alert",{tr_text(error)}}
                 }
                 if let Some(error) = selection_error() {
-                    p {class:"field-error",role:"alert","{error}"}
+                    p {class:"field-error",role:"alert",{tr_text(&error)}}
                 }
                 div {class:"row",
-                    button {r#type:"button",disabled:choosing(),onclick:move |_|inventory.restart(),"Refresh audio outputs"}
+                    button {r#type:"button",disabled:choosing(),onclick:move |_|inventory.restart(),{tr("Refresh audio outputs")}}
                     if let Some(action) = devices.and_then(|list| list.action) {
                         button {r#type:"button",disabled:choosing(),onclick:move |_| {
                             let request = request_access(action);
@@ -105,7 +126,7 @@ pub(crate) fn OutputSettings() -> Element {
                                 }
                                 choosing.set(false);
                             });
-                        },"{action.label()}"}
+                        },{tr(action.label())}}
                     }
                 }
             }
@@ -153,9 +174,9 @@ pub(super) fn native_device(output: Option<&Device>) -> Result<rodio::Device, St
             .ok()
             .and_then(|id| host.device_by_id(&id))
             .ok_or_else(|| {
-                format!(
-                    "Monitor output \"{}\" is unavailable. Check Settings.",
-                    device.label
+                trf(
+                    "Monitor output \"{0}\" is unavailable. Check Settings.",
+                    &[&device.display_name(None)],
                 )
             }),
         None => host

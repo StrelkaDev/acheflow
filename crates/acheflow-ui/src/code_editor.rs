@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text};
 use acheflow_media_api::appearance::{validate_css, validate_shader};
 use dioxus_native::prelude::*;
 #[path = "code_scroll.rs"]
@@ -55,7 +56,7 @@ pub fn CodeEditor(
             input:move |text|{draft.set(text);if error.peek().is_some(){error.set(None);}},
             blur:move |_|{let mut commit=commit;commit();},
         }
-        div {class:"row",button {onclick:move |_|{let mut commit=commit;commit();},"Update layer"}
+        div {class:"row",button {onclick:move |_|{let mut commit=commit;commit();},{tr("Update layer")}}
             button {onclick:move |_|{spawn(async move {
                 let extension=if kind==CodeKind::Css{"css"}else{"wgsl"};
                 if let Some(file)=rfd::AsyncFileDialog::new().add_filter("Layer code",&[extension]).pick_file().await {
@@ -65,10 +66,10 @@ pub fn CodeEditor(
                         Ok(text)=>{draft.set(text.clone());applied.set(text.clone());revision += 1;change.call(text);error.set(None);},Err(e)=>error.set(Some(e)),
                     }
                 }
-            });},"Load file"}
-            span {class:"form-help","Update puts the code in the local draft."}
+            });},{tr("Load file")}}
+            span {class:"form-help",{tr("Update puts the code in the local draft.")}}
         }
-        if let Some(error)=error.read().as_ref(){pre {class:"code-error",role:"alert","{error}"}}
+        if let Some(error)=error.read().as_ref(){pre {class:"code-error",role:"alert",{tr_text(error)}}}
     }}
 }
 
@@ -174,3 +175,6 @@ fn follow_caret(handle: &dioxus_native::NodeHandle) {
         doc.scroll_to(scroll, x, y, blitz_dom::ScrollBehavior::Instant);
     }
 }
+
+#[cfg(test)]
+mod tests;

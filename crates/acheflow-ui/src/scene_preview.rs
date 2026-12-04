@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::{
     live_client::LiveClient,
     project::{Layer, Orientation, Scene as SceneConfig, Workspace},
@@ -344,7 +345,7 @@ pub fn ScenePreview(
             }
         }
     });
-    rsx! {object {class:"scene-gpu-preview","data":widget,"data-frame":"{version}",role:"img","aria-label":"GPU scene preview"}
+    rsx! {object {class:"scene-gpu-preview","data":widget,"data-frame":"{version}",role:"img","aria-label":tr("GPU scene preview")}
     }
 }
 pub(crate) async fn pause(ms: u32) {

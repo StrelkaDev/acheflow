@@ -1,14 +1,11 @@
 //! Exercise editor state through the same Dioxus/Blitz event path as native/WASM.
-#[path = "../src/code_editor.rs"]
-mod code_editor;
-
+use super::{CodeEditor, CodeKind};
 use blitz_dom::{Document, DocumentConfig, ScrollBehavior};
 use blitz_traits::events::{
     BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, KeyState, MouseEventButton,
     MouseEventButtons, PointerCoords, UiEvent,
 };
 use blitz_traits::shell::{ColorScheme, Viewport};
-use code_editor::{CodeEditor, CodeKind};
 use dioxus_native::{DioxusDocument, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -24,7 +21,7 @@ struct EditorState {
 fn document_config() -> DocumentConfig {
     DocumentConfig {
         font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
-            "../assets/DejaVuSans.woff2"
+            "../../assets/DejaVuSans.woff2"
         ))),
         ..Default::default()
     }
@@ -170,7 +167,7 @@ async fn props_refresh_updates_a_clean_editor() {
 
 fn scrolling_editor() -> Element {
     rsx! {
-        style {"{include_str!(\"../src/dashboard.css\")}"}
+        style {"{include_str!(\"../dashboard.css\")}"}
         div {style:"width:600px;", {app()} }
     }
 }

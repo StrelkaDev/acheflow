@@ -1,4 +1,5 @@
 //! Keep the Blitz element as the layout and form target while the platform edits it.
+use crate::localization::tr;
 use blitz_dom::{BaseDocument, NodeId, ScrollBehavior, ScrollLogicalPosition};
 use dioxus_native::{NodeHandle, prelude::*};
 use std::rc::Rc;
@@ -389,7 +390,7 @@ fn field(doc: &BaseDocument, id: NodeId) -> Option<Field> {
         .filter(|label| !label.trim().is_empty())
         .unwrap_or_else(|| {
             if placeholder.is_empty() {
-                "Edit field".into()
+                tr("Edit field").into()
             } else {
                 placeholder.clone()
             }

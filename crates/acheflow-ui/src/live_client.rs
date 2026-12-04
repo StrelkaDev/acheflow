@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use crate::project::{Orientation, Workspace};
 use crate::server_access::{AccessState, UnverifiedSession};
 use acheflow_media_api::access::Permission as P;
@@ -629,8 +630,10 @@ impl LiveClient {
                         }
                     }
                 };
-                self.error
-                    .set(Some(format!("{error} Changes were kept in your draft.")));
+                self.error.set(Some(trf(
+                    "{0} Changes were kept in your draft.",
+                    &[&tr_text(&error)],
+                )));
                 self.scoped_edits.write().clear();
                 break;
             }
@@ -1072,7 +1075,7 @@ async fn request_media_at<T: serde::de::DeserializeOwned>(
         request = request.json(&body);
     }
     let response = request.send().await.map_err(|e| MediaRequestError {
-        message: format!("Media server is unreachable: {e}"),
+        message: trf("Media server is unreachable: {0}", &[&e]),
         outcome_unknown: true,
     })?;
     if !response.status().is_success() {
@@ -1085,7 +1088,7 @@ async fn request_media_at<T: serde::de::DeserializeOwned>(
                     let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
                     value["error"]["message"].as_str().map(str::to_owned)
                 })
-                .unwrap_or_else(|| format!("Media API rejected the request ({status})")),
+                .unwrap_or_else(|| trf("Media API rejected the request ({0})", &[&status])),
             Err(error) => error.to_string(),
         };
         return Err(MediaRequestError {
@@ -1094,7 +1097,7 @@ async fn request_media_at<T: serde::de::DeserializeOwned>(
         });
     }
     response.json().await.map_err(|e| MediaRequestError {
-        message: format!("Invalid media response: {e}"),
+        message: trf("Invalid media response: {0}", &[&e]),
         outcome_unknown: true,
     })
 }
@@ -1191,18 +1194,18 @@ pub fn LiveNotice() -> Element {
         if let Some(error)=connection {
             p {class:"live-notice",role:"status",
                 if let Some(time)=last_confirmed {
-                    strong {"Live status unconfirmed. "}
-                    "Last confirmed at {time}. {error}"
+                    strong {{tr("Live status unconfirmed. ")}}
+                    {trf("Last confirmed at {0}. {1}", &[&time, &tr_text(error)])}
                 } else {
-                    "{error}"
+                    {tr_text(error)}
                 }
             }
         }
-        if let Some(error)=client.error.read().as_ref() {p {class:"live-notice field-error",role:"alert","{error}"}}
+        if let Some(error)=client.error.read().as_ref() {p {class:"live-notice field-error",role:"alert",{tr_text(error)}}}
         if !client.owns() && client.status.read().as_ref().is_some_and(|s|s.workspace_id.is_some()) {
-            div {class:"live-notice row",span {if connection.is_some() {"The server was last configured for another workspace."} else {"The server is configured for another workspace."}}
+            div {class:"live-notice row",span {if connection.is_some() {{tr("The server was last configured for another workspace.")}} else {{tr("The server is configured for another workspace.")}}}
                 if Action::DeactivateActive.allowed() {
-                    crate::server_settings::ActionButton {disabled:client.media_controls_disabled(),onclick:move |_|client.command(Action::DeactivateActive),"Stop & deactivate active workspace"}
+                    crate::server_settings::ActionButton {disabled:client.media_controls_disabled(),onclick:move |_|client.command(Action::DeactivateActive),{tr("Stop & deactivate active workspace")}}
                 }
             }
         }

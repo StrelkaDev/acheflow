@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use crate::{
     live::{Choice, DeviceInventory},
     project::Workspace,
@@ -38,13 +39,13 @@ pub(crate) fn MicrophoneChoices(
                 open.set(opening);
                 if opening && !pending {*refresh.write()+=1;}
             },
-                strong{"Microphone"}span{"Local audio capture"}
+                strong{{tr("Microphone")}}span{{tr("Local audio capture")}}
             }
             if open() {
                 div {class:"camera-device-list",
-                    if pending {p {class:"form-help","Looking for server microphones…"}}
-                    else if let Some(Err(error))=snapshot.as_ref() {p {class:"field-error","{error}"}}
-                    else if devices.is_empty() {p {class:"form-help","No microphones detected on the server."}}
+                    if pending {p {class:"form-help",{tr("Looking for server microphones…")}}}
+                    else if let Some(Err(error))=snapshot.as_ref() {p {class:"field-error",{tr_text(error)}}}
+                    else if devices.is_empty() {p {class:"form-help",{tr("No microphones detected on the server.")}}}
                     for (index, device) in devices.iter().enumerate() {
                         {
                             let added = assigned(&project.read(), &device.id, None);
@@ -63,11 +64,11 @@ pub(crate) fn MicrophoneChoices(
                                         on_added.call(source.id);
                                     }
                                 },
-                                "{label}" if added {span {"Already added"}}
+                                "{label}" if added {span {{tr("Already added")}}}
                             }}
                         }
                     }
-                    button {disabled:pending,onclick:move |_|*refresh.write()+=1,"Refresh microphones"}
+                    button {disabled:pending,onclick:move |_|*refresh.write()+=1,{tr("Refresh microphones")}}
                 }
             }
         }
@@ -113,12 +114,12 @@ pub(crate) fn MicrophoneSources(
                                 span {if open {"▾"} else {"▸"}}
                                 h2 {"{source.name}"}
                             }
-                            span {class:"badge","Microphone"}
+                            span {class:"badge",{tr("Microphone")}}
                             span {class:"badge",
-                                if track.is_some_and(|track|track.active) {"Receiving"}
-                                else if input.is_some_and(|input|input.error.is_some()) {"Source error"}
-                                else if input.is_some() {"Waiting for input"}
-                                else {"Inactive"}
+                                if track.is_some_and(|track|track.active) {{tr("Receiving")}}
+                                else if input.is_some_and(|input|input.error.is_some()) {{tr("Source error")}}
+                                else if input.is_some() {{tr("Waiting for input")}}
+                                else {{tr("Inactive")}}
                             }
                             crate::source_settings::OpenSourcePreview {source_id:id}
                             crate::source_settings::RemoveSource {project,source_id:id}
@@ -127,9 +128,9 @@ pub(crate) fn MicrophoneSources(
                         div {class:"form-grid",
                             crate::source_settings::SourceName {project,source_id:id,value:source.name.clone()}
                             if pending {
-                                p {class:"form-help","Looking for server microphones…"}
+                                p {class:"form-help",{tr("Looking for server microphones…")}}
                             } else if !options.is_empty() {
-                                Choice {label:"Device",value:selected,choices:options.iter().map(|(name,_)|name.clone()).collect(),change:move |label:String|{
+                                Choice {label:tr("Device"),value:selected,choices:options.iter().map(|(name,_)|name.clone()).collect(),change:move |label:String|{
                                     let Some((_,device))=options.iter().find(|(name,_)|name==&label) else {return;};
                                     let mut workspace=project.write();
                                     if !assigned(&workspace,device,Some(id))
@@ -149,14 +150,14 @@ pub(crate) fn MicrophoneSources(
                                     modes:active.map(|index|devices[index].modes.clone()).unwrap_or_default(),
                                 }
                             }
-                            button {disabled:pending,onclick:move |_|*refresh.write()+=1,"Refresh microphones"}
+                            button {disabled:pending,onclick:move |_|*refresh.write()+=1,{tr("Refresh microphones")}}
                         }
                         crate::source_settings::SourceCaptureActions {source:source.clone()}
-                        if let Some(error)=input.and_then(|input|input.error.as_ref()){p {class:"field-error padded","{error}"}}
+                        if let Some(error)=input.and_then(|input|input.error.as_ref()){p {class:"field-error padded",{tr_text(error)}}}
                         if visible && open {
                             crate::source_settings::SourcePreview {source_id:id,video:false,activated:status.as_ref().is_some_and(|status|status.activated),input:input.cloned()}
                         }
-                        p {class:"panel-note","Choose a scene in Live / Mixer and set this microphone’s send to Program or another bus."}
+                        p {class:"panel-note",{tr("Choose a scene in Live / Mixer and set this microphone’s send to Program or another bus.")}}
                         }
                     }}
                 }
@@ -180,7 +181,7 @@ fn CaptureQuality(
     let mut choices = vec!["Auto".to_owned()];
     choices.extend(modes.iter().copied().map(mode_label));
     rsx! {
-        Choice {label:"Capture quality",value,choices,change:move |label:String| {
+        Choice {label:tr("Capture quality"),value,choices,localize_options:true,change:move |label:String| {
             let mode = if label == "Auto" {
                 None
             } else {
@@ -196,21 +197,24 @@ fn CaptureQuality(
                 *saved=mode;
             }
         }}
-        if unavailable {p {class:"field-error","Saved capture quality is unavailable. Select Auto or another available mode."}}
-        else if auto_only {p {class:"form-help","This microphone reports no selectable capture modes."}}
+        if unavailable {p {class:"field-error",{tr("Saved capture quality is unavailable. Select Auto or another available mode.")}}}
+        else if auto_only {p {class:"form-help",{tr("This microphone reports no selectable capture modes.")}}}
     }
 }
 
 fn mode_label(mode: MicrophoneMode) -> String {
     let channels = match mode.channels {
-        1 => "Mono".to_owned(),
-        2 => "Stereo".to_owned(),
-        channels => format!("{channels} channels"),
+        1 => tr("Mono").to_owned(),
+        2 => tr("Stereo").to_owned(),
+        channels => trf("{0} channels", &[&channels]),
     };
-    format!(
-        "{} kHz · {}-bit · {channels}",
-        f64::from(mode.sample_rate) / 1000.,
-        mode.bit_depth
+    trf(
+        "{0} kHz · {1}-bit · {2}",
+        &[
+            &(f64::from(mode.sample_rate) / 1000.),
+            &mode.bit_depth,
+            &channels,
+        ],
     )
 }
 

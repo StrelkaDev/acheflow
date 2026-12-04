@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use dioxus_native::prelude::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,8 +28,9 @@ impl FpsDraft {
             }
             _ => {
                 self.text = current.to_string();
-                self.error = Some(format!(
-                    "Enter a whole number from 1 to 120. Kept {current} FPS."
+                self.error = Some(trf(
+                    "Enter a whole number from 1 to 120. Kept {0} FPS.",
+                    &[&current],
                 ));
                 None
             }
@@ -40,8 +42,8 @@ impl FpsDraft {
 pub fn FrameRateInput(value: u32, change: EventHandler<u32>) -> Element {
     let mut draft = use_signal(|| FpsDraft::new(value));
     rsx! {div {class:"field",
-        label {"Frame rate (FPS)",input {
-            r#type:"text",inputmode:"numeric","aria-label":"Frame rate (FPS)",
+        label {{tr("Frame rate (FPS)")},input {
+            r#type:"text",inputmode:"numeric","aria-label":tr("Frame rate (FPS)"),
             "aria-invalid":draft.read().error.is_some().to_string(),
             value:draft.read().text.clone(),
             oninput:move |e|draft.write().input(e.value()),
@@ -53,11 +55,11 @@ pub fn FrameRateInput(value: u32, change: EventHandler<u32>) -> Element {
                 } else if e.key()==Key::Named(NamedKey::Escape) {draft.set(FpsDraft::new(value));}
             },
         }}
-        div {class:"row fps-choices",role:"group","aria-label":"Common frame rates",
+        div {class:"row fps-choices",role:"group","aria-label":tr("Common frame rates"),
             for fps in [24,25,30,50,60,120] {button {class:if value==fps {"selected"}else{""},"aria-pressed":(value==fps).to_string(),onclick:move |_| {draft.set(FpsDraft::new(fps));change.call(fps);},"{fps}"}}
         }
-        span {class:"form-help","Applied: {value} FPS · Enter or leave the field to apply"}
-        if let Some(error)=draft.read().error.as_ref() {span {class:"field-error",role:"alert","{error}"}}
+        span {class:"form-help",{trf("Applied: {0} FPS · Enter or leave the field to apply", &[&value])}}
+        if let Some(error)=draft.read().error.as_ref() {span {class:"field-error",role:"alert",{tr_text(error)}}}
     }}
 }
 

@@ -5,6 +5,36 @@
   const title = document.getElementById('acheflow-startup-title');
   const detail = document.getElementById('acheflow-startup-detail');
   const retry = document.getElementById('acheflow-startup-retry');
+  let preference;
+  try {
+    preference = JSON.parse(window.localStorage.getItem('acheflow.workspaces.v1'))?.preferences?.language;
+  } catch {
+    // The catalog may be unavailable, or a previous session may have saved invalid data.
+  }
+  const supported = (tag) => {
+    const language = tag?.trim().toLowerCase().split(/[-_.@]/)[0];
+    return language === 'ru' || language === 'en' ? language : undefined;
+  };
+  const language = preference === 'en' || preference === 'ru'
+    ? preference
+    : [...(navigator.languages ?? []), navigator.language].map(supported).find(Boolean) ?? 'en';
+  document.documentElement.lang = language;
+  const ru = language === 'ru';
+  const copy = {
+    loading: ru ? 'Загрузка студии' : 'Loading your studio',
+    downloading: ru ? 'Первый запуск может занять больше времени из-за загрузки Acheflow.' : 'The first visit may take a little longer while Acheflow downloads.',
+    preparing: ru ? 'Подготовка студии' : 'Preparing your studio',
+    initializing: ru ? 'Запуск интерфейса и графики…' : 'Initializing the interface and graphics…',
+    failure: ru ? 'Не удалось запустить Acheflow' : 'Acheflow could not start',
+    retry: ru ? 'Перезагрузите страницу. Если ошибка повторится, проверьте соединение и поддержку WebGPU.' : 'Reload the page to try again. If this continues, check your connection and browser support for WebGPU.',
+    incompatible: ru ? 'Acheflow не запускается в этом браузере' : 'Acheflow cannot start in this browser',
+    requirements: ru ? 'Откройте Acheflow по доверенному HTTPS в браузере с поддержкой WebGPU.' : 'Open Acheflow over trusted HTTPS in a browser with WebGPU support.',
+    slow: ru ? 'Загрузка идёт дольше обычного. Оставьте страницу открытой или проверьте соединение и перезагрузите её.' : 'This is taking longer than usual. Keep this page open, or check your connection and reload.',
+    stopped: ru ? 'Запуск графики прерван. Перезагрузите страницу, чтобы повторить попытку.' : 'Graphics initialization stopped. Reload the page to try again.',
+    graphics: ru ? 'Браузер не смог запустить графический интерфейс. Обновите браузер и перезагрузите страницу.' : 'This browser could not initialize the graphics interface. Update the browser and reload.',
+  };
+  retry.textContent = ru ? 'Перезагрузить' : 'Reload';
+  if (ru) document.title = 'Acheflow · Студия';
   const restore = [];
   let finished = false;
   let submitted = false;
@@ -31,12 +61,12 @@
   const onError = event => {
     // Missing optional images do not prevent startup. Runtime/module failures do.
     if (event.target && event.target !== window && event.target.tagName !== 'SCRIPT') return;
-    fail('Acheflow could not start', 'Reload the page to try again. If this continues, check your connection and browser support for WebGPU.');
+    fail(copy.failure, copy.retry);
   };
   const preparing = () => {
     if (finished) return;
-    title.textContent = 'Preparing your studio';
-    detail.textContent = 'Initializing the interface and graphics…';
+    title.textContent = copy.preparing;
+    detail.textContent = copy.initializing;
   };
   const ready = () => {
     if (finished) return;
@@ -57,15 +87,15 @@
   window.addEventListener('error', onError, true);
   window.addEventListener('unhandledrejection', onError);
   window.addEventListener('TrunkApplicationStarted', preparing);
-  title.textContent = 'Loading your studio';
-  detail.textContent = 'The first visit may take a little longer while Acheflow downloads.';
+  title.textContent = copy.loading;
+  detail.textContent = copy.downloading;
   if (!isSecureContext || !navigator.gpu) {
-    fail('Acheflow cannot start in this browser', 'Open Acheflow over trusted HTTPS in a browser with WebGPU support.');
+    fail(copy.incompatible, copy.requirements);
     return;
   }
   slowTimer = setTimeout(() => {
     if (finished) return;
-    detail.textContent = 'This is taking longer than usual. Keep this page open, or check your connection and reload.';
+    detail.textContent = copy.slow;
     retry.hidden = false;
   }, 30000);
   try {
@@ -91,12 +121,12 @@
         submitted = true;
         this.onSubmittedWorkDone().then(
           () => requestAnimationFrame(() => requestAnimationFrame(ready)),
-          () => fail('Acheflow could not start', 'Graphics initialization stopped. Reload the page to try again.')
+          () => fail(copy.failure, copy.stopped)
         );
       }
       return result;
     });
   } catch {
-    fail('Acheflow could not start', 'This browser could not initialize the graphics interface. Update the browser and reload.');
+    fail(copy.failure, copy.graphics);
   }
 })();

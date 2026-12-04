@@ -1,4 +1,5 @@
 //! Host-rendered extension panels shared by native and web clients.
+use crate::localization::{tr, tr_text, trf};
 use acheflow_extension_api::{ExtensionPanel, PanelWidget};
 use acheflow_media_api::control::ControlAction;
 use dioxus_native::prelude::*;
@@ -16,7 +17,7 @@ pub(crate) fn PanelSelect(
         button{class:"extension-select-toggle","aria-label":label.clone(),"aria-haspopup":"listbox","aria-expanded":open().to_string(),
             onclick:move|_|{let current=open();open.set(!current);},
             onkeydown:move|event|{match event.key(){Key::Named(NamedKey::Enter)|Key::Character(_) if event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into())=>{event.prevent_default();let current=open();open.set(!current);},Key::Named(NamedKey::Escape)=>open.set(false),_=>{}}},
-            if value.is_empty(){"Choose a broadcast"}else{"{value}"}span{" ▾"}
+            if value.is_empty(){{tr("Choose a broadcast")}}else{"{value}"}span{" ▾"}
         }
         if open(){div{class:"extension-select-options",role:"listbox","aria-label":label.clone(),
             for option in options {button{role:"option","aria-selected":(option==value).to_string(),
@@ -36,7 +37,7 @@ fn ExtensionPanelView(panel: ExtensionPanel) -> Element {
     let client = use_context::<crate::control_client::ControlClient>();
     rsx! {
         div { class:"extension-panel", key:"{panel.extension_id}",
-            h3 {"{panel.title}"}
+            h3 {{tr_text(&panel.title)}}
             div {class:"extension-content",
                 for widget in panel.widgets.clone() {{render_widget(widget,panel.extension_id.clone(),client)}}
             }
@@ -58,17 +59,17 @@ fn render_widget(
         }
 
         PanelWidget::SecretInput { .. } => {
-            rsx! {p{class:"form-help","Credentials can only be entered in a local client extension."}}
+            rsx! {p{class:"form-help",{tr("Credentials can only be entered in a local client extension.")}}}
         }
         PanelWidget::SettingInput { .. } => {
-            rsx! {p{class:"form-help","Application settings belong to a local client extension."}}
+            rsx! {p{class:"form-help",{tr("Application settings belong to a local client extension.")}}}
         }
-        PanelWidget::Label { text } => rsx! {p{"{text}"}},
+        PanelWidget::Label { text } => rsx! {p{{tr_text(&text)}}},
         PanelWidget::Link { label, url } => {
-            rsx! {a{href:url,target:"_blank",rel:"noopener noreferrer","{label}"}}
+            rsx! {a{href:url,target:"_blank",rel:"noopener noreferrer",{tr_text(&label)}}}
         }
         PanelWidget::Metric { label, value } => {
-            rsx! {div{class:"extension-metric",span{"{label}"}strong{"{value}"}}}
+            rsx! {div{class:"extension-metric",span{{tr_text(&label)}}strong{"{value}"}}}
         }
         PanelWidget::CopyText { label, value } => rsx! {CopyText{label,value}},
         PanelWidget::Button {
@@ -77,10 +78,10 @@ fn render_widget(
             primary,
             requires,
         } => {
-            rsx! {button{class:if primary{"primary"}else{""},disabled:(client.busy)() || !requires.is_empty(),onclick:move |_|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:String::new(),config:None}),"{label}"}}
+            rsx! {button{class:if primary{"primary"}else{""},disabled:(client.busy)() || !requires.is_empty(),onclick:move |_|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:String::new(),config:None}),{tr_text(&label)}}}
         }
         PanelWidget::TextInput { id, label, value } => {
-            rsx! {label{class:"field",span{"{label}"}input{value:"{value}",maxlength:8192,onchange:move |e|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:e.value(),config:None})}}}
+            rsx! {label{class:"field",span{{tr_text(&label)}}input{value:"{value}",maxlength:8192,onchange:move |e|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:e.value(),config:None})}}}
         }
         PanelWidget::Select {
             id,
@@ -88,7 +89,7 @@ fn render_widget(
             value,
             options,
         } => {
-            rsx! {div{class:"field",span{"{label}"}div{class:"row",role:"group","aria-label":label.clone(),for option in options{button{class:if value==option{"selected"}else{""},onclick:{let extension=extension.clone();let id=id.clone();let option=option.clone();move |_|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:option.clone(),config:None})},"{option}"}}}}}
+            rsx! {div{class:"field",span{{tr_text(&label)}}div{class:"row",role:"group","aria-label":label.clone(),for option in options{button{class:if value==option{"selected"}else{""},onclick:{let extension=extension.clone();let id=id.clone();let option=option.clone();move |_|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:option.clone(),config:None})},"{option}"}}}}}
         }
     }
 }
@@ -114,11 +115,11 @@ pub(crate) fn CopyText(label: String, value: String) -> Element {
         });
     });
     rsx! {div{class:"extension-copy-field",
-        label{class:"field",span{"{label}"}input{r#type:"text",readonly:true,value:value.clone()}},
-        button{class:"local-extension-action","aria-label":"Copy {label}",onclick:move|_|copy.call(()),
+        label{class:"field",span{{tr_text(&label)}}input{r#type:"text",readonly:true,value:value.clone()}},
+        button{class:"local-extension-action","aria-label":trf("Copy {0}", &[&label]),onclick:move|_|copy.call(()),
             onkeydown:move|event|{if event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into()){event.prevent_default();copy.call(());}},
-            if copied.read().as_ref()==Some(&value){"Copied"}else{"Copy"}},
-        if !error().is_empty(){p{class:"field-error",role:"alert","{error}"}}
+            if copied.read().as_ref()==Some(&value){{tr("Copied")}}else{{tr("Copy")}}},
+        if !error().is_empty(){p{class:"field-error",role:"alert",{tr_text(error())}}}
     }}
 }
 
@@ -155,7 +156,7 @@ pub(crate) fn PanelDisclosure(
         button{class:"extension-disclosure-toggle","aria-expanded":open().to_string(),
             onclick:move|_|{let current=open();open.set(!current);},
             onkeydown:move|event|{if event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into()){event.prevent_default();let current=open();open.set(!current);}},
-            span{"{label}"}span{class:"extension-disclosure-caret","aria-hidden":"true",if open(){"−"}else{"+"}}
+            span{{tr_text(&label)}}span{class:"extension-disclosure-caret","aria-hidden":"true",if open(){"−"}else{"+"}}
         }
         if open(){div{class:"extension-disclosure-content",for widget in widgets{{render.call(widget)}}}}
     }}

@@ -1,5 +1,6 @@
 //! Explicit cleanup of server copies retained for migration; never downloads tokens.
 use super::*;
+use crate::localization::{tr, tr_text};
 use crate::{server_access, server_settings::ActionButton};
 use acheflow_media_api::personal_account::*;
 #[component]
@@ -44,10 +45,10 @@ pub(crate) fn LegacyAccounts() -> Element {
         }
     });
     rsx! {section{class:"panel legacy-accounts",
-        ActionButton{expanded:Some(expanded()),onclick:move|_|expanded.set(!expanded()),"Clean up old account copies"}
+        ActionButton{expanded:Some(expanded()),onclick:move|_|expanded.set(!expanded()),{tr("Clean up old account copies")}}
         if expanded(){div{class:"padded",
-            p{class:"form-help","Reauthorize in Client on each device before deleting an old server copy. Personal sending now uses only your device account."}
-            if accounts.read().is_empty(){p{class:"form-help","No saved personal accounts."}}
+            p{class:"form-help",{tr("Reauthorize in Client on each device before deleting an old server copy. Personal sending now uses only your device account.")}}
+            if accounts.read().is_empty(){p{class:"form-help",{tr("No saved personal accounts.")}}}
             for account in accounts(){div{class:"row",span{"{account.provider} · {account.account_id}"}
                 ActionButton{disabled:busy(),onclick:move|_|{let owner=identity();let account=account.clone();busy.set(true);spawn(async move{
                     let result=async{
@@ -57,9 +58,9 @@ pub(crate) fn LegacyAccounts() -> Element {
                     if identity()!=owner{return;}
                     match result{Ok(result)=>{message.set(if result.credentials_removed{"Old server copy removed."}else{"Account disconnected. Its old credential slot could not be removed; unlock the server credential store before cleanup."}.into());revision+=1;},Err(error)=>message.set(error)}
                     busy.set(false);
-                });},"Delete old server copy"}
+                });},{tr("Delete old server copy")}}
             }}
-            if !message().is_empty(){p{role:"status",class:"form-help","{message}"}}
+            if !message().is_empty(){p{role:"status",class:"form-help",{tr_text(message())}}}
         }}
     }}
 }

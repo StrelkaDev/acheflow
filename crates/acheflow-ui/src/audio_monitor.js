@@ -13,7 +13,7 @@ export async function listMonitorOutputs() {
   const devices = outputs
     .filter(device => device.kind === 'audiooutput' && device.deviceId
       && !['default', 'communications'].includes(device.deviceId))
-    .map((device, index) => ({id: device.deviceId, label: device.label || `Audio output ${index + 1}`}));
+    .map(device => ({id: device.deviceId, label: device.label}));
   const action = typeof media.selectAudioOutput === 'function' ? 'choose'
     : !devices.length && typeof media.getUserMedia === 'function' ? 'discover'
     : null;
@@ -31,7 +31,7 @@ export async function requestMonitorOutputAccess(choose) {
   try {
     if (choose) {
       const device = await media.selectAudioOutput();
-      return JSON.stringify({id: device.deviceId, label: device.label || 'Selected audio output'});
+      return JSON.stringify({id: device.deviceId, label: device.label});
     }
     const stream = await media.getUserMedia({ audio: true });
     for (const track of stream.getTracks()) track.stop();

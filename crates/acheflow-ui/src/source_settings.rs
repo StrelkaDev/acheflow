@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use crate::{
     live::CommittedName, live_client::LiveClient, project::Workspace, workspace_sync::WorkspaceSync,
 };
@@ -60,14 +61,14 @@ pub(crate) fn change_camera_settings(
 
 #[component]
 pub(crate) fn SourceName(project: Signal<Workspace>, source_id: u32, value: String) -> Element {
-    rsx! {CommittedName {label:"Name",value,change:move |value|edit_source(project,source_id,SourceEdit::Name(value))}}
+    rsx! {CommittedName {label:tr("Name"),value,change:move |value|edit_source(project,source_id,SourceEdit::Name(value))}}
 }
 
 #[component]
 pub(crate) fn RemoveSource(project: Signal<Workspace>, source_id: u32) -> Element {
     let busy = try_consume_context::<LiveClient>()
         .is_some_and(|client| (client.busy)() || (client.scoped_pending)());
-    rsx! {button {disabled:busy,onclick:move |_|edit_source(project,source_id,SourceEdit::Remove),"Remove"}}
+    rsx! {button {disabled:busy,onclick:move |_|edit_source(project,source_id,SourceEdit::Remove),{tr("Remove")}}}
 }
 
 #[component]
@@ -86,7 +87,7 @@ pub(crate) fn SourceCaptureActions(source: Source) -> Element {
     let Some(saved) = sync.saved_source(id) else {
         return rsx! {
             div {class:"source-footer",
-                button {disabled:busy,onclick:move |_|client.source_edit(id,SourceEdit::Register(source.clone())),"Add to server"}
+                button {disabled:busy,onclick:move |_|client.source_edit(id,SourceEdit::Register(source.clone())),{tr("Add to server")}}
             }
         };
     };
@@ -95,7 +96,7 @@ pub(crate) fn SourceCaptureActions(source: Source) -> Element {
             rsx! {}
         } else {
             rsx! {div {class:"source-footer",
-                button {disabled:busy,onclick:move |_|client.source_edit(id,SourceEdit::VisualSettings(source.kind.clone())),"Save overlay settings"}
+                button {disabled:busy,onclick:move |_|client.source_edit(id,SourceEdit::VisualSettings(source.kind.clone())),{tr("Save overlay settings")}}
             }}
         };
     }
@@ -119,7 +120,7 @@ pub(crate) fn SourceCaptureActions(source: Source) -> Element {
     };
     rsx! {
         div {class:"source-footer",
-            button {disabled:busy,onclick:move |_|client.source_edit(id,SourceEdit::Capture(capture.clone())),"{label}"}
+            button {disabled:busy,onclick:move |_|client.source_edit(id,SourceEdit::Capture(capture.clone())),{tr(label)}}
         }
     }
 }
@@ -143,7 +144,7 @@ pub(crate) fn OpenSourcePreview(source_id: u32) -> Element {
     else {
         return rsx! {};
     };
-    rsx! {crate::server_settings::ActionButton {onclick:move |_|view.set(Some(source_id)), "Open preview"}}
+    rsx! {crate::server_settings::ActionButton {onclick:move |_|view.set(Some(source_id)), {tr("Open preview")}}}
 }
 
 #[component]
@@ -162,8 +163,8 @@ pub(crate) fn SeparateSourceView(project: Signal<Workspace>, source_id: u32) -> 
     rsx! {
         div {class:"live-content separate-source-view",
             div {class:"page-heading",
-                div {h1 {if let Some(source)=source {"{source.name}"} else {"Source preview"}}}
-                crate::server_settings::ActionButton {onclick:move |_|view.set(None),"Close preview"}
+                div {h1 {if let Some(source)=source {"{source.name}"} else {{tr("Source preview")}}}}
+                crate::server_settings::ActionButton {onclick:move |_|view.set(None),{tr("Close preview")}}
             }
             if let Some(source)=source {
                 section {class:"panel",
@@ -173,7 +174,7 @@ pub(crate) fn SeparateSourceView(project: Signal<Workspace>, source_id: u32) -> 
                         inspector:true,separate:true}
                 }
             } else {
-                p {class:"form-help","This source is no longer available."}
+                p {class:"form-help",{tr("This source is no longer available.")}}
             }
         }
     }
@@ -215,15 +216,15 @@ pub(crate) fn StudioSourcePreview(project: Signal<Workspace>) -> Element {
     }
     rsx! {
         section {class:"panel studio-source-preview",
-            div {class:"panel-heading", h2 {"Source preview"}
+            div {class:"panel-heading", h2 {{tr("Source preview")}}
                 crate::server_settings::ActionButton {expanded:Some(open()), onclick:move |_| {
                     let next = !open();
                     open.set(next);
                     if !next { selected.set(None); }
-                }, if open() {"Close source preview"} else {"Choose source"}}
+                }, if open() {{tr("Close source preview")}} else {{tr("Choose source")}}}
             }
             if open() {
-                div {class:"row padded studio-source-options",role:"group","aria-label":"Sources to preview",
+                div {class:"row padded studio-source-options",role:"group","aria-label":tr("Sources to preview"),
                     for source in sources {
                         {
                             let id = source.id;
@@ -288,7 +289,7 @@ pub(crate) fn SourcePreview(
             None
         };
         if let Some(reason) = unavailable {
-            return rsx! {p {class:"padded form-help",role:"status","{reason}"}};
+            return rsx! {p {class:"padded form-help",role:"status",{tr(reason)}}};
         }
     }
     let showing = activated || previewing;
@@ -307,7 +308,7 @@ pub(crate) fn SourcePreview(
         if can_request && !inspector {
             div {class:"source-footer",
                 button {disabled:!registered,title:if registered {""} else {"Add this source to the server first."},"aria-pressed":previewing.to_string(),onclick:move |_|open.set(!open()),
-                    if previewing {"Close preview"} else if video {"Preview source"} else {"Check microphone level"}
+                    if previewing {{tr("Close preview")}} else if video {{tr("Preview source")}} else {{tr("Check microphone level")}}
                 }
             }
         }
@@ -319,7 +320,7 @@ pub(crate) fn SourcePreview(
         if inspector {
             div {class:"padded studio-source-readout",
                 div {class:"row",
-                    span {class:"badge",role:"status",if error.is_some() {"Source error"} else if connected {"Connected"} else {"Waiting for source"}}
+                    span {class:"badge",role:"status",if error.is_some() {{tr("Source error")}} else if connected {{tr("Connected")}} else {{tr("Waiting for source")}}}
                     if let Some(status) = input.as_ref() {
                         if let (Some(width), Some(height)) = (status.width, status.height) {
                             span {class:"form-help","{width} × {height}"}
@@ -330,16 +331,16 @@ pub(crate) fn SourcePreview(
                     }
                 }
                 if let Some(error) = error.as_ref() {
-                    p {class:"field-error",role:"alert","{error}"}
+                    p {class:"field-error",role:"alert",{tr_text(error)}}
                 }
                 if video && !image {
-                    div {class:format!("{image_class} source-preview-waiting"),"Waiting for video"}
+                    div {class:format!("{image_class} source-preview-waiting"),{tr("Waiting for video")}}
                 }
                 if image {
                     crate::video_preview::VideoPreview {url:client.preview(&format!("/api/live/source/{source_id}")),class:image_class,fit:true}
                 }
                 if !video && input.as_ref().is_none_or(|status| status.audio_tracks.is_empty()) {
-                    p {class:"form-help",role:"status","Waiting for microphone samples"}
+                    p {class:"form-help",role:"status",{tr("Waiting for microphone samples")}}
                 }
                 if let Some(status) = input.as_ref() {
                     for track in &status.audio_tracks {
@@ -366,7 +367,7 @@ fn PreviewAudioTrack(
 ) -> Element {
     rsx! {div {class:"studio-source-track",
         div {class:"source-track-heading",
-            span {class:"form-help","Track {track.track_id} · {track.sample_rate} Hz"}
+            span {class:"form-help",{trf("Track {0} · {1} Hz", &[&track.track_id, &track.sample_rate])}}
             crate::audio_monitor::MonitorButton {
                 target:crate::audio_monitor::Target::Source {source:source_id,track:track.track_id},
                 disabled:!track.active,
@@ -404,7 +405,7 @@ pub(crate) fn KeepSourcePreview(
         if let Some(error)=error.read().as_ref().or(capture_error.as_ref()){
             p {class:"field-error padded",role:"alert","{prefix}{error}"}
         } else if waiting {
-            p {class:"form-help padded",role:"status","{prefix}Waiting for preview input…"}
+            p {class:"form-help padded",role:"status",{trf("{0}Waiting for preview input…", &[&prefix])}}
         }
     }
 }

@@ -2,6 +2,7 @@
 pub(crate) mod legacy_accounts;
 mod server_account;
 pub(crate) mod server_settings;
+use crate::localization::{tr, tr_text, trf};
 use acheflow_client::{catalog::ClientCatalog, local::LocalSession};
 use acheflow_extension_api::{ExtensionPanel, PanelWidget};
 use dioxus_core::Task;
@@ -206,34 +207,34 @@ pub(crate) fn ClientAuthorization(
     rsx! {div{class:"client-authorization",
         {#[cfg(not(target_arch="wasm32"))] {
             if installed.manifest.authentication.as_ref().is_some_and(|auth|auth["native_callback"].is_string()) {
-                rsx! {p{class:"form-help",role:"note","Callbacks return through {proxy_label}. That host’s page can read the response in the browser. Acheflow’s page does not save tokens; you trust the code served by that host. Change Callback proxy URL in Settings to use your own host."}}
+                rsx! {p{class:"form-help",role:"note",{trf("Callbacks return through {0}. That host’s page can read the response in the browser. Acheflow’s page does not save tokens; you trust the code served by that host. Change Callback proxy URL in Settings to use your own host.", &[&proxy_label])}}}
             } else {rsx!{}}
         } #[cfg(target_arch="wasm32")] {rsx!{}}}
         {#[cfg(target_arch="wasm32")] {
             // Provider modules own their sign-in transport and do not use redirects.
             if installed.browser_auth.is_none() {
                 rsx! {div{class:"authorization-route",
-                    p{class:"form-help","Sign-in return route"}
-                    div{class:"account-purpose",role:"group","aria-label":"Sign-in return route",
+                    p{class:"form-help",{tr("Sign-in return route")}}
+                    div{class:"account-purpose",role:"group","aria-label":tr("Sign-in return route"),
                         for (hosted,label) in [(true,"Via callback proxy"),(false,"Direct to this studio")] {
                             button{r#type:"button",disabled:busy(),class:if route()==hosted{"selected"}else{""},"aria-pressed":(route()==hosted).to_string(),
-                                onclick:move |_|{browser::save_route(hosted);route.set(hosted);},"{label}"
+                                onclick:move |_|{browser::save_route(hosted);route.set(hosted);},{tr(label)}
                             }
                         }
                     }
-                    if route(){p{class:"form-help",role:"note","Authorization passes through {proxy_label}. The page receives your callback in the browser and returns it to this studio; Acheflow’s callback page does not save tokens. You trust the code served by that host. Continue only if you accept this route. Change Callback proxy URL in Settings to use your own host."}}
-                    else {p{class:"form-help","Register this studio’s exact HTTPS callback in your provider application. The studio’s existing server handles the return."}}
+                    if route(){p{class:"form-help",role:"note",{trf("Authorization passes through {0}. The page receives your callback in the browser and returns it to this studio; Acheflow’s callback page does not save tokens. You trust the code served by that host. Continue only if you accept this route. Change Callback proxy URL in Settings to use your own host.", &[&proxy_label])}}}
+                    else {p{class:"form-help",{tr("Register this studio’s exact HTTPS callback in your provider application. The studio’s existing server handles the return.")}}}
                 }}
             } else {rsx!{}}
         } #[cfg(not(target_arch="wasm32"))] {rsx!{}}}
         if let Some(panel)=panel.read().as_ref(){
-            h3{"{panel.title}"}
+            h3{{tr_text(&panel.title)}}
             for widget in panel.widgets.clone(){{render_widget(widget,id.clone(),signals,action)}}
         }
-        p{class:"form-help extension-storage-note",if server{"This authorization is for the server account. It is kept temporarily here until you explicitly save it to the trusted server."}else if cfg!(target_arch="wasm32"){"Your account stays in this browser session. Messages are sent directly from this device."}else{"Your account is stored in this device’s workspace credential container. Messages are sent directly from this device."}}
+        p{class:"form-help extension-storage-note",if server{{tr("This authorization is for the server account. It is kept temporarily here until you explicitly save it to the trusted server.")}}else if cfg!(target_arch="wasm32"){{tr("Your account stays in this browser session. Messages are sent directly from this device.")}}else{{tr("Your account is stored in this device’s workspace credential container. Messages are sent directly from this device.")}}}
         if server {server_account::ServerAccount {id:id.clone(),on_saved:{let id=id.clone();move |_|{let mut sessions=sessions;sessions.write().remove(&session_key(&identity(),&id));restart+=1;}}}}
-        if busy(){p{role:"status","Waiting for {name}…"}if task.read().is_some(){button{onclick:move|_|{if let Some(task)=task.take(){task.cancel();}busy.set(false);restart+=1;error.set("Operation cancelled.".into());},"Cancel"}}}
-        if !error().is_empty(){p{class:"field-error",role:"alert","{error}"}}
+        if busy(){p{role:"status",{trf("Waiting for {0}…", &[&name])}}if task.read().is_some(){button{onclick:move|_|{if let Some(task)=task.take(){task.cancel();}busy.set(false);restart+=1;error.set("Operation cancelled.".into());},{tr("Cancel")}}}}
+        if !error().is_empty(){p{class:"field-error",role:"alert",{tr_text(error())}}}
     }}
 }
 
@@ -248,7 +249,7 @@ pub(crate) fn AccountSummary(id: String) -> Element {
         .get(&key)
         .and_then(|session| session.credential_revision().map(|_| session.account_id()));
     rsx! {span{class:if account.is_some(){"badge account-connected"}else{"badge"},
-        if let Some(ref account)=account {"{account}"}else{"Account not connected"}
+        if let Some(ref account)=account {"{account}"}else{{tr("Account not connected")}}
     }}
 }
 
@@ -625,7 +626,9 @@ fn LocalSetting(extension: String, id: String) -> Element {
         .cloned();
     match setting {
         Some(setting) => rsx! {crate::interaction::ExtensionSetting{extension,setting,local:true}},
-        None => rsx! {p{class:"field-error",role:"alert","Unknown public extension setting."}},
+        None => {
+            rsx! {p{class:"field-error",role:"alert",{tr("Unknown public extension setting.")}}}
+        }
     }
 }
 
@@ -639,7 +642,7 @@ fn render_widget(
         busy, mut drafts, ..
     } = signals;
     match widget {
-        PanelWidget::Label { text } => rsx! {p{class:"form-help","{text}"}},
+        PanelWidget::Label { text } => rsx! {p{class:"form-help",{tr_text(&text)}}},
         PanelWidget::Button {
             id,
             label,
@@ -648,13 +651,13 @@ fn render_widget(
         } => {
             let key_id = id.clone();
             let disabled = busy() || !required_inputs_ready(&requires, &extension, signals);
-            rsx! {button{class:if primary{"local-extension-action primary"}else{"local-extension-action"},disabled,onclick:move|_|{if !disabled {action.call(id.clone());}},onkeydown:move|event|{if !disabled && (event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into())){event.prevent_default();action.call(key_id.clone());}},"{label}"}}
+            rsx! {button{class:if primary{"local-extension-action primary"}else{"local-extension-action"},disabled,onclick:move|_|{if !disabled {action.call(id.clone());}},onkeydown:move|event|{if !disabled && (event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into())){event.prevent_default();action.call(key_id.clone());}},{tr_text(&label)}}}
         }
         PanelWidget::Row { widgets } => {
             rsx! {div{class:"extension-action-row",for widget in widgets{{render_widget(widget,extension.clone(),signals,action)}}}}
         }
         PanelWidget::Disclosure { label, widgets } => {
-            rsx! {crate::extension_panel::PanelDisclosure{label,widgets,render:Callback::new(move|widget|render_widget(widget,extension.clone(),signals,action))}}
+            rsx! {crate::extension_panel::PanelDisclosure{label:tr_text(label),widgets,render:Callback::new(move|widget|render_widget(widget,extension.clone(),signals,action))}}
         }
         PanelWidget::SecretInput { id, label } => {
             let saved = signals
@@ -662,19 +665,19 @@ fn render_widget(
                 .read()
                 .get(&session_key(&signals.identity.peek(), &extension))
                 .is_some_and(|s| s.has_secret(&id));
-            rsx! {label{class:"field",span{"{label}"}input{r#type:"password",autocomplete:"off",placeholder:if saved{"********"}else{""},disabled:busy(),maxlength:8192,value:drafts.read().get(&id).cloned().unwrap_or_default(),oninput:move|event|{drafts.write().insert(id.clone(),event.value());}}
-                if saved {span{class:"form-help local-secret-saved","Saved locally. Leave blank to keep it, or enter a new value to replace it."}}
+            rsx! {label{class:"field",span{{tr_text(&label)}}input{r#type:"password",autocomplete:"off",placeholder:if saved{"********"}else{""},disabled:busy(),maxlength:8192,value:drafts.read().get(&id).cloned().unwrap_or_default(),oninput:move|event|{drafts.write().insert(id.clone(),event.value());}}
+                if saved {span{class:"form-help local-secret-saved",{tr("Saved locally. Leave blank to keep it, or enter a new value to replace it.")}}}
             }}
         }
         PanelWidget::Link { label, url } => {
-            rsx! {a{href:url,target:"_blank",rel:"noopener noreferrer","{label}"}}
+            rsx! {a{href:url,target:"_blank",rel:"noopener noreferrer",{tr_text(&label)}}}
         }
         PanelWidget::SettingInput { id } => rsx! {LocalSetting{extension,id}},
-        PanelWidget::Metric { label, value } => rsx! {p{"{label}: {value}"}},
+        PanelWidget::Metric { label, value } => rsx! {p{{tr_text(&label)}": {value}"}},
         PanelWidget::CopyText { label, value } => {
-            rsx! {crate::extension_panel::CopyText{label,value}}
+            rsx! {crate::extension_panel::CopyText{label:tr_text(label),value}}
         }
-        _ => rsx! {p{class:"field-error","Unsupported local panel widget."}},
+        _ => rsx! {p{class:"field-error",{tr("Unsupported local panel widget.")}}},
     }
 }
 

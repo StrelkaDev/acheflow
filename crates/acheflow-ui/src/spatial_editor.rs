@@ -1,3 +1,4 @@
+use crate::localization::{tr, tr_text, trf};
 use crate::{
     layer_editor::{LayerTarget, add_layer},
     project::Workspace,
@@ -54,7 +55,7 @@ pub fn SpatialEditor(
     let base = workspace.stream(scene.orientation).base.clone();
     let orientation = scene.orientation;
     let Some(spatial) = scene.spatial.clone() else {
-        return rsx! {p{class:"padded","This scene has no 3D container."}};
+        return rsx! {p{class:"padded",{tr("This scene has no 3D container.")}}};
     };
     drop(workspace);
     let selected = view.read().selected;
@@ -71,13 +72,13 @@ pub fn SpatialEditor(
             div{class:"editor-workspace",
                 div{class:"editor-main",
                     div{class:"editor-tools",
-                        div{class:"editor-tool-group",for tool in crate::spatial_view::Tool::ALL {button{class:if view.read().tool==tool{"selected"}else{""},"aria-pressed":(view.read().tool==tool).to_string(),onclick:move |_|view.write().tool=tool,"{tool.label()}"}}}
+                        div{class:"editor-tool-group",for tool in crate::spatial_view::Tool::ALL {button{class:if view.read().tool==tool{"selected"}else{""},"aria-pressed":(view.read().tool==tool).to_string(),onclick:move |_|view.write().tool=tool,{tr(tool.label())}}}}
                         div{class:"editor-tool-group",
-                            button{title:"Frame selected (F)",onclick:{let spatial=spatial.clone();move |_|{let transform=view.peek().selected_transform(&spatial).cloned();if let Some(t)=transform{view.write().frame(&t);}}},"Frame"}
-                            button{class:if view.read().grid{"selected"}else{""},onclick:move |_|{let grid=view.peek().grid;view.write().grid= !grid;},"Grid"}
-                            button{onclick:move |_|{let perspective=view.peek().perspective;view.write().perspective= !perspective;},if view.read().perspective{"Perspective"}else{"Orthographic"}}
+                            button{title:tr("Frame selected (F)"),onclick:{let spatial=spatial.clone();move |_|{let transform=view.peek().selected_transform(&spatial).cloned();if let Some(t)=transform{view.write().frame(&t);}}},{tr("Frame")}}
+                            button{class:if view.read().grid{"selected"}else{""},onclick:move |_|{let grid=view.peek().grid;view.write().grid= !grid;},{tr("Grid")}}
+                            button{onclick:move |_|{let perspective=view.peek().perspective;view.write().perspective= !perspective;},if view.read().perspective{{tr("Perspective")}}else{{tr("Orthographic")}}}
                         }
-                        div{class:"editor-tool-group",for (name,yaw,pitch) in [("Front",0.,0.),("Right",90.,0.),("Top",0.,-89.5)]{button{onclick:move |_|{let mut v=view.write();v.yaw=yaw;v.pitch=pitch;v.perspective=false;},"{name}"}}}
+                        div{class:"editor-tool-group",for (name,yaw,pitch) in [("Front",0.,0.),("Right",90.,0.),("Top",0.,-89.5)]{button{onclick:move |_|{let mut v=view.write();v.yaw=yaw;v.pitch=pitch;v.perspective=false;},{tr(name)}}}}
                     }
                     div{class:"editor-viewport",
                         crate::spatial_viewport::SpatialViewport{project,scene_id,orientation,view,camera_preview:false,history:Some(history)}
@@ -85,30 +86,30 @@ pub fn SpatialEditor(
                             CameraPreview {project,scene_id,orientation,camera:spatial.camera.clone()}
                         }
                     }
-                    p{class:"editor-help","Click to select · Drag an axis · Empty space / Alt + drag: orbit · Shift + drag: pan / snap · Wheel: zoom · F: frame · G / R / S: tools · Esc: cancel"}
+                    p{class:"editor-help",{tr("Click to select · Drag an axis · Empty space / Alt + drag: orbit · Shift + drag: pan / snap · Wheel: zoom · F: frame · G / R / S: tools · Esc: cancel")}}
                 }
-                aside{class:"spatial-hierarchy","aria-label":"Scene hierarchy",
-                    div{class:"hierarchy-title",strong{"Scene collection"}span{"{spatial.objects.len()} objects"}}
-                    ActionButton {class:if camera_selected {"hierarchy-item selected"}else{"hierarchy-item"},pressed:camera_selected,onclick:move |_|view.write().selected=Some(0),span{class:"object-type","CAM"}span{"Camera"}small{"Active"}}
-                    for object in &spatial.objects {button{key:"{object.id}",class:if selected==Some(object.id){"hierarchy-item selected"}else{"hierarchy-item"},onclick:{let id=object.id;move |_|view.write().selected=Some(id)},span{class:"object-type",match object.kind{ObjectKind::Viewport{..}=>"VP",_=>"MESH"}}span{"{object.name}"}if !object.visible{small{"Hidden"}}}}
-                    div{class:"hierarchy-add",span{"Add object"}button{disabled:spatial.objects.len()>=32 || project.read().sources.len()>=8,onclick:move |_|{if let Some(id)=add_chat_object(&mut project.write(),scene_id,&mut history.write()){view.write().selected=Some(id);}},"+ Chat"}for kind in ["Viewport","Plane","Cube"]{button{disabled:spatial.objects.len()>=32,onclick:{let base=base.clone();move |_|{
+                aside{class:"spatial-hierarchy","aria-label":tr("Scene hierarchy"),
+                    div{class:"hierarchy-title",strong{{tr("Scene collection")}}span{{trf("{0} objects", &[&spatial.objects.len()])}}}
+                    ActionButton {class:if camera_selected {"hierarchy-item selected"}else{"hierarchy-item"},pressed:camera_selected,onclick:move |_|view.write().selected=Some(0),span{class:"object-type",{tr("CAM")}}span{{tr("Camera")}}small{{tr("Active")}}}
+                    for object in &spatial.objects {button{key:"{object.id}",class:if selected==Some(object.id){"hierarchy-item selected"}else{"hierarchy-item"},onclick:{let id=object.id;move |_|view.write().selected=Some(id)},span{class:"object-type",match object.kind{ObjectKind::Viewport{..}=>"VP",_=>"MESH"}}span{"{object.name}"}if !object.visible{small{{tr("Hidden")}}}}}
+                    div{class:"hierarchy-add",span{{tr("Add object")}}button{disabled:spatial.objects.len()>=32 || project.read().sources.len()>=8,onclick:move |_|{if let Some(id)=add_chat_object(&mut project.write(),scene_id,&mut history.write()){view.write().selected=Some(id);}},{tr("+ Chat")}}for kind in ["Viewport","Plane","Cube"]{button{disabled:spatial.objects.len()>=32,onclick:{let base=base.clone();move |_|{
                         edit_spatial(project,scene_id,history,|spatial|{
                             if spatial.objects.len()>=32{return;}
                             let id=crate::project::new_entity_id();let (kind_data,scale)=match kind{"Viewport"=>(ObjectKind::Viewport{primary:false,canvas:base.clone(),layers:vec![]},[base.width as f32/2.,base.height as f32/2.,1.]),"Plane"=>(ObjectKind::Plane{color:[0.9,0.3,0.05,1.]},[200.,200.,1.]),_=>(ObjectKind::Cube{color:[0.9,0.3,0.05,1.]},[150.;3])};
                             let transform=Transform{position:[0.,0.,100.],scale,..Default::default()};spatial.objects.push(SceneObject{id,name:format!("{kind} {}",spatial.objects.len()+1),visible:true,transform:transform.clone(),kind:kind_data});
                             let mut v=view.write();v.selected=Some(id);v.frame(&transform);
                         });
-                    }},"+ {kind}"}}}
+                    }},"+ "{tr(kind)}}}}
                 }
             }
-            section{class:"spatial-inspector","aria-label":"Selected object inspector",
-                div{class:"inspector-heading",strong{"Inspector"}span{{if camera_selected{"Camera · Active".to_owned()}else{current.as_ref().map(|o|o.name.clone()).unwrap_or_else(||"No selection".into())}}}}
+            section{class:"spatial-inspector","aria-label":tr("Selected object inspector"),
+                div{class:"inspector-heading",strong{{tr("Inspector")}}span{{if camera_selected{tr("Camera · Active").to_owned()}else{current.as_ref().map(|o|o.name.clone()).unwrap_or_else(||tr("No selection").into())}}}}
                 if camera_selected {CameraInspector{key:"camera-{scene_id}",project,scene_id,camera:spatial.camera.clone(),canvas_height:base.height as f32,history}}
                 for object in spatial.objects.iter().filter(|o|visited.read().contains(&o.id)).cloned(){
                     div{key:"object-{object.id}",style:if selected==Some(object.id){"display:block"}else{"display:none"},ObjectInspector{project,scene_id,object:object.clone(),history}}
                 }
-                if selected.is_none(){p{class:"padded form-help","Select an object in the view or scene collection."}}
-                if primary {div{class:"inspector-content-toggle",button{class:if content(){"selected"}else{""},onclick:move |_|{let open=content();content.set(!open);},if content(){"Close viewport content"}else{"Edit viewport content"}}span{class:"form-help","Layers, sources, crop, CSS and effects belong to this viewport."}}}
+                if selected.is_none(){p{class:"padded form-help",{tr("Select an object in the view or scene collection.")}}}
+                if primary {div{class:"inspector-content-toggle",button{class:if content(){"selected"}else{""},onclick:move |_|{let open=content();content.set(!open);},if content(){{tr("Close viewport content")}}else{{tr("Edit viewport content")}}}span{class:"form-help",{tr("Layers, sources, crop, CSS and effects belong to this viewport.")}}}}
             }
         // Keep viewport code editors mounted so switching objects keeps drafts.
         div{class:"viewport-content-editor",style:if primary && content(){"display:block"}else{"display:none"},{children}}
@@ -128,7 +129,7 @@ fn CameraPreview(
     rsx! {
         aside {
             class: if fullscreen() {"camera-preview camera-preview-fullscreen"} else {"camera-preview"},
-            "aria-label":"Active camera preview",
+            "aria-label":tr("Active camera preview"),
             onkeydown:move |event| {
                 if fullscreen() && event.key() == Key::Named(NamedKey::Escape) {
                     event.prevent_default();
@@ -137,13 +138,13 @@ fn CameraPreview(
                 }
             },
             div {class:"camera-preview-controls",
-                ActionButton {aria_label:"Zoom out".to_owned(),disabled:zoom()==100,onclick:move |_|zoom.set(zoom()-25),"−"}
-                ActionButton {aria_label:"Fit camera image".to_owned(),onclick:move |_|zoom.set(100),
-                    if zoom()==100 {"Fit"} else {"{zoom()}%"}
+                ActionButton {aria_label:tr("Zoom out").to_owned(),disabled:zoom()==100,onclick:move |_|zoom.set(zoom()-25),"−"}
+                ActionButton {aria_label:tr("Fit camera image").to_owned(),onclick:move |_|zoom.set(100),
+                    if zoom()==100 {{tr("Fit")}} else {"{zoom()}%"}
                 }
-                ActionButton {aria_label:"Zoom in".to_owned(),disabled:zoom()==300,onclick:move |_|zoom.set(zoom()+25),"+"}
+                ActionButton {aria_label:tr("Zoom in").to_owned(),disabled:zoom()==300,onclick:move |_|zoom.set(zoom()+25),"+"}
                 ActionButton {onclick:move |_|fullscreen.set(!fullscreen()),
-                    if fullscreen() {"Exit fullscreen"} else {"Fullscreen"}
+                    if fullscreen() {{tr("Exit fullscreen")}} else {{tr("Fullscreen")}}
                 }
             }
             div {class:"camera-preview-frame",
@@ -151,7 +152,7 @@ fn CameraPreview(
                     project,scene_id,orientation,diagnostic,placeholders:true,
                     camera_preview:Some(crate::scene_preview::CameraPreviewView {camera,zoom:zoom()})
                 }
-                if let Some(error)=diagnostic.read().as_ref(){pre {class:"stage-error",role:"alert","{error}"}}
+                if let Some(error)=diagnostic.read().as_ref(){pre {class:"stage-error",role:"alert",{tr_text(error)}}}
             }
         }
     }
@@ -167,11 +168,11 @@ fn CameraInspector(
 ) -> Element {
     rsx! {div{class:"inspector-body",
         div{class:"inspector-transform",
-            VectorInput{label:"Position",value:camera.transform.position,change:move|value|edit_spatial(project,scene_id,history,|s|s.camera.transform.position=value)}
-            VectorInput{label:"Rotation (degrees)",value:camera.transform.rotation,change:move|value|edit_spatial(project,scene_id,history,|s|s.camera.transform.rotation=value)}
+            VectorInput{label:tr("Position"),value:camera.transform.position,change:move|value|edit_spatial(project,scene_id,history,|s|s.camera.transform.position=value)}
+            VectorInput{label:tr("Rotation (degrees)"),value:camera.transform.rotation,change:move|value|edit_spatial(project,scene_id,history,|s|s.camera.transform.rotation=value)}
             div{class:"camera-lens",
-                crate::live::Choice{label:"Projection",value:if matches!(camera.projection,Projection::Perspective{..}){"Perspective".to_owned()}else{"Orthographic".to_owned()},choices:vec!["Orthographic".into(),"Perspective".into()],change:move|v:String|edit_spatial(project,scene_id,history,|s|s.camera.projection=if v=="Perspective"{Projection::Perspective{fov_degrees:60.}}else{Projection::Orthographic{height:canvas_height}})}
-                match camera.projection {Projection::Orthographic{height}=>rsx!{FloatInput{label:"View height",value:height,change:move|value:f32|edit_spatial(project,scene_id,history,|s|s.camera.projection=Projection::Orthographic{height:value.clamp(0.01,100_000.)})}},Projection::Perspective{fov_degrees}=>rsx!{FloatInput{label:"Field of view",value:fov_degrees,change:move|value:f32|edit_spatial(project,scene_id,history,|s|s.camera.projection=Projection::Perspective{fov_degrees:value.clamp(1.,175.)})}}}
+                crate::live::Choice{label:tr("Projection"),value:if matches!(camera.projection,Projection::Perspective{..}){"Perspective".to_owned()}else{"Orthographic".to_owned()},choices:vec!["Orthographic".into(),"Perspective".into()],localize_options:true,change:move|v:String|edit_spatial(project,scene_id,history,|s|s.camera.projection=if v=="Perspective"{Projection::Perspective{fov_degrees:60.}}else{Projection::Orthographic{height:canvas_height}})}
+                match camera.projection {Projection::Orthographic{height}=>rsx!{FloatInput{label:tr("View height"),value:height,change:move|value:f32|edit_spatial(project,scene_id,history,|s|s.camera.projection=Projection::Orthographic{height:value.clamp(0.01,100_000.)})}},Projection::Perspective{fov_degrees}=>rsx!{FloatInput{label:tr("Field of view"),value:fov_degrees,change:move|value:f32|edit_spatial(project,scene_id,history,|s|s.camera.projection=Projection::Perspective{fov_degrees:value.clamp(1.,175.)})}}}
             }
         }
     }}
@@ -185,25 +186,25 @@ fn ObjectInspector(
 ) -> Element {
     let id = object.id;
     rsx! {div{class:"inspector-body",
-        div{class:"inspector-identity",crate::live::CommittedName{label:"Name",value:object.name.clone(),max_bytes:Some(200),change:move|name|edit_inspected_object(project,scene_id,id,history,|o|o.name=name)}
-            button{class:if object.visible{"selected"}else{""},onclick:move |_|edit_inspected_object(project,scene_id,id,history,|o|o.visible= !o.visible),if object.visible{"Visible"}else{"Hidden"}}
-            button{class:"remove-object",onclick:move |_|edit_spatial(project,scene_id,history,|s|s.objects.retain(|o|o.id!=id)),"Remove object"}
+        div{class:"inspector-identity",crate::live::CommittedName{label:tr("Name"),value:object.name.clone(),max_bytes:Some(200),change:move|name|edit_inspected_object(project,scene_id,id,history,|o|o.name=name)}
+            button{class:if object.visible{"selected"}else{""},onclick:move |_|edit_inspected_object(project,scene_id,id,history,|o|o.visible= !o.visible),if object.visible{{tr("Visible")}}else{{tr("Hidden")}}}
+            button{class:"remove-object",onclick:move |_|edit_spatial(project,scene_id,history,|s|s.objects.retain(|o|o.id!=id)),{tr("Remove object")}}
         }
         div{class:"inspector-transform",
-            VectorInput{label:"Position",value:object.transform.position,change:move|v|edit_inspected_object(project,scene_id,id,history,|o|o.transform.position=v)}
-            VectorInput{label:"Rotation (degrees)",value:object.transform.rotation,change:move|v|edit_inspected_object(project,scene_id,id,history,|o|o.transform.rotation=v)}
-            VectorInput{label:"Scale / dimensions",value:object.transform.scale,change:move|v:[f32;3]|edit_inspected_object(project,scene_id,id,history,|o|o.transform.scale=v.map(|n|n.clamp(0.01,100_000.)))}
+            VectorInput{label:tr("Position"),value:object.transform.position,change:move|v|edit_inspected_object(project,scene_id,id,history,|o|o.transform.position=v)}
+            VectorInput{label:tr("Rotation (degrees)"),value:object.transform.rotation,change:move|v|edit_inspected_object(project,scene_id,id,history,|o|o.transform.rotation=v)}
+            VectorInput{label:tr("Scale / dimensions"),value:object.transform.scale,change:move|v:[f32;3]|edit_inspected_object(project,scene_id,id,history,|o|o.transform.scale=v.map(|n|n.clamp(0.01,100_000.)))}
         }
         match &object.kind {
             ObjectKind::Viewport{primary:true,..}=>rsx!{},
             ObjectKind::Viewport{canvas,..}=>rsx!{
                 div{class:"form-grid",
-                    crate::live::NumberField{label:"Viewport canvas width",value:canvas.width,min:16,max:(3840*2160/canvas.height.max(1)).min(7680),step:2,change:move|v|edit_inspected_object(project,scene_id,id,history,|o|if let ObjectKind::Viewport{canvas,..}=&mut o.kind{canvas.width=v;})}
-                    crate::live::NumberField{label:"Viewport canvas height",value:canvas.height,min:16,max:(3840*2160/canvas.width.max(1)).min(7680),step:2,change:move|v|edit_inspected_object(project,scene_id,id,history,|o|if let ObjectKind::Viewport{canvas,..}=&mut o.kind{canvas.height=v;})}
+                    crate::live::NumberField{label:tr("Viewport canvas width"),value:canvas.width,min:16,max:(3840*2160/canvas.height.max(1)).min(7680),step:2,change:move|v|edit_inspected_object(project,scene_id,id,history,|o|if let ObjectKind::Viewport{canvas,..}=&mut o.kind{canvas.width=v;})}
+                    crate::live::NumberField{label:tr("Viewport canvas height"),value:canvas.height,min:16,max:(3840*2160/canvas.width.max(1)).min(7680),step:2,change:move|v|edit_inspected_object(project,scene_id,id,history,|o|if let ObjectKind::Viewport{canvas,..}=&mut o.kind{canvas.height=v;})}
                 }
                 ViewportLayers{project,scene_id,object_id:id,history}
             },
-            ObjectKind::Plane{color}|ObjectKind::Cube{color}=>rsx!{div{class:"material-properties",VectorInput{label:"Color RGB",value:[color[0],color[1],color[2]],change:move|v:[f32;3]|edit_inspected_object(project,scene_id,id,history,|o|match &mut o.kind{ObjectKind::Plane{color}|ObjectKind::Cube{color}=>color[..3].copy_from_slice(&v.map(|n|n.clamp(0.,1.))),_=>{}})}}},
+            ObjectKind::Plane{color}|ObjectKind::Cube{color}=>rsx!{div{class:"material-properties",VectorInput{label:tr("Color RGB"),value:[color[0],color[1],color[2]],change:move|v:[f32;3]|edit_inspected_object(project,scene_id,id,history,|o|match &mut o.kind{ObjectKind::Plane{color}|ObjectKind::Cube{color}=>color[..3].copy_from_slice(&v.map(|n|n.clamp(0.,1.))),_=>{}})}}},
         }
     }}
 }
@@ -310,7 +311,7 @@ fn FloatInput(label: &'static str, value: f32, change: EventHandler<f32>) -> Ele
     rsx! {label{class:"field",span{"{label}"}input{key:"{reset}",r#type:"text",inputmode:"decimal","aria-label":label,value:{let _=shown();draft.peek().clone()},"aria-invalid":invalid().to_string(),oninput:move|e|draft.set(e.value()),onblur:move |_|{let mut commit=commit;commit();},onkeydown:move |e|{
         if e.key()==Key::Named(NamedKey::Enter){e.prevent_default();let mut commit=commit;commit();}
         if e.key()==Key::Named(NamedKey::Escape){draft.set(value.to_string());shown.set(value.to_string());invalid.set(false);reset+=1;}
-    }}if invalid(){span{class:"field-error",role:"alert","Enter a finite number"}}}}
+    }}if invalid(){span{class:"field-error",role:"alert",{tr("Enter a finite number")}}}}}
 }
 #[component]
 fn VectorInput(label: &'static str, value: [f32; 3], change: EventHandler<[f32; 3]>) -> Element {
@@ -356,8 +357,8 @@ fn ViewportLayers(
         return rsx! {};
     };
     rsx! {div{class:"viewport-layers",
-        h3{"Content · {object.name}"}
-        p{class:"form-help","Editing this viewport only · {canvas.width} × {canvas.height} canvas pixels. Object position and scale place the entire viewport in the scene; layer CSS places its content."}
+        h3{{trf("Content · {0}", &[&object.name])}}
+        p{class:"form-help",{trf("Editing this viewport only · {0} × {1} canvas pixels. Object position and scale place the entire viewport in the scene; layer CSS places its content.", &[&canvas.width, &canvas.height])}}
         div{class:"row",for source in sources{button{onclick:move |_|{
             let target = LayerTarget {scene:scene_id,viewport:Some(object_id)};
             if let Some(id)=add_layer(project,target,source.id,history){selection.set(Some(id));}

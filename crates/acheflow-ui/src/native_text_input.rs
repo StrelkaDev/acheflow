@@ -1,4 +1,5 @@
 //! AppKit field editors are attached above the active Blitz text box.
+use crate::localization::{Language, current_language};
 use crate::text_input::{Bridge, Field, Rect, Target};
 use dioxus_native::{NodeHandle, prelude::*};
 use objc2::{
@@ -15,10 +16,15 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 thread_local! {
     static EDIT: RefCell<Option<Editing>> = const { RefCell::new(None) };
+    static EDITOR_LANGUAGE: Cell<Language> = const { Cell::new(Language::En) };
+    static MAIN_EDIT_ITEM: RefCell<Option<Retained<NSMenuItem>>> = const { RefCell::new(None) };
 }
 
 struct Editing {
@@ -228,7 +234,8 @@ impl EditMenuItem {
 }
 
 fn edit_menu(mtm: MainThreadMarker, secret: bool) -> Retained<NSMenu> {
-    let menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("Edit"));
+    let language = EDITOR_LANGUAGE.get();
+    let menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(language.translate("Edit")));
     for (title, selector, key) in [
         ("Undo", sel!(undo:), "z"),
         ("Redo", sel!(redo:), "Z"),
@@ -242,7 +249,7 @@ fn edit_menu(mtm: MainThreadMarker, secret: bool) -> Retained<NSMenu> {
         }
         let item = EditMenuItem::init(
             mtm.alloc(),
-            &NSString::from_str(title),
+            &NSString::from_str(language.translate(title)),
             Some(selector),
             &NSString::from_str(key),
         );
@@ -252,15 +259,20 @@ fn edit_menu(mtm: MainThreadMarker, secret: bool) -> Retained<NSMenu> {
 }
 
 fn install_edit_menu(app: &NSApplication, mtm: MainThreadMarker) {
-    let title = NSString::from_str("Edit");
     if let Some(bar) = app.mainMenu()
-        && bar.itemWithTitle(&title).is_none()
+        && MAIN_EDIT_ITEM.with_borrow(Option::is_none)
+        && bar.itemWithTitle(&NSString::from_str("Edit")).is_none()
     {
         let item = NSMenuItem::new(mtm);
-        item.setTitle(&title);
-        item.setSubmenu(Some(&edit_menu(mtm, false)));
+        update_edit_item(&item, mtm);
         bar.addItem(&item);
+        MAIN_EDIT_ITEM.set(Some(item));
     }
+}
+
+fn update_edit_item(item: &NSMenuItem, mtm: MainThreadMarker) {
+    item.setTitle(&NSString::from_str(EDITOR_LANGUAGE.get().translate("Edit")));
+    item.setSubmenu(Some(&edit_menu(mtm, false)));
 }
 
 struct Editor {
@@ -431,6 +443,16 @@ fn frame_in(view: &NSView, rect: Rect) -> NSRect {
 
 #[component]
 pub(crate) fn Mount() -> Element {
+    use_effect(|| {
+        EDITOR_LANGUAGE.set(current_language());
+        if let Some(mtm) = MainThreadMarker::new() {
+            MAIN_EDIT_ITEM.with_borrow(|item| {
+                if let Some(item) = item {
+                    update_edit_item(item, mtm);
+                }
+            });
+        }
+    });
     let mut bridge = use_signal(|| None::<Rc<Bridge>>);
     use_future(move || async move {
         let Some(mtm) = MainThreadMarker::new() else {
