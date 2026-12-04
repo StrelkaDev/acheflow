@@ -1,5 +1,8 @@
 use crate::localization::{tr, tr_text, trf};
-use crate::project::{Orientation, Workspace};
+use crate::{
+    project::{Orientation, OutputProtocol, Workspace},
+    server_settings::ActionButton,
+};
 use acheflow_media_api::{MediaCapabilities, MediaType, codec_label};
 use dioxus_native::prelude::*;
 
@@ -118,68 +121,115 @@ pub fn EncoderPicker(
     else {
         return rsx! {};
     };
+    rsx! {
+        VideoEncoderPicker {codec:output.codec,encoder:output.encoder,protocol:output.protocol,capabilities,
+            onchange:move|(codec,encoder)|{
+                let mut workspace = project.write();
+                if let Some(output)=workspace.stream_mut(orientation).outputs.get_mut(index) {
+                    output.codec = codec;
+                    output.encoder = encoder;
+                }
+            }}
+    }
+}
+
+#[component]
+pub(crate) fn VideoEncoderPicker(
+    codec: String,
+    encoder: Option<String>,
+    protocol: OutputProtocol,
+    capabilities: Option<MediaCapabilities>,
+    #[props(default)] disabled: bool,
+    onchange: EventHandler<(String, Option<String>)>,
+) -> Element {
     let offered = capabilities
         .as_ref()
-        .map(|caps| caps.output_codecs(output.protocol))
+        .map(|caps| caps.output_codecs(protocol))
         .unwrap_or_default();
     let encoders = capabilities
         .as_ref()
-        .map(|caps| {
-            caps.video_encoders(&output.codec)
-                .cloned()
-                .collect::<Vec<_>>()
-        })
+        .map(|caps| caps.video_encoders(&codec).collect::<Vec<_>>())
         .unwrap_or_default();
-    let codec_available = offered.contains(&output.codec);
+    let codec_available = offered.contains(&codec);
     let selected = capabilities
         .as_ref()
-        .and_then(|caps| {
-            caps.resolve_video_encoder(&output.codec, output.encoder.as_deref())
-                .ok()
-        })
-        .cloned();
+        .and_then(|caps| caps.resolve_video_encoder(&codec, encoder.as_deref()).ok());
+    let hardware_selected = selected.is_some_and(|encoder| encoder.hardware);
     let types = [false, true].map(|hardware| {
         (
             hardware,
             capabilities
                 .as_ref()
-                .and_then(|caps| caps.preferred_video_encoder(&output.codec, hardware))
-                .cloned(),
+                .and_then(|caps| caps.preferred_video_encoder(&codec, hardware)),
         )
     });
-    let encoder_available = output
-        .encoder
+    let encoder_available = encoder
         .as_ref()
-        .is_none_or(|name| encoders.iter().any(|e| &e.name == name));
-    rsx! {div {class:"field codec-picker",
-        span {{tr("Video codec")}}
-        div {class:"row",role:"group","aria-label":tr("Video codec"),
-            for codec in offered {button {class:if output.codec==codec {"selected"}else{""},"aria-pressed":(output.codec==codec).to_string(),onclick:{
-                let codec=codec.clone();
-                let encoder=capabilities.as_ref().and_then(|caps| caps.preferred_video_encoder(&codec,selected.as_ref().is_some_and(|e|e.hardware)).or_else(||caps.resolve_video_encoder(&codec,None).ok())).map(|e|e.name.clone());
-                move |_| {let mut p=project.write();let output=&mut p.stream_mut(orientation).outputs[index];output.codec=codec.clone();output.encoder=encoder.clone();}
-            },"{codec_label(&codec)}"}}
-        }
-        if codec_available {
-            span {{tr("Encoding type")}}
-            div {class:"row",role:"group","aria-label":tr("Encoding type"),
-                for (hardware,preferred) in types {
-                    button {disabled:preferred.is_none(),class:if selected.as_ref().is_some_and(|e|e.hardware==hardware){"selected"}else{""},"aria-pressed":selected.as_ref().is_some_and(|e|e.hardware==hardware).to_string(),onclick:{
-                        let name=preferred.map(|e|e.name);
-                        move |_| {if let Some(name)=name.as_ref(){project.write().stream_mut(orientation).outputs[index].encoder=Some(name.clone());}}
-                    },if hardware {{tr("Hardware")}}else{{tr("Software (CPU)")}}}
+        .is_none_or(|name| encoders.iter().any(|entry| &entry.name == name));
+    rsx! {
+        div {class:"field codec-picker",
+            span {{tr("Video codec")}}
+            div {class:"row",role:"group","aria-label":tr("Video codec"),
+                for offered_codec in offered {
+                    {
+                        let same = codec == offered_codec;
+                        let next = capabilities.as_ref().and_then(|caps|
+                            caps.preferred_video_encoder(&offered_codec,hardware_selected)
+                                .or_else(||caps.resolve_video_encoder(&offered_codec,None).ok())
+                        ).map(|entry|entry.name.clone());
+                        let label = codec_label(&offered_codec).to_owned();
+                        rsx! {ActionButton {class:if same {"selected"}else{""},disabled,pressed:same,
+                            onclick:move |_|onchange.call((offered_codec.clone(),next.clone())),"{label}"}}
+                    }
                 }
             }
-            span {{tr("FFmpeg encoder")}}
-            div {class:"row",role:"group","aria-label":tr("FFmpeg video encoder"),
-                for encoder in encoders.iter().filter(|e| selected.as_ref().is_none_or(|s|s.hardware==e.hardware)) {button {class:if selected.as_ref().is_some_and(|s|s.name==encoder.name) {"selected"}else{""},"aria-pressed":selected.as_ref().is_some_and(|s|s.name==encoder.name).to_string(),title:encoder.description.clone(),onclick:{let name=encoder.name.clone();move |_|project.write().stream_mut(orientation).outputs[index].encoder=Some(name.clone())},"{encoder.name}"}}
+            if codec_available {
+                span {{tr("Encoding type")}}
+                div {class:"row",role:"group","aria-label":tr("Encoding type"),
+                    for (hardware,preferred) in types {
+                        {
+                            let name = preferred.map(|entry|entry.name.clone());
+                            let codec = codec.clone();
+                            let is_selected=selected.is_some_and(|entry|entry.hardware==hardware);
+                            let label=if hardware {tr("Hardware")}else{tr("Software (CPU)")};
+                            rsx! {ActionButton {disabled:disabled||name.is_none(),class:if is_selected{"selected"}else{""},
+                                aria_label:label,pressed:is_selected,
+                                onclick:move |_|{if let Some(name)=&name {onchange.call((codec.clone(),Some(name.clone())));}},
+                                "{label}"}}
+                        }
+                    }
+                }
+                span {{tr("FFmpeg encoder")}}
+                div {class:"row",role:"group","aria-label":tr("FFmpeg video encoder"),
+                    for entry in encoders.iter().filter(|entry|selected.is_none_or(|selection|selection.hardware==entry.hardware)) {
+                        {
+                            let name = entry.name.clone();
+                            let codec = codec.clone();
+                            let is_selected = selected.is_some_and(|selection|selection.name==entry.name);
+                            rsx! {ActionButton {class:if is_selected {"selected"}else{""},disabled,pressed:is_selected,
+                                aria_label:entry.name.clone(),
+                                onclick:move |_|onchange.call((codec.clone(),Some(name.clone()))),
+                                span {title:entry.description.clone(),"{entry.name}"} }}
+                        }
+                    }
+                }
+                if let Some(entry)=selected {
+                    span {class:"form-help",{trf("Selected: {0} · ", &[&entry.name])},if entry.hardware {{tr("Hardware")}}else{{tr("Software")}},if encoder.is_none() {{tr(" (automatic default)")}}}
+                }
+                if !encoders.iter().any(|entry|entry.hardware) {
+                    span {class:"form-help",{tr("No hardware encoder detected for this codec.")}}
+                }
+                if protocol==OutputProtocol::Rtmp && codec!="h264" {
+                    span {class:"form-help",{tr("Enhanced RTMP · destination must support this codec")}}
+                }
+            } else {
+                span {class:"field-error",role:"status",{trf("Saved codec: {0}. No matching {1} encoder detected on this server.", &[&codec_label(& codec), &protocol.label()])}}
             }
-            if let Some(encoder)=selected.as_ref(){span {class:"form-help",{trf("Selected: {0} · ", &[&encoder.name])},if encoder.hardware {{tr("Hardware")}}else{{tr("Software")}},if output.encoder.is_none(){{tr(" (automatic default)")}}}}
-            if !encoders.iter().any(|e|e.hardware){span {class:"form-help",{tr("No hardware encoder detected for this codec.")}}}
-            if output.protocol==crate::project::OutputProtocol::Rtmp && output.codec!="h264" {span {class:"form-help",{tr("Enhanced RTMP · destination must support this codec")}}}
-        }else {span {class:"field-error",role:"status",{trf("Saved codec: {0}. No matching {1} encoder detected on this server.", &[&codec_label(&output.codec), &output.protocol.label()])}}}
-        if !encoder_available {span {class:"field-error",role:"status",{tr("Saved encoder is unavailable on this server. Choose another encoder.")}}}
-    }}
+            if !encoder_available {
+                span {class:"field-error",role:"status",{tr("Saved encoder is unavailable on this server. Choose another encoder.")}}
+            }
+        }
+    }
 }
 
 pub fn default_server_url() -> Result<String, String> {

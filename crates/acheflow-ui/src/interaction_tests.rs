@@ -8,7 +8,8 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Default)]
 struct Harness {
     initially_empty: bool,
-    running: Cell<Option<Signal<bool>>>,
+    relay_tabs: bool,
+    live: Cell<Option<crate::live_client::LiveClient>>,
     client: Cell<Option<ControlClient>>,
 }
 fn app() -> Element {
@@ -16,9 +17,10 @@ fn app() -> Element {
     use_context_provider(|| Rc::new(acheflow_client::catalog::ClientCatalog::bundled()));
     let project = use_signal(Workspace::default);
     crate::client_authorization::provide_accounts(project);
-    crate::live_client::use_live_client(project);
+    let live = crate::live_client::use_live_client(project);
     crate::interaction::use_chat_draft(project);
     let initially_empty = harness.initially_empty;
+    let relay_tabs = harness.relay_tabs;
     let client = ControlClient {
         project,
         state: use_signal(move || {
@@ -36,6 +38,29 @@ fn app() -> Element {
                         constraints: Default::default(),
                     }]
                 },
+                interactions: if relay_tabs {
+                    use acheflow_extension_api::integration::{Interaction, SceneAction};
+                    vec![
+                        Interaction {
+                            id: "fixture:wave".into(),
+                            label: "Wave to chat".into(),
+                            action: None,
+                            enabled: true,
+                        },
+                        Interaction {
+                            id: "fixture:rotate".into(),
+                            label: "Rotate the scene".into(),
+                            action: Some(SceneAction {
+                                scene_id: 1,
+                                object_id: 1,
+                                rotation: [0., 45., 0.],
+                            }),
+                            enabled: true,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                },
                 ..Default::default()
             })
         }),
@@ -48,9 +73,17 @@ fn app() -> Element {
     };
     use_context_provider(|| client);
     harness.client.set(Some(client));
-    let running = use_signal(|| false);
-    harness.running.set(Some(running));
-    rsx! {style{{include_str!("dashboard.css")}}div{class:"content",crate::live::StandaloneChat{running:running()}}}
+    harness.live.set(Some(live));
+    let docked = live.chat_docked();
+    let relay_tab = use_signal(|| crate::relay::RelayTab::Settings);
+    rsx! {style{{include_str!("dashboard.css")}}div{class:"content",
+        if harness.relay_tabs {
+            crate::relay::Relay {project,visible:true,tab:relay_tab}
+        } else {
+            crate::live::StandaloneChat{running:docked}
+        }
+        crate::dashboard::BroadcastChat{docked}
+    }}
 }
 fn settle(doc: &mut DioxusDocument) {
     for _ in 0..30 {
@@ -63,7 +96,7 @@ fn settle(doc: &mut DioxusDocument) {
 }
 
 #[tokio::test]
-async fn idle_chat_shows_read_only_channels_and_docks_when_live_starts() {
+async fn relay_docks_the_workspace_chat_and_preserves_read_only_access() {
     let harness = Rc::new(Harness::default());
     let mut doc = DioxusDocument::new(
         VirtualDom::new(app).with_root_context(harness.clone()),
@@ -88,7 +121,12 @@ async fn idle_chat_shows_read_only_channels_and_docks_when_live_starts() {
             .unwrap()
             .is_some()
     );
-    harness.running.get().unwrap().set(true);
+    let mut live = harness.live.get().unwrap();
+    live.status.set(Some(acheflow_media_api::live::LiveStatus {
+        workspace_id: Some(live.project.peek().id.clone()),
+        relay_active: true,
+        ..Default::default()
+    }));
     settle(&mut doc);
     assert!(
         doc.inner
@@ -97,14 +135,19 @@ async fn idle_chat_shows_read_only_channels_and_docks_when_live_starts() {
             .unwrap()
             .is_some()
     );
+    assert!(exists(&doc, "aside.live-chat-sidebar .chat-history"));
+    assert!(exists(
+        &doc,
+        "aside.live-chat-sidebar .chat-compose input[disabled]"
+    ));
     assert!(
         doc.inner
             .borrow()
-            .query_selector(".chat-history")
-            .unwrap()
-            .is_none()
+            .root_element()
+            .outer_html()
+            .contains("Read-only channel")
     );
-    harness.running.get().unwrap().set(false);
+    live.status.write().as_mut().unwrap().relay_active = false;
     settle(&mut doc);
     assert!(
         doc.inner
@@ -113,6 +156,100 @@ async fn idle_chat_shows_read_only_channels_and_docks_when_live_starts() {
             .unwrap()
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn relay_tabs_reuse_chat_and_interactive_without_resetting_the_pages() {
+    let harness = Rc::new(Harness {
+        relay_tabs: true,
+        ..Default::default()
+    });
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(harness.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    settle(&mut doc);
+
+    let settings = "[data-relay-section=Settings].active";
+    let interactive = "[data-relay-section=Interactive].active";
+    let chat = "[data-relay-section=Chat].active .chat-history";
+    let settings_node = doc
+        .inner
+        .borrow()
+        .query_selector(settings)
+        .unwrap()
+        .unwrap();
+
+    activate(
+        &mut doc,
+        "nav[aria-label='Relay sections'] button[aria-label=Chat]",
+    );
+    assert!(exists(&doc, chat));
+    assert!(exists(
+        &doc,
+        "[data-relay-section=Chat].active .chat-compose input[disabled]"
+    ));
+    assert!(!exists(&doc, settings));
+
+    activate(
+        &mut doc,
+        "nav[aria-label='Relay sections'] button[aria-label=Interactive]",
+    );
+    assert!(exists(&doc, interactive));
+    let question = "[data-relay-section=Interactive] input[maxlength='500']";
+    let question_node = doc
+        .inner
+        .borrow()
+        .query_selector(question)
+        .unwrap()
+        .unwrap();
+    doc.inner.borrow_mut().set_focus_to(question_node);
+    doc.handle_ui_event(blitz_traits::events::UiEvent::Paste(
+        "Relay poll draft".into(),
+    ));
+    settle(&mut doc);
+
+    activate(
+        &mut doc,
+        "nav[aria-label='Relay sections'] button[aria-label=Settings]",
+    );
+    assert_eq!(
+        doc.inner.borrow().query_selector(settings).unwrap(),
+        Some(settings_node)
+    );
+    assert!(!exists(&doc, interactive));
+    activate(
+        &mut doc,
+        "nav[aria-label='Relay sections'] button[aria-label=Interactive]",
+    );
+    assert!(exists(
+        &doc,
+        "[data-relay-section=Interactive].active input[value='Relay poll draft']"
+    ));
+    let html = doc.inner.borrow().root_element().outer_html();
+    assert!(html.contains("Donations"));
+    assert!(html.contains("Wave to chat"));
+    assert!(!html.contains("Rotate the scene"));
+    assert!(!html.contains("Bind to 45° Y rotation"));
+
+    let mut live = harness.live.get().unwrap();
+    live.status.set(Some(acheflow_media_api::live::LiveStatus {
+        workspace_id: Some(live.project.peek().id.clone()),
+        relay_active: true,
+        ..Default::default()
+    }));
+    settle(&mut doc);
+    activate(
+        &mut doc,
+        "nav[aria-label='Relay sections'] button[aria-label=Chat]",
+    );
+    assert!(exists(
+        &doc,
+        "[data-relay-section=Chat].active .chat-docked-notice"
+    ));
+    assert!(exists(&doc, "aside.live-chat-sidebar .chat-history"));
+    assert!(!exists(&doc, chat));
 }
 
 fn activate(doc: &mut DioxusDocument, selector: &str) {

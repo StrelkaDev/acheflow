@@ -17,7 +17,7 @@ pub struct ServerMonitor {
 }
 
 impl ServerMonitor {
-    pub fn samples_since(&self, after: Option<u64>) -> Vec<ServerLoadSample> {
+    pub(crate) fn start(&self) {
         self.started.get_or_init(|| {
             let history = Arc::downgrade(&self.history);
             let gpu = gpu_monitor::start(history.clone());
@@ -84,6 +84,10 @@ impl ServerMonitor {
                 }
             });
         });
+    }
+
+    pub fn samples_since(&self, after: Option<u64>) -> Vec<ServerLoadSample> {
+        self.start();
         let history = self.history.lock().unwrap();
         let after = after.filter(|&cursor| {
             history

@@ -186,26 +186,42 @@ pub(crate) fn configure_video_output(
     encoder: &str,
     fps: u32,
 ) -> Result<(), String> {
-    command
-        .arg("-vf")
-        .arg(format!(
-            "scale={}:{}",
-            output.resolution.width, output.resolution.height
-        ))
-        .args(["-c:v", encoder, "-pix_fmt", "yuv420p"])
-        .args(rate_control(
-            encoder,
-            output.bitrate_mode,
-            output.bitrate_kbps,
-        ))
-        .args(keyframe_options(fps, output.keyframe_interval_secs))
-        .args(stream_encoder_options(
-            encoder,
-            &output.resolution,
-            fps,
-            output.bitrate_kbps,
-        )?);
+    command.args(video_encoding_args(
+        &output.resolution,
+        encoder,
+        fps,
+        output.bitrate_mode,
+        output.bitrate_kbps,
+        output.keyframe_interval_secs,
+    )?);
     Ok(())
+}
+
+pub(crate) fn video_encoding_args(
+    resolution: &Resolution,
+    encoder: &str,
+    fps: u32,
+    bitrate_mode: BitrateMode,
+    bitrate_kbps: u32,
+    keyframe_interval_secs: u32,
+) -> Result<Vec<String>, String> {
+    let mut args = vec![
+        "-vf".into(),
+        format!("scale={}:{}", resolution.width, resolution.height),
+        "-c:v".into(),
+        encoder.into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+    ];
+    args.extend(rate_control(encoder, bitrate_mode, bitrate_kbps));
+    args.extend(keyframe_options(fps, keyframe_interval_secs));
+    args.extend(stream_encoder_options(
+        encoder,
+        resolution,
+        fps,
+        bitrate_kbps,
+    )?);
+    Ok(args)
 }
 
 pub(crate) fn validate_video_config(

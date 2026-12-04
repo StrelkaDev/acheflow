@@ -5,6 +5,7 @@ pub mod control;
 pub mod diagnostics;
 pub mod layer;
 pub mod live;
+pub mod relay;
 pub mod server;
 pub mod server_workspace;
 pub mod spatial;

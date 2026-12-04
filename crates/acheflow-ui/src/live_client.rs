@@ -33,6 +33,7 @@ pub struct LiveClient {
     scoped_edits: Signal<Vec<ScopedEdit>>,
     after_scoped_edits: Signal<Option<Action>>,
     generation: Signal<u64>,
+    pub(crate) status_refresh: Signal<u64>,
 }
 enum ScopedEdit {
     Mixer(MixerEdit),
@@ -89,6 +90,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
         scoped_edits: use_signal(Vec::new),
         after_scoped_edits: use_signal(|| None),
         generation: use_signal(|| 0),
+        status_refresh: use_signal(|| 0),
     };
     use_context_provider(|| client);
     let identity = use_memo(move || {
@@ -107,6 +109,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
     });
     let mut previous_owner = use_signal(|| None);
     use_resource(move || {
+        let _ = (client.status_refresh)();
         let owner = identity();
         let foreground = telemetry.and_then(|interval| (interval.0)());
         let session_unverified = client.session_unverified();
@@ -176,7 +179,9 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
                     }
                 }
                 let active = client.status.peek().as_ref().is_some_and(|s| {
-                    s.workspace_id.as_deref() == Some(owner.0.as_str()) && !s.formats.is_empty()
+                    s.relay_active
+                        || (s.workspace_id.as_deref() == Some(owner.0.as_str())
+                            && !s.formats.is_empty())
                 });
                 let delay = live_polling_delay(foreground, active, failures);
                 let elapsed = started.elapsed().as_millis().min(u128::from(delay)) as u32;
@@ -652,12 +657,25 @@ impl LiveClient {
             .is_some_and(|s| s.workspace_id.as_deref() == Some(self.project.read().id.as_str()))
     }
     pub fn running(&self) -> bool {
-        self.owns()
-            && self
-                .status
-                .read()
-                .as_ref()
-                .is_some_and(|s| !s.formats.is_empty())
+        self.owns() && self.live_active()
+    }
+
+    pub(crate) fn live_active(&self) -> bool {
+        self.status
+            .read()
+            .as_ref()
+            .is_some_and(|status| !status.formats.is_empty())
+    }
+
+    pub(crate) fn relay_active(&self) -> bool {
+        self.status
+            .read()
+            .as_ref()
+            .is_some_and(|status| status.relay_active)
+    }
+
+    pub(crate) fn chat_docked(&self) -> bool {
+        self.running() || self.relay_active()
     }
 
     pub(crate) fn media_controls_disabled(&self) -> bool {

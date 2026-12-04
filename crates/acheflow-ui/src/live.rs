@@ -60,7 +60,7 @@ pub fn Live(
                         if name=="Mixer" {crate::audio_mixer::AudioMixer {project,visible:visible && !showing_source && tab()==name}}
                         if name=="Studio" {Studio {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && tab()==name}}
                         if name=="Chat" {
-                            StandaloneChat {running:client.running()}
+                            StandaloneChat {running:client.chat_docked()}
                         }
                         if name=="Interactive" {crate::interaction::InteractivePage {}}
                         if name=="Settings" {Settings {key:"{project.read().id}-{project.read().server_url}",project}}
@@ -884,6 +884,8 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     let client = use_context::<LiveClient>();
     let status_unknown = client.status_unconfirmed();
     let controls_disabled = client.media_controls_disabled();
+    let relay_active = client.relay_active();
+    let start_disabled = controls_disabled || relay_active;
     let can_control_media = crate::server_access::allows(P::MediaManage);
     let can_start_program = crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT);
     let status = if client.owns() {
@@ -963,15 +965,18 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
         }
         div {class:"studio-scroll",
         div {class:"live-content",
+        if relay_active {
+            p {class:"form-help",role:"status",{tr("Relay is active. Stop it in Relay to start Live.")}}
+        }
         div {class:"page-heading",div {h1 {{tr("Studio")}}p {{tr("Compose both formats and publish to your RTMP and SRT destinations.")}}}
             div {class:"row",
                 if running && can_control_media {
                     button {class:"stop-button",disabled:controls_disabled,onclick:move |_|client.command(Action::Stop),if publishing {{tr("Stop live")}}else{{tr("Stop program preview")}}}
                 } else if !running && can_start_program {
-                    button {disabled:controls_disabled || !can_start_selected,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes:start_scenes}),{tr("Start program preview")}}
+                    button {disabled:start_disabled || !can_start_selected,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes:start_scenes}),{tr("Start program preview")}}
                 }
                 if (running && can_control_media) || (!running && can_start_program) {
-                    button {class:"primary",disabled:controls_disabled || !can_start_all,
+                    button {class:"primary",disabled:start_disabled || !can_start_all,
                     onclick:move |_|client.command(if running {Action::Outputs(OutputAction::Start,None)} else {Action::Start {output:None,preview_only:false,scenes:start_scenes}}),
                     {tr("Start all outputs")}
                     }
@@ -1082,10 +1087,10 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                                     .map(|(index, output)| (index, output.name.clone())).collect::<Vec<_>>()
                             };
                             rsx! {
-                                button {disabled:controls_disabled,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes}),{tr("Start format preview")}}
+                                button {disabled:start_disabled,onclick:move |_|client.command(Action::Start {output:None,preview_only:true,scenes}),{tr("Start format preview")}}
                                 for (output_index,name) in destinations {
                                     div {key:"{output_index}",class:"output-status",strong {"{name}"}
-                                        button {disabled:controls_disabled,onclick:move |_|client.command(Action::Start {output:Some(OutputTarget {orientation:o,index:output_index}),preview_only:false,scenes}),{tr("Start output")}}
+                                        button {disabled:start_disabled,onclick:move |_|client.command(Action::Start {output:Some(OutputTarget {orientation:o,index:output_index}),preview_only:false,scenes}),{tr("Start output")}}
                                     }
                                 }
                             }

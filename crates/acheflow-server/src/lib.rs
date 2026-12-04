@@ -42,6 +42,7 @@ mod output;
 #[cfg(test)]
 mod pipeline_tests;
 mod providers;
+mod relay;
 mod rtmp;
 mod server_workspace;
 mod settings;
@@ -253,6 +254,7 @@ async fn serve(
         )
         .with_state(media_state)
         .merge(live_routes)
+        .merge(relay::routes(runtime.clone()))
         .merge(control_routes)
         .merge(workspace_routes)
         .merge(server_workspace::routes(control_host.clone()))

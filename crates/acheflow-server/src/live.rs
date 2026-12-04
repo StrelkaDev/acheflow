@@ -47,6 +47,7 @@ pub struct Runtime {
     source_previews: Mutex<HashMap<u32, tokio::time::Instant>>,
     pub formats: AsyncMutex<Vec<RunningFormat>>,
     pub control: AsyncMutex<()>,
+    pub(crate) relay: crate::relay::Relay,
     pub capabilities: crate::ffmpeg::CapabilityState,
     pub rtmp_address: String,
     pub rtmp_tls: std::sync::atomic::AtomicBool,
@@ -58,6 +59,11 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(capabilities: crate::ffmpeg::CapabilityState, rtmp_address: String) -> Arc<Self> {
+        let shutdown = CancellationToken::new();
+        let relay_bind = rtmp_address
+            .parse::<std::net::SocketAddr>()
+            .map(|address| address.ip())
+            .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
         Arc::new(Self {
             visual_services: RwLock::new(None),
             control_revision: std::sync::atomic::AtomicU64::new(0),
@@ -69,11 +75,16 @@ impl Runtime {
             capabilities,
             rtmp_address,
             rtmp_tls: std::sync::atomic::AtomicBool::new(false),
-            shutdown: CancellationToken::new(),
+            relay: crate::relay::Relay::new(relay_bind, shutdown.clone()),
+            shutdown,
             activated: std::sync::atomic::AtomicBool::new(false),
             monitor: Default::default(),
             saved: Mutex::new((0, None)),
         })
+    }
+
+    pub(crate) fn start_load_monitoring(&self) {
+        self.monitor.start();
     }
 
     pub async fn status(&self) -> LiveStatus {
@@ -82,6 +93,7 @@ impl Runtime {
 
     async fn status_snapshot(&self, include_load: bool) -> LiveStatus {
         let running = self.formats.lock().await;
+        let relay_active = self.relay.active().await;
         let workspace = self.workspace.read().unwrap();
         let workspace = workspace.as_ref();
         let workspace_id = workspace.map(|workspace| workspace.id.clone());
@@ -106,6 +118,7 @@ impl Runtime {
             })
             .collect();
         LiveStatus {
+            relay_active,
             stop_output_supported: true,
             activated: self.activated.load(Ordering::Acquire),
             edit_revision: workspace.map_or(0, |workspace| workspace.edit_revision),
@@ -555,6 +568,7 @@ impl Runtime {
         self.shutdown.cancel();
         let _control = self.control.lock().await;
         self.stop().await;
+        self.relay.stop().await;
         for worker in self.clear_inputs() {
             let _ = worker.await;
         }
@@ -898,6 +912,9 @@ pub async fn start(
     Json(request): Json<StartRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
+    if runtime.relay.active().await {
+        return Err(invalid("conflict: Stop Relay before starting Live.".into()));
+    }
     if !runtime.formats.lock().await.is_empty() {
         return Err((
             StatusCode::CONFLICT,
@@ -924,6 +941,9 @@ pub async fn start_saved(
     Json(request): Json<StartSavedRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
+    if runtime.relay.active().await {
+        return Err(invalid("conflict: Stop Relay before starting Live.".into()));
+    }
     let (revision, workspace) = runtime.saved_state();
     let mut workspace = workspace
         .filter(|workspace| {

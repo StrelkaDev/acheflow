@@ -1,7 +1,9 @@
-use crate::localization::{tr, tr_text};
+use crate::localization::{tr, tr_text, trf};
 use crate::{
     live::Live,
     live_client::use_live_client,
+    relay::{Relay, RelayTab},
+    server_settings::ActionButton,
     sparks::SparksWidget,
     workspaces::{WorkspaceSwitcher, Workspaces, use_workspaces},
 };
@@ -9,6 +11,37 @@ use base64::Engine;
 use dioxus_native::{CustomWidgetAttr, prelude::*};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const PROJECT_REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BroadcastMode {
+    Live,
+    Relay,
+}
+
+impl BroadcastMode {
+    fn page(self) -> &'static str {
+        match self {
+            Self::Live => "Live",
+            Self::Relay => "Relay",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Live => "Live mode",
+            Self::Relay => "Relay mode",
+        }
+    }
+
+    fn visible_page(self, requested: &'static str) -> &'static str {
+        match requested {
+            "Live" | "Relay" => self.page(),
+            _ => requested,
+        }
+    }
+}
+
 pub fn dashboard() -> Element {
     let logo = use_hook(|| {
         format!(
@@ -20,8 +53,11 @@ pub fn dashboard() -> Element {
     let backend = use_signal(|| "Starting GPU...".to_owned());
     let mut page = use_signal(|| "Overview");
     let monitor_tab = use_signal(|| true);
+    let relay_tab = use_signal(|| RelayTab::Settings);
+    let mut preferred_mode = use_signal(|| BroadcastMode::Live);
     let telemetry_interval = use_memo(move || match page() {
         "Overview" => Some(250),
+        "Relay" if relay_tab() == RelayTab::Settings => Some(250),
         "Live" if monitor_tab() => Some(100),
         _ => None,
     });
@@ -40,7 +76,31 @@ pub fn dashboard() -> Element {
     });
     let workspace_open = use_signal(|| false);
     let live = use_live_client(project);
-    let media_mode = if live.running() { "Running" } else { "Idle" };
+    let chat_docked = live.chat_docked();
+    let active_mode = use_memo(move || {
+        if live.relay_active() {
+            Some(BroadcastMode::Relay)
+        } else if live.live_active() {
+            Some(BroadcastMode::Live)
+        } else {
+            None
+        }
+    });
+    let mode = active_mode().unwrap_or(preferred_mode());
+    let current_page = mode.visible_page(page());
+    let media_mode = active_mode().map_or("Idle", BroadcastMode::page);
+    use_effect(move || {
+        if let Some(active) = active_mode() {
+            if *preferred_mode.peek() != active {
+                preferred_mode.set(active);
+            }
+            let requested = *page.peek();
+            let visible = active.visible_page(requested);
+            if requested != visible {
+                page.set(visible);
+            }
+        }
+    });
     crate::audio_monitor::provide(project, catalog);
     let control = crate::control_client::use_control_client(project);
     let sync = crate::workspace_sync::provide(project, catalog, control);
@@ -67,18 +127,27 @@ pub fn dashboard() -> Element {
                 div {class:"brand",img {class:"brand-mark",alt:"Acheflow",src:logo}"acheflow"}
                 div {class:"workspace-label",{tr("WORKSPACE")}}
                 div {class:"sidebar-workspaces",WorkspaceSwitcher {project,open:workspace_open}}
-                SidebarNavigation {current_page:page(), onnavigate:move|next|page.set(next)}
+                SidebarNavigation {mode,active:active_mode(),current_page,
+                    onchange:move|next:BroadcastMode|{
+                        if active_mode.peek().is_none_or(|active| active==next) {
+                            preferred_mode.set(next);
+                            page.set(next.page());
+                        }
+                    },
+                    onnavigate:move|next|page.set(next)}
                 SidebarFooter {backend,following:(sync.following)(),ready:(sync.ready)(),conflict:(control.sync_conflict)()}
             }
             div {class:"workspace",
                 if effects(){SparksBackground {backend}}
                 Workspaces {project,catalog,storage_status,open:workspace_open}
-                if page()!="Live" {{notices()}}
-                div {class:if live.running(){"workspace-body with-live-chat"}else{"workspace-body"},
-                div {class:"tab-viewport",for tab in ["Overview","Live","Extensions","Settings"] {
-                    div {key:"{tab}",class:if page()==tab{"tab-scroll active"}else{"tab-scroll"},"aria-hidden":if page()==tab{"false"}else{"true"},
+                if current_page!="Live" {{notices()}}
+                div {class:if chat_docked{"workspace-body with-live-chat"}else{"workspace-body"},
+                div {class:"tab-viewport",for tab in ["Overview","Live","Relay","Extensions","Settings"] {
+                    div {key:"{tab}",class:if current_page==tab{"tab-scroll active"}else{"tab-scroll"},"aria-hidden":if current_page==tab{"false"}else{"true"},
                         if tab=="Live" {
-                            Live {key:"{catalog.read().active_id()}",project,visible:page()=="Live",monitor_tab,workspace_notices:if page()=="Live" {notices()} else {VNode::empty()}}
+                            Live {key:"{catalog.read().active_id()}",project,visible:current_page=="Live",monitor_tab,workspace_notices:if current_page=="Live" {notices()} else {VNode::empty()}}
+                        } else if tab=="Relay" {
+                            Relay {project,visible:current_page=="Relay",tab:relay_tab}
                         } else {
                             main {class:"content",
                                 if tab=="Overview"{
@@ -89,20 +158,20 @@ pub fn dashboard() -> Element {
                                         Stat {title:tr("RESTREAM OUTPUTS"),value:(project.read().horizontal.outputs.len()+project.read().vertical.outputs.len()).to_string(),detail:tr("Configured destinations")}
                                         Stat {title:tr("SESSION"),value:tr(media_mode),detail:tr("Media worker state"),status:true}
                                     }
-                                    if page()=="Overview" {crate::live::ServerLoadPanel {}}
+                                    if current_page=="Overview" {crate::live::ServerLoadPanel {}}
                                     section {class:"panel",div {class:"panel-heading",h2 {{tr("Prepare your broadcast")}}}div {class:"padded",h3 {{tr("Sources → Scenes → Studio")}}p {{tr("Register expected RTMP inputs in Live / Sources. Build compositions in Live / Scenes, set separate output profiles in Settings and monitor both formats in Studio.")}}p {{tr("FFmpeg ingests authorized RTMP sources and renders scenes. Manage the live session in Studio.")}}}}
                                 }
 
                                 if tab=="Extensions"{
                                     crate::interaction::ExtensionsPage {}
                                 }
-                                if tab=="Settings"{GeneralSettings {effects,project,catalog,storage_status,visible:page()=="Settings"}}
+                                if tab=="Settings"{GeneralSettings {effects,project,catalog,storage_status,visible:current_page=="Settings"}}
                                 footer {class:"content-footer",span {{tr("ACHEFLOW / STREAM CONTROL")}}}
                             }
                         }
                     }
                 }}
-                if live.running(){aside {class:"live-chat-sidebar","aria-label":tr("Broadcast chat"),crate::interaction::ChatPanel {}}}
+                BroadcastChat {docked:chat_docked}
                 }
             }
         }
@@ -111,18 +180,42 @@ pub fn dashboard() -> Element {
 
 #[component]
 fn SidebarNavigation(
+    mode: BroadcastMode,
+    active: Option<BroadcastMode>,
     current_page: &'static str,
+    onchange: EventHandler<BroadcastMode>,
     onnavigate: EventHandler<&'static str>,
 ) -> Element {
     rsx! {
+        div {class:"sidebar-mode",
+            div {class:"broadcast-mode-buttons",role:"group","aria-label":tr("Broadcast mode"),
+                for option in [BroadcastMode::Live,BroadcastMode::Relay] {
+                    ActionButton {class:if mode==option {"selected"}else{""},aria_label:tr(option.label()),pressed:mode==option,
+                        disabled:active.is_some_and(|active|active!=option),onclick:move |_|onchange.call(option),
+                        {tr(option.label())}}
+                }
+            }
+            if let Some(active)=active {
+                p {class:"form-help",{trf("Stop {0} to switch modes.", &[&tr(active.page())])}}
+            }
+        }
         nav {"aria-label":tr("Workspace"),
-            for item in ["Overview","Live","Extensions","Settings"] {
+            for item in ["Overview",mode.page(),"Extensions","Settings"] {
                 button {class:if current_page==item{"nav-item selected"}else{"nav-item"},"data-section":item,
                     "aria-current":if current_page==item {Some("page")} else {None},onclick:move |_|onnavigate.call(item),
-                    span {class:"nav-symbol","aria-hidden":"true",if item=="Live"{"▷"}else if item=="Settings"{"⚙"}else{"▦"}}
+                    span {class:"nav-symbol","aria-hidden":"true",if item=="Live"{"▷"}else if item=="Relay"{"⇄"}else if item=="Settings"{"⚙"}else{"▦"}}
                     span {class:"nav-label",{tr(item)}}
                 }
             }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn BroadcastChat(docked: bool) -> Element {
+    rsx! {
+        if docked {
+            aside {class:"live-chat-sidebar","aria-label":tr("Broadcast chat"),crate::interaction::ChatPanel {}}
         }
     }
 }
@@ -186,6 +279,13 @@ pub(crate) fn GeneralSettings(
                 button {class:"effect-button","aria-pressed":effects().to_string(),onclick:move |_|effects.set(!effects()),if effects(){{tr("Sparks: on")}}else{{tr("Sparks: off")}}}
             }
         }
+        section {class:"panel",
+            div {class:"panel-heading",h2 {{tr("About Acheflow")}}}
+            div {class:"padded",
+                p {{trf("Version {0}", &[&APP_VERSION])}}
+                p {a {class:"about-project-link",href:PROJECT_REPOSITORY,target:"_blank",rel:"noopener noreferrer",{tr("Acheflow on GitHub")}}}
+            }
+        }
         }
         if section()=="Access" {crate::server_access::Panel {project}}
         if section()=="Logs" {crate::diagnostics::LogsPanel {project}}
@@ -242,13 +342,14 @@ mod tests {
                 div {class:"app",lang:"ru",
                     aside {class:"sidebar",
                         SidebarNavigation {
-                            current_page:"Overview",onnavigate:move |_|{}
+                            mode:BroadcastMode::Relay,active:Some(BroadcastMode::Relay),
+                            current_page:"Overview",onchange:move |_|{},onnavigate:move |_|{}
                         }
                     }
                     div {class:"workspace", main {class:"content",
                         div {class:"stats",
                             Stat {title:tr("EXPECTED INPUTS"),value:"1",detail:tr("RTMP sources")}
-                            Stat {title:tr("SESSION"),value:tr("Running"),detail:tr("Media worker state"),status:true}
+                            Stat {title:tr("SESSION"),value:tr("Relay"),detail:tr("Media worker state"),status:true}
                         }
                         section {class:"panel",
                             div {class:"panel-heading",
@@ -282,7 +383,9 @@ mod tests {
             };
             let (sidebar, sidebar_size) = rect(".sidebar");
             let (workspace, _) = rect(".workspace");
-            let (nav, nav_size) = rect("[data-section='Extensions']");
+            let (nav, nav_size) = rect("[data-section='Relay']");
+            let (_, mode_size) = rect(".broadcast-mode-buttons button:last-child");
+            assert!(mode_size.height < 36., "mode label wraps at {width}px");
             let (stats, stats_size) = rect(".stats");
             let (status, status_size) = rect(".stat-status");
             let (heading, heading_size) = rect(".panel-heading");
@@ -369,5 +472,91 @@ mod tests {
                 "footer rows should have a positive height and gap: {connecting:?}"
             );
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod mode_navigation_tests {
+    use super::*;
+    use blitz_dom::{Document, DocumentConfig};
+    use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
+    use dioxus_native::DioxusDocument;
+    use std::{cell::Cell, rc::Rc};
+
+    type ActiveModeSignal = Rc<Cell<Option<Signal<Option<BroadcastMode>>>>>;
+
+    fn app() -> Element {
+        let control = consume_context::<ActiveModeSignal>();
+        let active = use_signal(|| None);
+        let mut preferred = use_signal(|| BroadcastMode::Live);
+        let mut page = use_signal(|| "Live");
+        control.set(Some(active));
+        let mode = active().unwrap_or(preferred());
+        rsx! {
+            SidebarNavigation {mode,active:active(),current_page:mode.visible_page(page()),
+                onchange:move|next:BroadcastMode|{preferred.set(next);page.set(next.page());},
+                onnavigate:move|next|page.set(next)}
+        }
+    }
+
+    #[tokio::test]
+    async fn sidebar_shows_one_mode_page_and_locks_switch_while_broadcasting() {
+        let running = ActiveModeSignal::default();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(app).with_root_context(running.clone()),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
+        assert!(!exists(&doc, "[data-section=Relay]"));
+
+        activate(&mut doc, "button[aria-label='Relay mode']");
+        assert!(exists(&doc, "[data-section=Relay][aria-current=page]"));
+        assert!(!exists(&doc, "[data-section=Live]"));
+
+        let mut active = running.get().unwrap();
+        active.set(Some(BroadcastMode::Live));
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
+        assert!(!exists(&doc, "[data-section=Relay]"));
+        assert!(exists(&doc, "button[aria-label='Relay mode'][disabled]"));
+    }
+
+    fn settle(doc: &mut DioxusDocument) {
+        while doc.poll(None) {}
+        doc.inner.borrow_mut().resolve(0.);
+    }
+
+    fn exists(doc: &DioxusDocument, selector: &str) -> bool {
+        doc.inner
+            .borrow()
+            .query_selector(selector)
+            .unwrap()
+            .is_some()
+    }
+
+    fn activate(doc: &mut DioxusDocument, selector: &str) {
+        let target = doc
+            .inner
+            .borrow()
+            .query_selector(selector)
+            .unwrap()
+            .unwrap();
+        doc.inner.borrow_mut().set_focus_to(target);
+        let mut event = BlitzKeyEvent {
+            key: Key::Named(NamedKey::Enter),
+            code: Code::Enter,
+            modifiers: Modifiers::empty(),
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: None,
+        };
+        doc.handle_ui_event(UiEvent::KeyDown(event.clone()));
+        event.state = KeyState::Released;
+        doc.handle_ui_event(UiEvent::KeyUp(event));
+        settle(doc);
     }
 }

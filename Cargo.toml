@@ -4,6 +4,7 @@ resolver = "3"
 
 [workspace.package]
 version = "0.1.7"
+repository = "https://github.com/StrelkaDev/acheflow"
 edition = "2024"
 publish = false
 

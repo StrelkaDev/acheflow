@@ -1,0 +1,790 @@
+use crate::localization::{tr, tr_text, trf};
+use crate::{
+    live::Choice, media::VideoEncoderPicker, project::Workspace, server_access,
+    server_settings::ActionButton,
+};
+use acheflow_media_api::{
+    MediaCapabilities,
+    access::Permission,
+    codec_label,
+    relay::{
+        MAX_RELAY_OUTPUTS, MAX_RELAY_ROUTES, RelayInput, RelayOutput, RelayPhase, RelayRoute,
+        RelayStatus, RelayTranscode, StartRelay,
+    },
+    workspace::{BitrateMode, OutputProtocol},
+};
+use dioxus_native::prelude::*;
+use reqwest::Method;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelayTab {
+    Settings,
+    Chat,
+    Interactive,
+}
+
+impl RelayTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::Chat => "Chat",
+            Self::Interactive => "Interactive",
+        }
+    }
+}
+
+#[component]
+pub(crate) fn Relay(
+    project: Signal<Workspace>,
+    visible: bool,
+    mut tab: Signal<RelayTab>,
+) -> Element {
+    let chat_docked = use_context::<crate::live_client::LiveClient>().chat_docked();
+    let sections = [RelayTab::Settings, RelayTab::Chat, RelayTab::Interactive];
+    rsx! {
+        div {class:"live-root",
+            nav {class:"subnav","aria-label":tr("Relay sections"),
+                for section in sections {
+                    ActionButton {class:if tab()==section {"selected"}else{""},pressed:tab()==section,
+                        aria_label:tr(section.label()),onclick:move |_|tab.set(section),{tr(section.label())}}
+                }
+            }
+            div {class:"live-pages",
+                for section in sections {
+                    {
+                        let selected = visible && tab()==section;
+                        rsx! {
+                            div {key:"{section.label()}",class:if selected {"tab-scroll active"}else{"tab-scroll"},
+                                "aria-hidden":(!selected).to_string(),"data-relay-section":section.label(),
+                                main {class:"live-content",
+                                    match section {
+                                        RelayTab::Settings => rsx! {RelaySettings {project,visible:selected}},
+                                        RelayTab::Chat => rsx! {crate::live::StandaloneChat {running:chat_docked}},
+                                        RelayTab::Interactive => rsx! {crate::interaction::InteractivePage {key:"{project.read().id}",relay_mode:true}},
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
+    let endpoint = use_memo(move || crate::media::server_url(&project.read(), "/api/relay"));
+    let identity = server_access::identity();
+    let allowed = server_access::allows(Permission::MediaManage);
+    let live_active = use_context::<crate::live_client::LiveClient>().live_active();
+    let server = endpoint();
+    let key = format!("{server:?}:{identity:?}");
+    rsx! {
+        div {class:"page-heading",div {
+            h1 {{tr("Relay")}}
+            p {{tr("Route each incoming stream to its own destinations.")}}
+        }}
+        if identity.is_none() {
+            p {role:"status",{tr("Connect and pair with a server to use Relay.")}}
+        } else if !allowed {
+            p {role:"status",{tr("Media management permission is required to use Relay.")}}
+        } else { match server {
+            Ok(endpoint) => rsx! {
+                div {key:"{key}",
+                    if visible { crate::live::ServerLoadPanel {} }
+                    RelayControls {endpoint,visible,live_active}
+                }
+            },
+            Err(message) => rsx! { p {role:"alert",{tr_text(&message)}} },
+        }}
+    }
+}
+
+type RelayCapabilities = Resource<Option<Result<MediaCapabilities, String>>>;
+
+#[component]
+fn RelayControls(endpoint: String, visible: bool, #[props(default)] live_active: bool) -> Element {
+    let live = try_consume_context::<crate::live_client::LiveClient>();
+    let mut drafts = use_signal(|| vec![0u32]);
+    let mut next_draft = use_signal(|| 1u32);
+    let mut status = use_signal(|| None::<RelayStatus>);
+    let mut connection = use_signal(|| None::<String>);
+    let mut command_error = use_signal(|| None::<String>);
+    let mut busy = use_signal(|| false);
+    let poll_endpoint = endpoint.clone();
+    use_resource(use_reactive((&visible,), move |(visible,)| {
+        let paused = !visible || busy();
+        let endpoint = poll_endpoint.clone();
+        async move {
+            if paused {
+                return;
+            }
+            let mut failures = 0u8;
+            loop {
+                match request(Method::GET, &endpoint, None).await {
+                    Ok(value) => {
+                        failures = 0;
+                        status.set(Some(value));
+                        if connection.peek().is_some() {
+                            connection.set(None);
+                        }
+                    }
+                    Err(message) => {
+                        failures = failures.saturating_add(1);
+                        connection.set(Some(message));
+                    }
+                }
+                crate::scene_preview::pause(crate::live_client::polling_delay(
+                    true, failures, 1500,
+                ))
+                .await;
+            }
+        }
+    }));
+    let media_endpoint = format!(
+        "{}/api/media/capabilities",
+        endpoint.trim_end_matches("/api/relay")
+    );
+    let capabilities = use_resource(use_reactive((&visible,), move |(visible,)| {
+        let endpoint = media_endpoint.clone();
+        async move {
+            if visible {
+                Some(server_access::get::<MediaCapabilities>(&endpoint).await)
+            } else {
+                None
+            }
+        }
+    }));
+    let submit = use_callback(
+        move |(method, suffix, body): (Method, String, Option<StartRelay>)| {
+            if *busy.peek() || connection.peek().is_some() {
+                return;
+            }
+            let endpoint = format!("{endpoint}{suffix}");
+            busy.set(true);
+            command_error.set(None);
+            spawn(async move {
+                match request(method, &endpoint, body).await {
+                    Ok(value) => status.set(Some(value)),
+                    Err(message) => command_error.set(Some(message)),
+                }
+                busy.set(false);
+                if let Some(mut live) = live {
+                    *live.status_refresh.write() += 1;
+                }
+            });
+        },
+    );
+    let current = status();
+    let routes = current.as_ref().map(|value| &value.routes);
+    let disabled = busy() || connection().is_some();
+    let start_blocked =
+        disabled || live_active || routes.is_none_or(|routes| routes.len() >= MAX_RELAY_ROUTES);
+    let bind = current.as_ref().map(|value| value.srt_bind);
+    rsx! {
+        div {class:"row",
+            ActionButton {id:"relay-add-source",disabled:drafts.read().len()>=MAX_RELAY_ROUTES,onclick:move |_|{
+                let id=*next_draft.peek();
+                next_draft.set(id+1);
+                drafts.write().push(id);
+            },{tr("Add source")}}
+            if routes.is_some_and(|routes| routes.len()>1) {
+                ActionButton {class:"stop-button",disabled,onclick:move |_|submit.call((Method::DELETE,String::new(),None)),
+                    {tr("Stop all routes")}}
+            }
+            if live_active { span {role:"status",class:"form-help",{tr("Stop the Live program in Studio to start Relay.")}} }
+            if current.is_none() && connection.read().is_none() { span {role:"status",class:"form-help",{tr("Checking server…")}} }
+        }
+        if let Some(message)=connection() { p {role:"alert",class:"field-error",{tr_text(&message)}} }
+        if let Some(message)=command_error() { p {role:"alert",class:"field-error",{tr_text(&message)}} }
+        if let Some(routes) = routes {
+            for route in routes {
+                ActiveRoute {key:"{route.input.path()}-{route.port}",route:route.clone(),bind,disabled,
+                    onstop:move|(input,port):(RelayInput,u16)|submit.call((Method::DELETE,format!("/{}/{port}",input.path()),None))}
+            }
+        }
+        for id in drafts() {
+            RouteEditor {key:"{id}",id,capabilities,bind,
+                active_inputs:routes.into_iter().flatten().map(|route|(route.input,route.port)).collect::<Vec<_>>(),
+                busy:busy(),start_blocked,removable:drafts.read().len()>1,
+                onstart:move|body|submit.call((Method::POST,String::new(),Some(body))),
+                onremove:move |_|drafts.write().retain(|draft|*draft!=id)}
+        }
+    }
+}
+
+#[component]
+fn ActiveRoute(
+    route: RelayRoute,
+    bind: Option<std::net::IpAddr>,
+    disabled: bool,
+    onstop: EventHandler<(RelayInput, u16)>,
+) -> Element {
+    let phase = match route.phase {
+        RelayPhase::WaitingForSource => "Waiting for source",
+        RelayPhase::Forwarding if route.outputs.len() > 1 => "Receiving source",
+        RelayPhase::Forwarding => "Forwarding",
+        RelayPhase::Retrying => "Retrying",
+    };
+    let protocol = route.input.path().to_ascii_uppercase();
+    rsx! {
+        section {class:"panel relay-route",
+            div {class:"panel-heading",
+                h2 {{trf("{0} source · Port {1}", &[&protocol, &route.port])}}
+                span {class:"badge",role:"status",{tr(phase)}}
+                ActionButton {class:"stop-button",disabled,onclick:move |_|onstop.call((route.input,route.port)),{tr("Stop route")}}
+            }
+            div {class:"form-grid",
+                div {class:"field",{publisher_details(route.input,Some(route.port),bind)}}
+                div {class:"field",h3 {{tr("Outputs")}}
+                    for (index,output) in route.outputs.iter().enumerate() {
+                        div {class:"field",key:"{index}",
+                            p {class:"readonly-field","{output.destination}"}
+                            if let Some(profile)=&output.transcode {
+                                p {class:"form-help",{trf("{0} · {1} × {2} · {3} FPS · {4} kbps · {5}", &[&codec_label(&profile.codec), &profile.resolution.width, &profile.resolution.height, &profile.fps, &profile.bitrate_kbps, &profile.bitrate_mode.label()])}}
+                            } else { p {class:"form-help",{tr("Stream copy")}} }
+                        }
+                    }
+                    if route.phase==RelayPhase::Retrying {
+                        p {class:"form-help",{tr("The relay will listen again. Check the publisher and destinations if it keeps retrying.")}}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct OutputDraft {
+    id: u32,
+    destination: Signal<String>,
+    enabled: Signal<bool>,
+    transcode: Signal<RelayTranscode>,
+}
+
+impl OutputDraft {
+    fn new(id: u32) -> Self {
+        Self {
+            id,
+            destination: Signal::new(String::new()),
+            enabled: Signal::new(false),
+            transcode: Signal::new(RelayTranscode::default()),
+        }
+    }
+
+    fn protocol(&self) -> OutputProtocol {
+        if self.destination.read().trim().starts_with("srt://") {
+            OutputProtocol::Srt
+        } else {
+            OutputProtocol::Rtmp
+        }
+    }
+
+    fn valid(&self, caps: Option<&MediaCapabilities>) -> bool {
+        !self.destination.read().trim().is_empty()
+            && (!*self.enabled.read() || {
+                let profile = self.transcode.read();
+                profile.validate().is_ok()
+                    && caps.is_some_and(|caps| {
+                        caps.output_codecs(self.protocol()).contains(&profile.codec)
+                            && caps
+                                .resolve_video_encoder(&profile.codec, profile.encoder.as_deref())
+                                .is_ok()
+                    })
+            })
+    }
+
+    fn request(&self) -> RelayOutput {
+        RelayOutput {
+            destination: self.destination.peek().trim().to_owned(),
+            transcode: self.enabled.peek().then(|| self.transcode.peek().clone()),
+        }
+    }
+}
+
+#[component]
+fn RouteEditor(
+    id: u32,
+    capabilities: RelayCapabilities,
+    bind: Option<std::net::IpAddr>,
+    active_inputs: Vec<(RelayInput, u16)>,
+    busy: bool,
+    start_blocked: bool,
+    removable: bool,
+    onstart: EventHandler<StartRelay>,
+    onremove: EventHandler<()>,
+) -> Element {
+    let mut input = use_signal(|| RelayInput::Rtmp);
+    let mut port = use_signal(|| (1936 + id % 1000).to_string());
+    let mut passphrase = use_signal(String::new);
+    let mut outputs = use_signal(|| vec![OutputDraft::new(0)]);
+    let mut next_output = use_signal(|| 1u32);
+    let available = capabilities.read();
+    let caps = available
+        .as_ref()
+        .and_then(Option::as_ref)
+        .and_then(|result| result.as_ref().ok());
+    let port_number = port().parse::<u16>().ok().filter(|port| *port > 0);
+    let is_srt = input() == RelayInput::Srt;
+    let valid_source =
+        port_number.is_some() && (!is_srt || (10..=79).contains(&passphrase.read().len()));
+    let valid_outputs = outputs.read().iter().all(|output| output.valid(caps));
+    let active = port_number.is_some_and(|port| active_inputs.contains(&(input(), port)));
+    let suffix = id + 1;
+    rsx! {
+        section {class:"panel relay-route",
+            div {class:"panel-heading",h2 {{trf("Source {0}", &[&suffix])}}
+                if removable && !active {ActionButton {disabled:busy,onclick:onremove,{tr("Remove source")}}}
+            }
+            if active {
+                p {class:"padded form-help",{tr("This input is running. Stop its route to edit this setup.")}}
+            } else {
+                div {class:"form-grid",
+                    div {class:"field",
+                        Choice {label:tr("Protocol"),value:input().path(),
+                            choices:vec!["RTMP · on this server".into(),"SRT · encrypted".into()],localize_options:true,
+                            values:Some(vec!["rtmp".into(),"srt".into()]),disabled:busy,
+                            change:move|value:String|input.set(if value=="srt" {RelayInput::Srt}else{RelayInput::Rtmp})}
+                        label {class:"field",span {{tr("Listen port")}}
+                            input {r#type:"text",inputmode:"numeric",maxlength:5,value:port(),disabled:busy,oninput:move|event|port.set(event.value())}
+                        }
+                        if is_srt {
+                            label {class:"field",span {{tr("SRT passphrase")}}
+                                input {r#type:"password",autocomplete:"off",maxlength:79,value:passphrase(),disabled:busy,oninput:move|event|passphrase.set(event.value())}
+                            }
+                            p {class:"form-help",{tr("Use 10–79 letters, digits or these symbols: - _ . ~")}}
+                        }
+                        {publisher_details(input(),port_number,bind)}
+                    }
+                    div {class:"field",
+                        for (index,output) in outputs().into_iter().enumerate() {
+                            OutputEditor {key:"{output.id}",number:index+1,output,capabilities,busy,removable:outputs.read().len()>1,
+                                onremove:move |_|outputs.write().retain(|draft|draft.id!=output.id)}
+                        }
+                        ActionButton {id:format!("relay-add-output-{id}"),disabled:busy||outputs.read().len()>=MAX_RELAY_OUTPUTS,onclick:move |_|{
+                            let id=*next_output.peek();
+                            next_output.set(id+1);
+                            outputs.write().push(OutputDraft::new(id));
+                        },{tr("Add output")}}
+                    }
+                }
+                div {class:"padded row",
+                    ActionButton {class:"primary",disabled:start_blocked||!valid_source||!valid_outputs,onclick:move |_|{
+                        if let Some(port)=port_number {
+                            onstart.call(StartRelay {
+                                input:*input.peek(),port,
+                                passphrase:if is_srt {passphrase.peek().clone()}else{String::new()},
+                                outputs:outputs.peek().iter().map(OutputDraft::request).collect(),
+                            });
+                        }
+                    },{tr("Start route")}}
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn OutputEditor(
+    number: usize,
+    output: OutputDraft,
+    capabilities: RelayCapabilities,
+    busy: bool,
+    removable: bool,
+    onremove: EventHandler<()>,
+) -> Element {
+    let OutputDraft {
+        mut destination,
+        mut enabled,
+        transcode,
+        ..
+    } = output;
+    let available = capabilities.read();
+    let available = available.as_ref().and_then(Option::as_ref);
+    let caps = available.and_then(|result| result.as_ref().ok());
+    let mut toggle = move || {
+        let checked = *enabled.peek();
+        enabled.set(!checked);
+    };
+    rsx! {
+        div {class:"field relay-output",role:"group","aria-label":trf("Output {0}", &[&number]),
+            div {class:"row",h3 {{trf("Output {0}", &[&number])}}
+                if removable {ActionButton {disabled:busy,onclick:onremove,{tr("Remove output")}}}
+            }
+            label {class:"field",span {{tr("Destination URL")}}
+                input {r#type:"password",autocomplete:"off",spellcheck:"false",maxlength:4096,placeholder:"rtmps://server/app/stream-key",
+                    value:destination(),disabled:busy,oninput:move|event|destination.set(event.value())}
+            }
+            button {r#type:"button",class:"relay-transcode-toggle",role:"checkbox",
+                "aria-checked":enabled().to_string(),disabled:busy,
+                onclick:move |_|toggle(),
+                onkeydown:move |event| {
+                    if !busy && !event.is_auto_repeating() && (event.key()==Key::Named(NamedKey::Enter) || event.key()==Key::Character(" ".into())) {
+                        event.prevent_default();
+                        toggle();
+                    }
+                },
+                span {class:"relay-checkbox","aria-hidden":"true",if enabled() {"✓"}}
+                {tr("Transcode output")}
+            }
+            if enabled() {
+                if let Some(caps)=caps {
+                    TranscodeFields {profile:transcode,protocol:output.protocol(),capabilities:caps.clone(),disabled:busy}
+                } else if let Some(Err(message))=available {
+                    p {class:"field-error",role:"alert",{tr_text(message)}}
+                } else {
+                    p {class:"form-help",role:"status",{tr("Loading encoders…")}}
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TranscodeFields(
+    mut profile: Signal<RelayTranscode>,
+    protocol: OutputProtocol,
+    capabilities: MediaCapabilities,
+    disabled: bool,
+) -> Element {
+    let current = profile.read();
+    rsx! {
+        VideoEncoderPicker {codec:current.codec.clone(),encoder:current.encoder.clone(),protocol,
+            capabilities:Some(capabilities),disabled,onchange:move|(codec,encoder)|{
+                let mut profile = profile.write();
+                profile.codec = codec;
+                profile.encoder = encoder;
+            }}
+        div {class:"relay-number-row",
+            TranscodeNumber {label:tr("Width"),value:current.resolution.width,disabled,onchange:move|value| profile.write().resolution.width=value}
+            TranscodeNumber {label:tr("Height"),value:current.resolution.height,disabled,onchange:move|value| profile.write().resolution.height=value}
+            TranscodeNumber {label:"FPS",value:current.fps,disabled,onchange:move|value| profile.write().fps=value}
+        }
+        Choice {label:tr("Rate control"),value:current.bitrate_mode.label(),
+            choices:vec!["CBR".into(),"VBR".into()],disabled,
+            change:move|value:String|profile.write().bitrate_mode=if value=="CBR" {BitrateMode::Cbr}else{BitrateMode::Vbr}}
+        div {class:"relay-number-row",
+            TranscodeNumber {label:tr("Video bitrate (kbps)"),value:current.bitrate_kbps,disabled,onchange:move|value| profile.write().bitrate_kbps=value}
+            TranscodeNumber {label:tr("Keyframe interval (s)"),value:current.keyframe_interval_secs,disabled,onchange:move|value| profile.write().keyframe_interval_secs=value}
+            TranscodeNumber {label:tr("AAC bitrate (kbps)"),value:current.audio_bitrate_kbps,disabled,onchange:move|value| profile.write().audio_bitrate_kbps=value}
+        }
+        if let Err(message) = current.validate() {
+            p {class:"field-error",role:"status",{tr_text(message)}}
+        }
+    }
+}
+
+#[component]
+fn TranscodeNumber(
+    label: &'static str,
+    value: u32,
+    disabled: bool,
+    onchange: EventHandler<u32>,
+) -> Element {
+    rsx! {
+        label {class:"field",span {"{label}"}
+            input {r#type:"text",inputmode:"numeric",pattern:"[0-9]*",maxlength:6,
+                value:if value==0 {String::new()}else{value.to_string()},disabled,
+                oninput:move|event|onchange.call(event.value().parse().unwrap_or(0))}
+        }
+    }
+}
+
+fn publisher_details(
+    input: RelayInput,
+    port: Option<u16>,
+    bind: Option<std::net::IpAddr>,
+) -> Element {
+    let Some(port) = port else {
+        return VNode::empty();
+    };
+    match input {
+        RelayInput::Rtmp => rsx! {
+            p {class:"readonly-field","rtmp://127.0.0.1:{port}/live"}
+            p {class:"form-help",{tr("On the server machine, use this address and enter relay as the stream key.")}}
+        },
+        RelayInput::Srt => {
+            let loopback = bind.is_some_and(|address| address.is_loopback());
+            let host = bind
+                .filter(|address| !address.is_unspecified())
+                .map(|address| std::net::SocketAddr::new(address, port).to_string())
+                .unwrap_or_else(|| format!("SERVER-HOST:{port}"));
+            rsx! {
+                p {class:"readonly-field","srt://{host}?mode=caller"}
+                p {class:"form-help",{tr("In OBS, append &pbkeylen=16&passphrase=YOUR-PASSPHRASE to the address.")}}
+                if loopback {
+                    p {class:"form-help",{tr("The server is listening on loopback. For a remote publisher, set the server’s RTMP bind address to a network interface.")}}
+                }
+            }
+        }
+    }
+}
+
+async fn request(
+    method: Method,
+    endpoint: &str,
+    body: Option<StartRelay>,
+) -> Result<RelayStatus, String> {
+    let mut request =
+        server_access::request(method, endpoint)?.timeout(std::time::Duration::from_secs(10));
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "Cannot reach the relay server.")?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err("This server version does not support Relay.".into());
+    }
+    if !status.is_success() {
+        let message = response
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|value| {
+                value["error"]
+                    .as_str()
+                    .or_else(|| value["error"]["message"].as_str())
+                    .map(str::to_owned)
+            });
+        return Err(message.unwrap_or_else(|| trf("Relay request failed ({0}).", &[&status])));
+    }
+    response
+        .json()
+        .await
+        .map_err(|_| "Invalid relay response.".into())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use blitz_dom::{Document, DocumentConfig};
+    use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
+    use dioxus_native::DioxusDocument;
+    use std::{cell::Cell, net::Ipv4Addr, rc::Rc, time::Duration};
+
+    struct Harness {
+        endpoint: String,
+        visible: Cell<Option<Signal<bool>>>,
+    }
+
+    fn app() -> Element {
+        let harness = consume_context::<Rc<Harness>>();
+        let visible = use_signal(|| false);
+        harness.visible.set(Some(visible));
+        rsx! { RelayControls { endpoint:harness.endpoint.clone(),visible:visible() }}
+    }
+
+    fn activate(doc: &mut DioxusDocument, selector: &str) {
+        let target = doc
+            .inner
+            .borrow()
+            .query_selector(selector)
+            .unwrap()
+            .unwrap();
+        doc.inner.borrow_mut().resolve(0.);
+        doc.inner.borrow_mut().set_focus_to(target);
+        let mut event = BlitzKeyEvent {
+            key: Key::Named(NamedKey::Enter),
+            code: Code::Enter,
+            modifiers: Modifiers::empty(),
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: None,
+        };
+        doc.handle_ui_event(UiEvent::KeyDown(event.clone()));
+        event.state = KeyState::Released;
+        doc.handle_ui_event(UiEvent::KeyUp(event));
+        while doc.poll(None) {}
+    }
+
+    #[tokio::test]
+    async fn relay_loads_status_and_reveals_transcode_settings_on_request() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/api/relay", listener.local_addr().unwrap());
+        let harness = Rc::new(Harness {
+            endpoint,
+            visible: Cell::new(None),
+        });
+        let (seen, mut polls) = tokio::sync::mpsc::unbounded_channel();
+        let (send, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let server = axum::Router::new().route(
+            "/api/relay",
+            axum::routing::get(move || {
+                let _ = seen.send(());
+                async {
+                    axum::Json(RelayStatus {
+                        routes: Vec::new(),
+                        srt_bind: Ipv4Addr::LOCALHOST.into(),
+                    })
+                }
+            })
+            .post(move |axum::Json(request): axum::Json<StartRelay>| {
+                let _ = send.send(request);
+                async {
+                    axum::Json(RelayStatus {
+                        routes: Vec::new(),
+                        srt_bind: Ipv4Addr::LOCALHOST.into(),
+                    })
+                }
+            }),
+        );
+        let server = server.route(
+            "/api/media/capabilities",
+            axum::routing::get(|| async {
+                axum::Json(MediaCapabilities {
+                    available: true,
+                    rtmp_output: true,
+                    flv_muxer: true,
+                    encoders: [("libx264", false), ("h264_videotoolbox", true)]
+                        .map(|(name, hardware)| acheflow_media_api::Encoder {
+                            name: name.into(),
+                            codec: "h264".into(),
+                            description: String::new(),
+                            media_type: acheflow_media_api::MediaType::Video,
+                            hardware,
+                            experimental: false,
+                            accepts_yuv420p: Some(true),
+                        })
+                        .to_vec(),
+                    ..Default::default()
+                })
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(app).with_root_context(harness.clone()),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        while doc.poll(None) {}
+        assert!(polls.try_recv().is_err());
+        harness.visible.get().unwrap().set(true);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                while doc.poll(None) {}
+                if polls.try_recv().is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("opening Relay should start polling");
+        assert!(
+            doc.inner
+                .borrow()
+                .query_selector("input[type=password]")
+                .unwrap()
+                .is_some()
+        );
+
+        let codec = "[aria-label='Video codec']";
+        let checkbox = "[role=checkbox][aria-checked=false]";
+        assert!(doc.inner.borrow().query_selector(codec).unwrap().is_none());
+        activate(&mut doc, "#relay-add-output-0");
+        activate(&mut doc, "#relay-add-source");
+        assert!(
+            doc.inner
+                .borrow()
+                .query_selector("#relay-add-output-1")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            doc.inner
+                .borrow()
+                .root_element()
+                .outer_html()
+                .matches("Destination URL")
+                .count(),
+            3
+        );
+        activate(&mut doc, checkbox);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                while doc.poll(None) {}
+                if doc.inner.borrow().query_selector(codec).unwrap().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("enabling transcoding should show the codec settings");
+        assert!(
+            doc.inner
+                .borrow()
+                .root_element()
+                .outer_html()
+                .contains("libx264")
+        );
+
+        let hardware = "button[aria-label='Hardware']";
+        let software = "button[aria-label='Software (CPU)']";
+        let selected = |doc: &DioxusDocument, selector: &str| {
+            doc.inner
+                .borrow()
+                .query_selector(&format!("{selector}[aria-pressed=true]"))
+                .unwrap()
+                .is_some()
+        };
+        assert!(selected(&doc, software));
+        activate(&mut doc, hardware);
+        assert!(selected(&doc, hardware));
+        assert!(selected(&doc, "button[aria-label='h264_videotoolbox']"));
+        assert!(
+            doc.inner
+                .borrow()
+                .query_selector("button[aria-label=libx264]")
+                .unwrap()
+                .is_none()
+        );
+        activate(&mut doc, software);
+        assert!(selected(&doc, "button[aria-label=libx264]"));
+        activate(&mut doc, hardware);
+
+        for index in 1..=2 {
+            let selector = format!("[aria-label='Output {index}'] input[type=password]");
+            let id = doc
+                .inner
+                .borrow()
+                .query_selector(&selector)
+                .unwrap()
+                .unwrap();
+            doc.inner.borrow_mut().resolve(0.);
+            doc.inner.borrow_mut().set_focus_to(id);
+            doc.handle_ui_event(UiEvent::Paste(format!(
+                "rtmp://receiver.example/live/destination-{index}"
+            )));
+            while doc.poll(None) {}
+        }
+        activate(&mut doc, "section.relay-route button.primary");
+        let body = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                while doc.poll(None) {}
+                if let Ok(request) = commands.try_recv() {
+                    break request;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("starting a route should submit its encoder selections");
+        assert_eq!(
+            body.outputs[0]
+                .transcode
+                .as_ref()
+                .and_then(|profile| profile.encoder.as_deref()),
+            Some("h264_videotoolbox")
+        );
+        assert!(body.outputs[1].transcode.is_none());
+        server.abort();
+    }
+}

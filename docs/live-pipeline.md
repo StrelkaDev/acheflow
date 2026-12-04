@@ -17,6 +17,46 @@ Conflicting edits preserve the draft for explicit resolution. Read-only viewers
 receive a display projection without stream keys or transport URLs. See
 [settings persistence](settings-persistence.md#conflicts-and-reconnects).
 
+## Relay
+
+Select **Relay mode** in the sidebar and open **Relay / Settings**. Add a source
+for each publisher and choose the destinations that receive it. Each source has
+its own listen port. The default **Stream copy** mode preserves the compressed
+streams.
+The server sends FLV over RTMP(S) or MPEG-TS over SRT. The destination must
+support the codecs and tracks it receives.
+
+1. Choose **RTMP** for a publisher running on the server machine, or **SRT**
+   for an encrypted publisher. Use a free listen port. SRT binds to the same
+   interface as the server's RTMP ingest and requires a shared passphrase. In
+   OBS, append `&pbkeylen=16&passphrase=YOUR-PASSPHRASE` to the SRT source URL.
+2. Use **Add output** to add the destinations for that source. Enter each full
+   RTMP(S) publish URL including its stream key, or an SRT receiver URL with a
+   UDP port. The relay connects as an SRT caller.
+3. Enable **Transcode output** when the destination needs a different codec,
+   resolution, frame rate or bitrate. Choose **Software (CPU)** or **Hardware**
+   and a server encoder, then set rate control, keyframe interval and AAC bitrate.
+4. Select **Start route**, then publish to the displayed source address. Use
+   **Add source** to configure another input with its own outputs. **Stop route**
+   closes that listener and its outgoing connections. **Stop all routes** frees
+   the server to start Live.
+
+The sidebar shows the selected mode’s page. While a Relay route or Live program
+is running, including a Live program preview, stop it before switching modes.
+The **Chat** tab uses the workspace’s connected channels and permissions. During
+an active broadcast, chat appears in the sidebar. **Interactive** shows polls,
+donations and extension actions that work without a scene.
+
+Relay runs on the selected server and keeps running when you switch tabs or close
+the client. It restarts its listener after a source disconnect, so a publisher
+can reconnect. Up to eight sources and eight destinations per source can be
+configured. Simultaneous publishers should use distinct destination stream keys.
+Relay requires media management permission. The **Server load** panel shows
+the last 60 seconds of CPU, RAM and available GPU metrics for the whole server.
+Starting a route starts the shared sampler even when no client is polling.
+The form keeps the credentials for the current client session. Restarting the
+server clears the relay.
+
 ## User flow
 
 1. In **Live / Sources**, choose **Add source**, then add an RTMP stream, SRT
@@ -104,7 +144,7 @@ If Studio loses contact with the server, it keeps the last confirmed program
 and output status visible with the time of that update. Start, stop, restart
 and scene-take controls wait for the server's current status. Studio also
 refreshes the status when one of those commands returns an unknown result.
-Studio and Overview show up to 60 seconds of CPU, RAM and GPU history.
+Studio, Overview and Relay show up to 60 seconds of CPU, RAM and GPU history.
 CPU and RAM normally sample every 250 ms. Device metrics sample about once
 per second when available:
 
@@ -473,7 +513,7 @@ The clock correction in Studio is a PTS-derived estimate. The marker probe measu
 end-to-end offset. See [sustained A/V timing](development.md#sustained-av-timing).
 
 With Studio, Mixer or Sources open, the client requests media telemetry up to
-ten times per second. Overview requests load updates four times per second.
+ten times per second. Overview and Relay request load updates four times per second.
 The telemetry response carries levels, render timing and new load samples.
 Unchanged load samples stay in the client graph history. Media status refreshes
 separately, about once per second in the foreground.

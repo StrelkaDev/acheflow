@@ -228,7 +228,7 @@ fn delivery_symbol(state: &str) -> &'static str {
 }
 
 #[component]
-pub fn InteractivePage() -> Element {
+pub fn InteractivePage(#[props(default)] relay_mode: bool) -> Element {
     let client = use_context::<ControlClient>();
     let mut channel = use_signal(String::new);
     let mut question = use_signal(String::new);
@@ -252,18 +252,33 @@ pub fn InteractivePage() -> Element {
     };
     let poll_target = target.clone();
     rsx! {
-        div{class:"page-heading",div{h1{{tr("Interactive")}}p{{tr("Polls and viewer interactions with your scenes.")}}}}
+        div{class:"page-heading",div{h1{{tr("Interactive")}}p{if relay_mode {{tr("Polls and viewer activity from connected channels.")}}else{{tr("Polls and viewer interactions with your scenes.")}}}}}
         Notice{}
         div{class:"interaction-channel",
             crate::live::Choice{label:tr("Channel"),value:target.clone(),choices:std::iter::once("All channels".to_owned()).chain(channels.iter().map(|key|state.channels.iter().find(|c|c.key()==*key).map(|c|c.label.clone()).unwrap_or_else(||key.clone()))).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(channels.iter().cloned()).collect::<Vec<_>>()),change:move |id|channel.set(id)}
-            if channels.is_empty(){p{class:"form-help",{tr("Connect a channel in Extensions to start polls and configure commands.")}}}
+            if channels.is_empty(){p{class:"form-help",if relay_mode {{tr("Connect a channel in Extensions to start polls.")}}else{{tr("Connect a channel in Extensions to start polls and configure commands.")}}}}
         }
         div{class:"interaction-grid",
                 section{class:"panel",div{class:"panel-heading",h2{{tr("Polls")}}}
                     div{class:"padded",label{class:"field",span{{tr("Question")}}input{value:"{question}",maxlength:500,oninput:move|e|question.set(e.value())}}label{class:"field",span{{tr("Options, separated by ;")}}input{value:"{options}",oninput:move|e|options.set(e.value())}}button{disabled:(client.busy)() || channels.is_empty() || question().trim().is_empty(),onclick:move |_|client.command(ControlAction::CreatePoll{poll:PollRequest{question:question(),options:options().split(';').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect::<Vec<_>>(),channels:if poll_target.is_empty(){vec![]}else{vec![poll_target.clone()]},duration_seconds:60}}),{tr("Start 60-second poll")}}p{class:"form-help",{tr("Results are updated by the selected extensions.")}}}
                     for poll in state.polls.iter().rev().take(5).cloned(){div{class:"poll-result",strong{"{poll.question}"}for (index,option) in poll.options.iter().enumerate(){p{"{index+1}. {option} — {poll.votes[index]}"}}for target in poll.targets.clone() {p{class:"form-help","{target.channel}: "{tr_text(&target.state)}}if let Some(error)=target.error{p{class:"field-error",{tr_text(&error)}}}}if !poll.closed && poll.targets.iter().any(|t| t.state!="closing"){div{class:"row",button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:false}),{tr("Close")}}button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:true}),{tr("Cancel")}}}}else{p{class:"form-help",if !poll.closed{{tr("Collecting final results…")}}else if poll.cancelled{{tr("Cancelled")}}else{{tr("Closed")}}}}}}
                 }
-            CommandEditor{channel:state.channels.iter().find(|c|c.capabilities.iter().any(|s|s=="chat.send")).map(|c|c.key()).unwrap_or_default()}
+            if relay_mode {
+                if state.interactions.iter().any(|interaction| interaction.action.is_none()) {
+                    section {class:"panel",
+                        div {class:"panel-heading",h2 {{tr("Interactions")}}}
+                        div {class:"padded",
+                            {interaction_triggers(
+                                client,
+                                state.interactions.iter().filter(|interaction| interaction.action.is_none()).cloned(),
+                                &state.extensions,
+                            )}
+                        }
+                    }
+                }
+            } else {
+                CommandEditor{channel:state.channels.iter().find(|c|c.capabilities.iter().any(|s|s=="chat.send")).map(|c|c.key()).unwrap_or_default()}
+            }
             section{class:"panel",div{class:"panel-heading",h2{{tr("Donations")}}}div{class:"padded",if state.donations.is_empty(){p{class:"form-help",{tr("Incoming donations appear here.")}}}for donation in state.donations.iter().rev(){div{class:"row",strong{"{donation.display_name}"}span{"{money(donation.amount_minor,donation.decimal_places)} {donation.currency}"}span{"{donation.message}"}}}}}
         }
     }
@@ -321,10 +336,33 @@ fn CommandEditor(channel: String) -> Element {
         button{disabled:channel.is_empty() || object_id==0 || (client.busy)(),onclick:move |_|client.command(ControlAction::SetCommand{command:CommandRule{name:name(),channel:channel.clone(),roles:if role().is_empty(){vec![]}else{vec![role()]},cooldown_ms:5000,scene_id,object_id,rotation:[0.,45.,0.],enabled:true}}),{tr("Bind to 45° Y rotation")}}
         crate::live::Choice{label:tr("Interaction"),value:interaction_key.clone(),choices:std::iter::once("New interaction".into()).chain(state.interactions.iter().map(|i|i.label.clone())).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(state.interactions.iter().map(|i|i.id.clone())).collect::<Vec<_>>()),change:move|id|interaction_id.set(id)}
         button{disabled:object_id==0 || (client.busy)(),onclick:move |_|client.command(ControlAction::SetInteraction{interaction:acheflow_extension_api::integration::Interaction {id:if interaction_key.is_empty(){name()}else{interaction_key.clone()},label:interaction_label.clone(),action:Some(acheflow_extension_api::integration::SceneAction {scene_id,object_id,rotation:[0.,45.,0.]}),enabled:true}}),{tr("Save interaction binding")}}
-        for interaction in state.interactions.clone(){div{class:"row",span{"{interaction.label}"}button{disabled:!interaction.enabled || interaction.id.split_once(':').is_some_and(|(origin,_)| origin!="acheflow" && !state.extensions.iter().any(|e| e.id==origin && !matches!(e.state.as_str(),"stopped"|"failed"))) || (client.busy)(),onclick:move |_|client.command(ControlAction::TriggerInteraction{id:interaction.id.clone()}),{tr("Trigger")}}}}
+        {interaction_triggers(client,state.interactions,&state.extensions)}
         p{class:"form-help",{tr("Five-second cooldown. Select a 3D object to enable the binding.")}}
         for rule in state.commands.clone(){div{class:"row command-row",span{"!{rule.name}"}button{onclick:{let mut rule=rule.clone();rule.enabled = !rule.enabled;move |_|client.command(ControlAction::SetCommand{command:rule.clone()})},if rule.enabled{{tr("Disable")}}else{{tr("Enable")}}}}}
     }}}
+}
+
+fn interaction_triggers(
+    client: ControlClient,
+    interactions: impl IntoIterator<Item = acheflow_extension_api::integration::Interaction>,
+    extensions: &[acheflow_media_api::control::ExtensionStatus],
+) -> Element {
+    rsx! {
+        for interaction in interactions {
+            {
+                let inactive = interaction.id.split_once(':').is_some_and(|(origin,_)| {
+                    origin!="acheflow" && !extensions.iter().any(|extension| {
+                        extension.id==origin && !matches!(extension.state.as_str(),"stopped"|"failed")
+                    })
+                });
+                rsx! {div {class:"row",key:"{interaction.id}",
+                    span {"{interaction.label}"}
+                    button {disabled:!interaction.enabled||inactive||(client.busy)(),
+                        onclick:move |_|client.command(ControlAction::TriggerInteraction {id:interaction.id.clone()}),{tr("Trigger")}}
+                }}
+            }
+        }
+    }
 }
 
 #[component]

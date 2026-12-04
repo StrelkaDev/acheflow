@@ -322,6 +322,12 @@ async fn authorize(
         (&Method::POST, path) if path.starts_with("/api/access/personal-send/") => {
             principal.allows(P::ChatSend)
         }
+        (&Method::GET | &Method::POST | &Method::DELETE, "/api/relay") => {
+            principal.allows(P::MediaManage)
+        }
+        (&Method::DELETE, path) if path.starts_with("/api/relay/") => {
+            principal.allows(P::MediaManage)
+        }
         (&Method::GET, "/api/workspace") => true,
         (
             &Method::POST,

@@ -542,6 +542,8 @@ pub struct RestartOutputRequest {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveStatus {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay_active: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_output_supported: bool,
     #[serde(default)]
     pub activated: bool,

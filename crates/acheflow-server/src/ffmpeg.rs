@@ -129,7 +129,7 @@ async fn output(executable: &std::path::Path, args: &[&str]) -> Result<String, S
     String::from_utf8(output.stdout).map_err(|e| format!("Invalid FFmpeg response: {e}"))
 }
 
-async fn scan(executable: &std::path::Path) -> Result<MediaCapabilities, String> {
+pub(crate) async fn scan(executable: &std::path::Path) -> Result<MediaCapabilities, String> {
     let version = output(executable, &["-version"]).await?;
     let version = version
         .lines()
