@@ -54,6 +54,9 @@ work is a Git task; do not restart implementation or a full feature workflow.
 
 ## Documentation
 
+- When changing the Acheflow workspace version, use the
+  [release-notes skill](.agents/skills/acheflow-release-notes/SKILL.md) and update
+  [release notes](docs/release-notes.md) in the same change.
 - Keep README focused on Acheflow as a content-creation studio, with streaming
   capabilities described at their actual implementation level.
 - Use `docs/README.md` as the guide index and `docs/roadmap.md` for unfinished work.

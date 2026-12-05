@@ -118,6 +118,7 @@ Start with the [documentation index](docs/README.md).
 
 | Topic | Guide |
 | --- | --- |
+| What's new in each version | [Release notes](docs/release-notes.md) |
 | Installation, source builds and launch commands | [Getting started](docs/getting-started.md) |
 | Sources, scenes, effects and broadcast outputs | [Live production](docs/live-pipeline.md) |
 | Audio tracks, mixing and meters | [Audio](docs/audio-capabilities.md) |

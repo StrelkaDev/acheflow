@@ -6,6 +6,7 @@ tree. [The roadmap](roadmap.md) separates unfinished work from available behavio
 
 ## Use Acheflow
 
+- [Release notes](release-notes.md) for user-facing changes by version.
 - [Getting started](getting-started.md): prerequisites, desktop/server/browser launch
   modes, custom ports, remote connections and the first broadcast.
 - [Desktop installation](desktop-installation.md): macOS apps, link registration,
