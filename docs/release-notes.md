@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.1.9 — 2026-12-05
+
+- Fixed a crash when pressing Tab or Shift+Tab after editing a text field in
+  the browser or desktop client.
+- Buttons now show a visible focus outline when reached with the keyboard.
+
 ## 0.1.8 — 2026-12-05
 
 - Added [Relay](live-pipeline.md#relay) for forwarding RTMP and SRT sources to

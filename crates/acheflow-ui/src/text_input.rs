@@ -442,13 +442,15 @@ mod tests {
     use std::cell::RefCell;
 
     fn fields() -> Element {
-        rsx! {div { id:"pane", style:"overflow:auto;width:280px;height:90px;",
+        rsx! {style {{include_str!("dashboard.css")}}
+        div { id:"pane", style:"overflow:auto;width:280px;height:90px;",
             input {id:"first",r#type:"text",value:"first",oninput:move |_|{}}
             div { "aria-hidden":"true", style:"visibility:hidden;height:180px;",
                 "Hidden field"
                 input {id:"hidden",r#type:"text",value:"hidden",oninput:move |_|{}}
             }
             input {id:"last",r#type:"text",value:"last",oninput:move |_|{}}
+            button {id:"save", "Save"}
         }}
     }
 
@@ -547,5 +549,13 @@ mod tests {
         assert_eq!(doc.get_focussed_node_id(), Some(first));
         assert_eq!(doc.get_node(pane).unwrap().scroll_offset().y, 0.);
         assert!(rect(&doc, first).is_some());
+
+        assert!(doc.set_focus_to(last));
+        assert!(advance_focus(&mut doc, last, false));
+        let save = doc.query_selector("#save").unwrap().unwrap();
+        assert_eq!(doc.get_focussed_node_id(), Some(save));
+        doc.resolve(0.);
+        let styles = doc.get_node(save).unwrap().primary_styles().unwrap();
+        assert_eq!(styles.get_outline().outline_width.0.to_f64_px(), 2.);
     }
 }

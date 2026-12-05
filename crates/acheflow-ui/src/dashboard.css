@@ -6,7 +6,8 @@ input[type="password"] { font-family:"Acheflow Secret Mask"; }
 button { cursor: pointer; border: 1px solid #303744; color: #cbd2df; background: #1c2330; border-radius: 6px; padding: 9px 14px; }
 button:hover { background: #293243; color: #ffffff; }
 input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-button:focus-visible, input:focus-visible, .readonly-field:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* Blitz supports :focus on buttons, but does not match :focus-visible. */
+button:focus, input:focus-visible, .readonly-field:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 button:disabled { opacity: 0.45; cursor: default; }
 p { color: #919cad; line-height: 1.6; margin: 7px 0 0; }
 h1,h2,h3 { margin: 0; font-weight: 600; }
@@ -621,7 +622,7 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
 .camera-preview { position:absolute; right:10px; bottom:10px; z-index:2; width:330px; max-width:calc(100% - 20px); display:flex; flex-direction:column; border:1px solid #435572; border-radius:8px; background:#161e2a; overflow:hidden; }
 .camera-preview-controls { display:flex; flex-wrap:wrap; gap:4px; padding:6px; }
 .camera-preview-controls button { min-height:28px; padding:4px 7px; font-size:11px; }
-.camera-preview-controls button:focus-visible { outline-offset:-2px; }
+.camera-preview-controls button:focus { outline-offset:-2px; }
 .camera-preview-frame { position:relative; height:144px; min-height:0; overflow:hidden; background:#000; }
 .camera-preview-fullscreen { position:fixed; inset:0; z-index:10001; width:100%; max-width:none; height:100%; border:0; border-radius:0; }
 .camera-preview-fullscreen .camera-preview-frame { flex:1; }
@@ -677,7 +678,7 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
 .settings-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 18px; }
 .settings-tabs button, .logs-toolbar button { border:1px solid #303846; border-radius:6px; background:#161c25; color:#b7c0ce; padding:9px 16px; cursor:pointer; }
 .settings-tabs button.selected, .logs-toolbar button.selected { border-color:#e54c00; color:#fff; background:#452413; }
-.settings-tabs button:focus-visible, .logs-toolbar button:focus-visible, .diagnostic-log:focus-visible { outline:2px solid #e54c00; outline-offset:3px; }
+.settings-tabs button:focus, .logs-toolbar button:focus, .diagnostic-log:focus-visible { outline:2px solid #e54c00; outline-offset:3px; }
 .logs-toolbar { display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap; margin-bottom:12px; }
 .logs-toolbar .field { flex:1; min-width:180px; }
 .logs-toolbar button { margin-bottom:2px; }
