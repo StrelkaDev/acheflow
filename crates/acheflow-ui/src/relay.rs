@@ -9,7 +9,7 @@ use acheflow_media_api::{
     codec_label,
     relay::{
         MAX_RELAY_OUTPUTS, MAX_RELAY_ROUTES, RelayInput, RelayOutput, RelayPhase, RelayRoute,
-        RelayStatus, RelayTranscode, StartRelay,
+        RelayStatus, RelayTranscode, StartRelay, valid_rtmp_stream_key,
     },
     workspace::{BitrateMode, OutputProtocol},
 };
@@ -317,6 +317,8 @@ fn RouteEditor(
 ) -> Element {
     let mut input = use_signal(|| RelayInput::Rtmp);
     let mut port = use_signal(|| (1936 + id % 1000).to_string());
+    let mut stream_key = use_signal(crate::project::new_token);
+    let mut show_url = use_signal(|| false);
     let mut passphrase = use_signal(String::new);
     let mut outputs = use_signal(|| vec![OutputDraft::new(0)]);
     let mut next_output = use_signal(|| 1u32);
@@ -327,8 +329,15 @@ fn RouteEditor(
         .and_then(|result| result.as_ref().ok());
     let port_number = port().parse::<u16>().ok().filter(|port| *port > 0);
     let is_srt = input() == RelayInput::Srt;
-    let valid_source =
-        port_number.is_some() && (!is_srt || (10..=79).contains(&passphrase.read().len()));
+    let valid_source = port_number.is_some()
+        && if is_srt {
+            (10..=79).contains(&passphrase.read().len())
+        } else {
+            valid_rtmp_stream_key(&stream_key.read())
+        };
+    let full_rtmp_url = port_number
+        .filter(|_| !is_srt && valid_source)
+        .map(|port| format!("rtmp://127.0.0.1:{port}/live/{}", stream_key.read()));
     let valid_outputs = outputs.read().iter().all(|output| output.valid(caps));
     let active = port_number.is_some_and(|port| active_inputs.contains(&(input(), port)));
     let suffix = id + 1;
@@ -354,8 +363,27 @@ fn RouteEditor(
                                 input {r#type:"password",autocomplete:"off",maxlength:79,value:passphrase(),disabled:busy,oninput:move|event|passphrase.set(event.value())}
                             }
                             p {class:"form-help",{tr("Use 10–79 letters, digits or these symbols: - _ . ~")}}
+                        } else {
+                            label {class:"field",span {{tr("RTMP stream key")}}
+                                input {r#type:"password",autocomplete:"off",maxlength:128,value:stream_key(),disabled:busy,
+                                    oninput:move|event|stream_key.set(event.value())}
+                            }
+                            p {class:"form-help",{tr("Use 10–128 letters, digits or these symbols in the RTMP stream key: - _ . ~")}}
+                            ActionButton {disabled:busy,onclick:move |_|{
+                                stream_key.set(crate::project::new_token());
+                                show_url.set(false);
+                            },{tr("Generate new key")}}
                         }
                         {publisher_details(input(),port_number,bind)}
+                        if let Some(url) = full_rtmp_url {
+                            ActionButton {onclick:move |_| show_url.toggle(),
+                                {tr(if show_url() {"Hide full RTMP URL"} else {"Show full RTMP URL"})}}
+                            if show_url() {
+                                label {class:"field",span {{tr("Full RTMP URL")}}
+                                    input {r#type:"text",readonly:true,value:url}
+                                }
+                            }
+                        }
                     }
                     div {class:"field",
                         for (index,output) in outputs().into_iter().enumerate() {
@@ -374,6 +402,7 @@ fn RouteEditor(
                         if let Some(port)=port_number {
                             onstart.call(StartRelay {
                                 input:*input.peek(),port,
+                                stream_key:if is_srt {String::new()}else{stream_key.peek().clone()},
                                 passphrase:if is_srt {passphrase.peek().clone()}else{String::new()},
                                 outputs:outputs.peek().iter().map(OutputDraft::request).collect(),
                             });
@@ -502,7 +531,7 @@ fn publisher_details(
     match input {
         RelayInput::Rtmp => rsx! {
             p {class:"readonly-field","rtmp://127.0.0.1:{port}/live"}
-            p {class:"form-help",{tr("On the server machine, use this address and enter relay as the stream key.")}}
+            p {class:"form-help",{tr("On the server machine, enter this address and the source’s stream key in OBS.")}}
         },
         RelayInput::Srt => {
             let loopback = bind.is_some_and(|address| address.is_loopback());
@@ -777,6 +806,7 @@ mod tests {
         })
         .await
         .expect("starting a route should submit its encoder selections");
+        assert!(valid_rtmp_stream_key(&body.stream_key));
         assert_eq!(
             body.outputs[0]
                 .transcode

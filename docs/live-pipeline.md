@@ -27,7 +27,12 @@ The server sends FLV over RTMP(S) or MPEG-TS over SRT. The destination must
 support the codecs and tracks it receives.
 
 1. Choose **RTMP** for a publisher running on the server machine, or **SRT**
-   for an encrypted publisher. Use a free listen port. SRT binds to the same
+   for an encrypted publisher. Use a free listen port. Each RTMP source has a
+   generated stream key that you can replace before starting. In OBS, enter
+   `rtmp://127.0.0.1:PORT/live` as the server and use that source's key in the
+   stream key field. If your publisher takes a single URL, select **Show full
+   RTMP URL** before starting the route. Acheflow checks the key before accepting
+   a publication. SRT binds to the same
    interface as the server's RTMP ingest and requires a shared passphrase. In
    OBS, append `&pbkeylen=16&passphrase=YOUR-PASSPHRASE` to the SRT source URL.
 2. Use **Add output** to add the destinations for that source. Enter each full
@@ -48,8 +53,8 @@ an active broadcast, chat appears in the sidebar. **Interactive** shows polls,
 donations and extension actions that work without a scene.
 
 Relay runs on the selected server and keeps running when you switch tabs or close
-the client. It restarts its listener after a source disconnect, so a publisher
-can reconnect. Up to eight sources and eight destinations per source can be
+the client. A publisher can reconnect after a disconnect. Up to eight sources
+and eight destinations per source can be
 configured. Simultaneous publishers should use distinct destination stream keys.
 Relay requires media management permission. The **Server load** panel shows
 the last 60 seconds of CPU, RAM and available GPU metrics for the whole server.

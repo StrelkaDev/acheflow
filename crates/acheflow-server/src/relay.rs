@@ -1,10 +1,10 @@
-use crate::live::RuntimeState;
+use crate::{live::RuntimeState, rtmp};
 use acheflow_media_api::{
     MediaCapabilities, MediaType,
     live::ApiError,
     relay::{
         MAX_RELAY_OUTPUTS, MAX_RELAY_ROUTES, RelayInput, RelayOutput, RelayPhase, RelayRoute,
-        RelayStatus, StartRelay,
+        RelayStatus, StartRelay, valid_rtmp_stream_key,
     },
     workspace::OutputProtocol,
 };
@@ -22,8 +22,9 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
+    net::TcpListener,
     process::Command,
-    sync::{Mutex, watch},
+    sync::{Mutex, mpsc, watch},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -176,18 +177,24 @@ async fn start(
                 })?;
         }
     }
-    let port_available = match settings.input {
-        RelayInput::Rtmp => {
-            std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, settings.port)).is_ok()
-        }
-        RelayInput::Srt => std::net::UdpSocket::bind((relay.srt_bind, settings.port)).is_ok(),
-    };
-    if !port_available {
-        return Err(error(
+    let unavailable = || {
+        error(
             StatusCode::CONFLICT,
             "The relay input port is unavailable on the server.",
-        ));
-    }
+        )
+    };
+    let listener = match settings.input {
+        RelayInput::Rtmp => Some(
+            TcpListener::bind((Ipv4Addr::LOCALHOST, settings.port))
+                .await
+                .map_err(|_| unavailable())?,
+        ),
+        RelayInput::Srt => {
+            std::net::UdpSocket::bind((relay.srt_bind, settings.port))
+                .map_err(|_| unavailable())?;
+            None
+        }
+    };
     let cancel = relay.shutdown.child_token();
     let (phase_tx, phase) = watch::channel(RelayPhase::WaitingForSource);
     // Launch before acknowledging Start so a missing executable is reported immediately.
@@ -200,23 +207,23 @@ async fn start(
     let route = settings.status();
     let task_cancel = cancel.clone();
     let task = tokio::spawn(async move {
-        let mut child = first;
-        while !task_cancel.is_cancelled() {
-            forward(child, &task_cancel, &phase_tx).await;
-            if task_cancel.is_cancelled() {
-                return;
-            }
-            phase_tx.send_replace(RelayPhase::Retrying);
-            loop {
-                tokio::select! {
-                    _ = task_cancel.cancelled() => return,
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => {},
-                }
-                if let Ok(next) = settings.command(&executable).spawn() {
-                    child = next;
-                    break;
-                }
-            }
+        if let Some((listener, digest)) = listener.zip(settings.rtmp_key_digest) {
+            let (sender, receiver) = mpsc::channel(1);
+            let serve = rtmp::serve_relay(listener, digest, sender, task_cancel.clone());
+            let work = run_workers(
+                &settings,
+                &executable,
+                first,
+                Some(receiver),
+                &task_cancel,
+                &phase_tx,
+            );
+            tokio::join!(serve, async {
+                work.await;
+                task_cancel.cancel();
+            });
+        } else {
+            run_workers(&settings, &executable, first, None, &task_cancel, &phase_tx).await;
         }
     });
     sessions.push(Session {
@@ -262,13 +269,64 @@ fn error(status: StatusCode, message: &str) -> Error {
     )
 }
 
+async fn run_workers(
+    settings: &Settings,
+    executable: &Path,
+    mut child: tokio::process::Child,
+    mut streams: Option<mpsc::Receiver<rtmp::RelayStream>>,
+    cancel: &CancellationToken,
+    phase: &watch::Sender<RelayPhase>,
+) {
+    loop {
+        let stream = if let Some(streams) = &mut streams {
+            phase.send_replace(RelayPhase::WaitingForSource);
+            // Child::wait closes its stdin, even if another branch wins.
+            let pipe = child.stdin.take();
+            let stream = tokio::select! {
+                _ = cancel.cancelled() => {
+                    let _ = child.kill().await;
+                    return;
+                }
+                stream = streams.recv() => {
+                    let Some(stream) = stream else {
+                        let _ = child.kill().await;
+                        return;
+                    };
+                    Some(stream)
+                }
+                _ = child.wait() => None,
+            };
+            child.stdin = pipe;
+            stream
+        } else {
+            None
+        };
+        if streams.is_none() || stream.is_some() {
+            forward(child, stream, cancel, phase).await;
+        }
+        phase.send_replace(RelayPhase::Retrying);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+            }
+            if let Ok(next) = settings.command(executable).spawn() {
+                child = next;
+                break;
+            }
+        }
+    }
+}
+
 async fn forward(
     mut child: tokio::process::Child,
+    stream: Option<rtmp::RelayStream>,
     cancel: &CancellationToken,
     phase: &watch::Sender<RelayPhase>,
 ) {
     let mut progress = BufReader::new(child.stdout.take().expect("piped FFmpeg progress")).lines();
-    let finished = async {
+    let pipe = child.stdin.take();
+    let progress = async {
         let stall = Duration::from_secs(20);
         let deadline = tokio::time::sleep(stall);
         tokio::pin!(deadline);
@@ -292,6 +350,20 @@ async fn forward(
         }
         child.wait().await.is_err()
     };
+    let finished = async {
+        tokio::pin!(progress);
+        if let Some(((mut stream, _permit), mut pipe)) = stream.zip(pipe) {
+            tokio::select! {
+                result = &mut progress => result,
+                _ = tokio::io::copy(&mut stream, &mut pipe) => {
+                    drop(pipe);
+                    progress.await
+                }
+            }
+        } else {
+            progress.await
+        }
+    };
     let should_kill = tokio::select! {
         _ = cancel.cancelled() => true,
         result = finished => result,
@@ -303,6 +375,7 @@ async fn forward(
 
 struct Settings {
     source: String,
+    rtmp_key_digest: Option<[u8; 32]>,
     input: RelayInput,
     port: u16,
     outputs: Vec<OutputSettings>,
@@ -320,10 +393,17 @@ impl Settings {
         if request.port == 0 {
             return Err("Enter a source port from 1 to 65535.");
         }
-        let source = match request.input {
+        let (source, rtmp_key_digest) = match request.input {
             RelayInput::Rtmp => {
-                let address = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), request.port);
-                format!("rtmp://{address}/live/relay")
+                if !valid_rtmp_stream_key(&request.stream_key) {
+                    return Err(
+                        "Use 10–128 letters, digits or these symbols in the RTMP stream key: - _ . ~",
+                    );
+                }
+                (
+                    "pipe:0".into(),
+                    Some(openssl::sha::sha256(request.stream_key.as_bytes())),
+                )
             }
             RelayInput::Srt => {
                 let passphrase = request.passphrase;
@@ -345,7 +425,7 @@ impl Settings {
                     .append_pair("enforced_encryption", "1")
                     .append_pair("pbkeylen", "16")
                     .append_pair("passphrase", &passphrase);
-                url.into()
+                (url.into(), None)
             }
         };
         if !(1..=MAX_RELAY_OUTPUTS).contains(&request.outputs.len()) {
@@ -365,6 +445,7 @@ impl Settings {
         }
         Ok(Self {
             source,
+            rtmp_key_digest,
             input: request.input,
             port: request.port,
             outputs,
@@ -547,7 +628,7 @@ impl Settings {
             "8000000",
         ]);
         if self.input == RelayInput::Rtmp {
-            command.args(["-rtmp_listen", "1", "-f", "flv"]);
+            command.args(["-f", "flv"]);
         } else {
             command.args(["-f", "mpegts"]);
         }
@@ -565,7 +646,11 @@ impl Settings {
             output.append(&mut command, self.outputs.len() > 1);
         }
         command
-            .stdin(Stdio::null())
+            .stdin(if self.input == RelayInput::Rtmp {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             // FFmpeg diagnostics can contain stream keys and passphrases.
             .env_remove("FFREPORT")

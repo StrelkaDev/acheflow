@@ -25,9 +25,18 @@ impl RelayInput {
 pub struct StartRelay {
     pub input: RelayInput,
     pub port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stream_key: String,
     #[serde(default)]
     pub passphrase: String,
     pub outputs: Vec<RelayOutput>,
+}
+
+pub fn valid_rtmp_stream_key(key: &str) -> bool {
+    (10..=128).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

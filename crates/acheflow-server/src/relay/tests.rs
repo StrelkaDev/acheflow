@@ -1,10 +1,13 @@
 use super::*;
 use std::net::{TcpListener, UdpSocket};
 
+const RTMP_KEY: &str = "example-rtmp-key";
+
 fn request(input: RelayInput, port: u16, destination: &str) -> StartRelay {
     StartRelay {
         input,
         port,
+        stream_key: RTMP_KEY.into(),
         passphrase: "example-secret".into(),
         outputs: vec![RelayOutput {
             destination: destination.into(),
@@ -181,6 +184,7 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
             .0;
         assert_eq!(started.routes[0].outputs[0].transcode.is_some(), transcode);
         assert_eq!(started.routes[0].phase, RelayPhase::WaitingForSource);
+        assert!(!serde_json::to_string(&started).unwrap().contains(RTMP_KEY));
         assert!(matches!(
             start(
                 State(runtime.clone()),
@@ -191,7 +195,10 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
         ));
         tokio::time::sleep(Duration::from_millis(400)).await;
         let (muxer, source) = match input {
-            RelayInput::Rtmp => ("flv", format!("rtmp://127.0.0.1:{input_port}/live/relay")),
+            RelayInput::Rtmp => (
+                "flv",
+                format!("rtmp://127.0.0.1:{input_port}/live/{RTMP_KEY}"),
+            ),
             RelayInput::Srt => (
                 "mpegts",
                 format!(
@@ -202,6 +209,22 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
         let publish_args = [
             "-re", "-f", "flv", "-i", "pipe:0", "-c", "copy", "-f", muxer, &source,
         ];
+        if input == RelayInput::Rtmp {
+            let wrong_url = format!("rtmp://127.0.0.1:{input_port}/live/incorrect-key");
+            let mut wrong_args = publish_args;
+            wrong_args[9] = &wrong_url;
+            let rejected = tokio::time::timeout(
+                Duration::from_secs(8),
+                pipe_ffmpeg(&executable, &fixture.stdout, &wrong_args),
+            )
+            .await
+            .expect("an invalid key must be rejected promptly");
+            assert!(!rejected.status.success(), "wrong RTMP key was accepted");
+            assert_eq!(
+                status(State(runtime.clone())).await.0.routes[0].phase,
+                RelayPhase::WaitingForSource
+            );
+        }
         let publisher = pipe_ffmpeg(&executable, &fixture.stdout, &publish_args);
         let receive = sink.wait_with_output();
         let watch_forwarding = async {
@@ -532,6 +555,8 @@ async fn routes_fan_out_independently_with_copy_transcode_and_late_destination()
 
     let input_b = free_tcp_port();
     let mut route_b = request(RelayInput::Rtmp, input_b, &b_rtmp);
+    let key_b = "example-second-rtmp-key";
+    route_b.stream_key = key_b.into();
     route_b
         .outputs
         .extend([b_srt, b_late.clone()].map(|destination| RelayOutput {
@@ -543,7 +568,7 @@ async fn routes_fan_out_independently_with_copy_transcode_and_late_destination()
     assert_eq!(started.0.routes[1].outputs.len(), 3);
     tokio::time::sleep(Duration::from_millis(400)).await;
 
-    let publisher = |port: u16, size: &str| {
+    let publisher = |port: u16, key: &str, size: &str| {
         Command::new(&executable)
             .args([
                 "-v",
@@ -563,7 +588,7 @@ async fn routes_fan_out_independently_with_copy_transcode_and_late_destination()
                 "0",
                 "-f",
                 "flv",
-                &format!("rtmp://127.0.0.1:{port}/live/relay"),
+                &format!("rtmp://127.0.0.1:{port}/live/{key}"),
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -571,8 +596,8 @@ async fn routes_fan_out_independently_with_copy_transcode_and_late_destination()
             .spawn()
             .unwrap()
     };
-    let mut publisher_a = publisher(input_a, "128x72");
-    let mut publisher_b = publisher(input_b, "96x64");
+    let mut publisher_a = publisher(input_a, RTMP_KEY, "128x72");
+    let mut publisher_b = publisher(input_b, key_b, "96x64");
     let (a, a_encoded, b, b_ts) = tokio::time::timeout(Duration::from_secs(8), async {
         tokio::join!(
             sink_a_copy.wait_with_output(),
