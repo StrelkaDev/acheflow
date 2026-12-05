@@ -24,6 +24,14 @@ pub(crate) enum RelayTab {
 }
 
 impl RelayTab {
+    fn allowed(self) -> bool {
+        match self {
+            Self::Settings => server_access::section_allowed(&[Permission::MediaManage]),
+            Self::Chat => crate::live::section_allowed("Chat"),
+            Self::Interactive => crate::live::section_allowed("Interactive"),
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Settings => "Settings",
@@ -40,19 +48,27 @@ pub(crate) fn Relay(
     mut tab: Signal<RelayTab>,
 ) -> Element {
     let chat_docked = use_context::<crate::live_client::LiveClient>().chat_docked();
-    let sections = [RelayTab::Settings, RelayTab::Chat, RelayTab::Interactive];
+    let sections = [RelayTab::Settings, RelayTab::Chat, RelayTab::Interactive]
+        .into_iter()
+        .filter(|section| section.allowed())
+        .collect::<Vec<_>>();
+    let current = if sections.contains(&tab()) {
+        tab()
+    } else {
+        RelayTab::Settings
+    };
     rsx! {
         div {class:"live-root",
             nav {class:"subnav","aria-label":tr("Relay sections"),
-                for section in sections {
-                    ActionButton {class:if tab()==section {"selected"}else{""},pressed:tab()==section,
+                for &section in &sections {
+                    ActionButton {class:if current==section {"selected"}else{""},pressed:current==section,
                         aria_label:tr(section.label()),onclick:move |_|tab.set(section),{tr(section.label())}}
                 }
             }
             div {class:"live-pages",
                 for section in sections {
                     {
-                        let selected = visible && tab()==section;
+                        let selected = visible && current==section;
                         rsx! {
                             div {key:"{section.label()}",class:if selected {"tab-scroll active"}else{"tab-scroll"},
                                 "aria-hidden":(!selected).to_string(),"data-relay-section":section.label(),

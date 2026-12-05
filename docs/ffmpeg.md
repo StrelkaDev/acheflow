@@ -14,11 +14,14 @@ PATH. On macOS the server also checks `/opt/homebrew/bin/ffmpeg` and
 there is no silent fallback to another FFmpeg build.
 
 For a server managed by the desktop app, enter an absolute path under
-**Settings / Server / Local server / FFmpeg executable**, save it, then restart
+**Settings / General / Server / Local server / FFmpeg executable**, save it, then restart
 the local server. The saved path takes precedence over an inherited
 `ACHEFLOW_FFMPEG`. Clear the field to restore the launch environment's selection
 and automatic detection. Configure an independently launched server through
 its own environment.
+
+Open **Settings / General / Server / FFmpeg** to view the encoder inventory for
+the selected server. **Refresh encoders** rescans that server's current FFmpeg.
 
 At startup and on an explicit refresh the server runs these fixed commands:
 

@@ -31,8 +31,11 @@ To add someone else, use **Invite a participant**, choose a role and select
 **Create invitation**. This always creates a separate user, even if names match.
 Viewer, Chat, Scene operator, Operator and Administrator presets cover common
 needs. **Customize permissions** exposes individual grants when needed.
-Share the code privately. On the other desktop or browser, open the same server,
-enter a device name and the code in that section, and select **Connect device**.
+Share the code privately. Open the server in a browser to see **Connect this
+device** and the language selector. Enter a device name and the code, then select
+**Connect device**. The browser then shows the pages and controls available to
+that device. Disconnecting or losing access returns it to the pairing screen.
+On the desktop, enter the device name and code in **Settings → Device access**.
 Codes expire after ten minutes and work once. Pairing accepts ten attempts per
 peer IP per fifteen minutes; reverse-proxy clients share the proxy's peer budget.
 Forwarded headers do not grant trust.

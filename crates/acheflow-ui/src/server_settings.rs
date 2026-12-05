@@ -108,7 +108,9 @@ pub(crate) fn provide(project: Signal<Workspace>, catalog: Signal<crate::workspa
                     Err(_) => None,
                 };
                 state.available.set(Some(result.is_some()));
-                state.info.set(result);
+                if *state.info.peek() != result {
+                    state.info.set(result);
+                }
                 pause().await;
             }
         }
@@ -118,6 +120,11 @@ pub(crate) fn provide(project: Signal<Workspace>, catalog: Signal<crate::workspa
     #[cfg(target_arch = "wasm32")]
     let _ = catalog;
 }
+pub(crate) fn selected_server_process() -> Option<u32> {
+    try_consume_context::<ServerState>()
+        .and_then(|state| state.info.read().as_ref().map(|info| info.process_id))
+}
+
 async fn fetch_info(url: &str) -> Option<ServerInfo> {
     reqwest::Client::new()
         .get(url)
@@ -192,12 +199,12 @@ pub(crate) fn ServerSettings(
                     label {class:"field",span {{tr("Workspace server address")}}
                         input {r#type:"text","aria-label":tr("Workspace server address"),value:address(),disabled:!crate::media::can_choose_server(),oninput:move|e|address.set(e.value())}
                     }
-                    ActionButton {disabled:!crate::media::can_choose_server(),onclick:move |_|{
+                    if crate::media::can_choose_server() {ActionButton {onclick:move |_|{
                         match acheflow_media_api::workspace::normalize_server_url(&address.peek()) {
                             Ok(url)=>{let mut project=project;project.write().server_url=url;state.error.set(String::new());},
                             Err(error)=>state.error.set(error),
                         }
-                    },{tr("Connect")}}
+                    },{tr("Connect")}}}
                 }
                 if let Some(info)=(state.info)() {p {class:"form-help",{trf("Server v{0}", &[&info.version])}}}
                 if !crate::media::can_choose_server() {p {class:"form-help",{tr("This browser client is connected to the server hosting it.")}}}
@@ -205,9 +212,16 @@ pub(crate) fn ServerSettings(
                 if !(state.error)().is_empty() {p {class:"error",role:"alert",{tr_text((state.error)())}}}
                 p {class:"form-help",role:"status",{storage_status.read().label()}}
             }
+            if crate::live_client::status_visible() {ServerEncoderInventory {project}}
         }
         callback_proxy::CallbackProxySettings{project}
     }
+}
+
+#[component]
+fn ServerEncoderInventory(project: Signal<Workspace>) -> Element {
+    let (capabilities, refresh) = crate::media::use_capabilities(project);
+    rsx! {crate::media::FfmpegStatus {capabilities,refresh}}
 }
 fn local_controls(
     project: Signal<Workspace>,

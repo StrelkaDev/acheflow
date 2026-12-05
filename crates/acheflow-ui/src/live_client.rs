@@ -72,6 +72,10 @@ impl Action {
     }
 }
 
+pub(crate) fn status_visible() -> bool {
+    crate::server_access::section_allowed(&[P::StudioView, P::ScenesManage, P::MediaManage])
+}
+
 pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
     let telemetry = try_consume_context::<LiveTelemetryInterval>();
     let mut client = LiveClient {
@@ -113,6 +117,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
         let owner = identity();
         let foreground = telemetry.and_then(|interval| (interval.0)());
         let session_unverified = client.session_unverified();
+        let visible = status_visible();
         let owner_changed = previous_owner.peek().as_ref() != Some(&owner);
         if owner_changed {
             previous_owner.set(Some(owner.clone()));
@@ -124,7 +129,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
             client.error.set(None);
             client
                 .connection
-                .set(Some("Connecting to workspace server…".into()));
+                .set(visible.then(|| "Connecting to workspace server…".into()));
         }
         if session_unverified {
             client
@@ -139,7 +144,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
             *client.generation.write() += 1;
         }
         async move {
-            if session_unverified {
+            if session_unverified || !visible {
                 return;
             }
             let mut failures = 0u8;
@@ -193,7 +198,11 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
         let owner = identity();
         let foreground = telemetry.and_then(|interval| (interval.0)());
         let endpoint = crate::media::server_url(&project.peek(), "/api/live/telemetry");
+        let visible = status_visible();
         async move {
+            if !visible {
+                return;
+            }
             let (Some(interval), Ok(endpoint)) = (foreground, endpoint) else {
                 return;
             };

@@ -8,6 +8,14 @@ use dioxus_native::prelude::*;
 
 type Capabilities = Resource<Result<MediaCapabilities, String>>;
 
+#[derive(Clone, Copy)]
+struct EncoderDiscovery(Capabilities, Signal<u32>);
+
+pub(crate) fn provide_encoder_discovery(project: Signal<Workspace>) {
+    let (capabilities, revision) = use_encoder_discovery(project);
+    use_context_provider(|| EncoderDiscovery(capabilities, revision));
+}
+
 #[cfg(target_arch = "wasm32")]
 static HOSTED_SERVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -23,13 +31,18 @@ pub async fn detect_hosted_server() {
         .timeout(std::time::Duration::from_secs(3))
         .send()
         .await;
-    if let Ok(response) = status
-        && response.status().is_success()
-        && response
-            .json::<acheflow_media_api::server::ServerInfo>()
-            .await
-            .is_ok()
-    {
+    // Static hosts return a 404 or serve their HTML fallback for the API path.
+    // A failed probe must not expose the dashboard when the server is restarting.
+    let looks_static = match status {
+        Ok(response) if response.status().is_success() => response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/html")),
+        Ok(response) => response.status() == reqwest::StatusCode::NOT_FOUND,
+        Err(_) => false,
+    };
+    if !looks_static {
         let _ = HOSTED_SERVER.set(origin);
     }
 }
@@ -46,13 +59,33 @@ pub fn can_choose_server() -> bool {
 }
 
 pub fn use_capabilities(project: Signal<Workspace>) -> (Capabilities, Signal<u32>) {
+    if let Some(EncoderDiscovery(capabilities, revision)) = try_consume_context() {
+        return (capabilities, revision);
+    }
+    use_encoder_discovery(project)
+}
+
+fn use_encoder_discovery(project: Signal<Workspace>) -> (Capabilities, Signal<u32>) {
     let revision = use_signal(|| 0u32);
+    let mut handled_revision = use_signal(|| 0u32);
     let endpoint = use_memo(move || server_url(&project.read(), "/api/media/capabilities"));
     let capabilities = use_resource(move || {
         let _ = crate::server_access::identity();
-        let refresh = revision() > 0;
+        let _ = crate::server_settings::selected_server_process();
+        let visible = crate::live_client::status_visible();
+        let next = revision();
+        let refresh = next != *handled_revision.peek();
+        if refresh {
+            handled_revision.set(next);
+        }
         let url = endpoint();
-        async move { fetch(url?, refresh).await }
+        async move {
+            if visible {
+                fetch(url?, refresh).await
+            } else {
+                Ok(MediaCapabilities::default())
+            }
+        }
     });
     (capabilities, revision)
 }
@@ -77,13 +110,16 @@ async fn fetch(url: String, refresh: bool) -> Result<MediaCapabilities, String> 
 
 #[component]
 pub fn FfmpegStatus(capabilities: Capabilities, mut refresh: Signal<u32>) -> Element {
+    use acheflow_media_api::access::Permission;
     let mut inventory = use_signal(|| false);
     let loading = *capabilities.state().read() == UseResourceState::Pending;
     let snapshot = capabilities.read().clone();
-    rsx! {section {class:"panel ffmpeg-status",
-        div {class:"panel-heading",h2 {"FFmpeg"}div {class:"row",
-            button {disabled:loading,onclick:move |_| {*refresh.write()+=1;},if loading {{tr("Detecting…")}}else{{tr("Refresh encoders")}}}
-            button {onclick:move |_|inventory.set(!inventory()),if inventory(){{tr("Hide inventory")}}else{{tr("Encoder inventory")}}}
+    rsx! {section {class:"ffmpeg-status",
+        div {class:"panel-heading",h3 {"FFmpeg"}div {class:"row",
+            if crate::server_access::allows(Permission::MediaManage) {
+                ActionButton {disabled:loading,onclick:move |_| {*refresh.write()+=1;},if loading {{tr("Detecting…")}}else{{tr("Refresh encoders")}}}
+            }
+            ActionButton {expanded:Some(inventory()),onclick:move |_|inventory.set(!inventory()),if inventory(){{tr("Hide inventory")}}else{{tr("Encoder inventory")}}}
         }}
         div {class:"padded",
             if let Some(Ok(caps))=snapshot.as_ref() {

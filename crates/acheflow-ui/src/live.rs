@@ -2,7 +2,7 @@ use crate::fps::FrameRateInput;
 use crate::layer_editor::LayerEditor;
 use crate::live_client::{Action, LiveClient, LiveNotice};
 use crate::localization::{tr, tr_text, trf};
-use crate::media::{EncoderPicker, FfmpegStatus, use_capabilities};
+use crate::media::{EncoderPicker, use_capabilities};
 use crate::project::{Orientation, Output, OutputProtocol, Resolution, Workspace};
 use crate::scene_canvas::Canvas;
 use crate::server_settings::ActionButton;
@@ -14,6 +14,29 @@ use acheflow_media_api::live::{
 };
 use acheflow_media_api::{MediaCapabilities, workspace::BitrateMode};
 use dioxus_native::prelude::*;
+
+pub(crate) const SECTIONS: [&str; 8] = [
+    "Analytics",
+    "Sources",
+    "Scenes",
+    "Mixer",
+    "Studio",
+    "Chat",
+    "Interactive",
+    "Settings",
+];
+
+pub(crate) fn section_allowed(name: &str) -> bool {
+    use crate::server_access::{section_allowed, workspace_editor_visible};
+    match name {
+        "Analytics" => section_allowed(&[P::StudioView]),
+        "Sources" | "Scenes" | "Mixer" | "Settings" => workspace_editor_visible(),
+        "Studio" => crate::live_client::status_visible(),
+        "Chat" => section_allowed(&[P::ChatRead, P::ChatSend]),
+        "Interactive" => section_allowed(&[P::InteractiveView, P::InteractiveManage]),
+        _ => false,
+    }
+}
 
 #[component]
 pub fn Live(
@@ -28,13 +51,30 @@ pub fn Live(
     let mut tab = use_signal(|| "Studio");
     let mut separate = use_signal(|| None::<u32>);
     use_context_provider(|| crate::source_settings::SeparateSourcePreview(separate));
-    let showing_source = separate().is_some();
-    use_effect(move || {
-        let monitored = separate().is_some() || matches!(tab(), "Studio" | "Mixer" | "Sources");
-        if *monitor_tab.peek() != monitored {
-            monitor_tab.set(monitored);
-        }
-    });
+    let sections = SECTIONS
+        .into_iter()
+        .filter(|name| section_allowed(name))
+        .collect::<Vec<_>>();
+    let selected = if sections.contains(&tab()) {
+        tab()
+    } else {
+        sections.first().copied().unwrap_or_default()
+    };
+    let source_preview = if section_allowed("Sources") && selected == "Sources" {
+        separate()
+    } else {
+        None
+    };
+    let showing_source = source_preview.is_some();
+    use_effect(use_reactive(
+        (&showing_source, &selected),
+        move |(showing_source, selected)| {
+            let monitored = showing_source || matches!(selected, "Studio" | "Mixer" | "Sources");
+            if *monitor_tab.peek() != monitored {
+                monitor_tab.set(monitored);
+            }
+        },
+    ));
     use_effect(use_reactive((&visible,), move |(visible,)| {
         if !visible && separate.peek().is_some() {
             separate.set(None);
@@ -43,22 +83,22 @@ pub fn Live(
     let preview = use_signal(std::collections::HashSet::<u32>::new);
     use_context_provider(|| crate::visual_sources::ChatPreview(preview));
     rsx! {div {class:"live-root",
-        nav {class:"subnav",for name in ["Analytics","Sources","Scenes","Mixer","Studio","Chat","Interactive","Settings"] {
-            button {class:if tab()==name {"selected"}else{""},onclick:move |_|{separate.set(None);tab.set(name);},{tr(name)}}
+        nav {class:"subnav",for &name in &sections {
+            button {class:if selected==name {"selected"}else{""},onclick:move |_|{separate.set(None);tab.set(name);},{tr(name)}}
         }}
         {workspace_notices}
         LiveNotice {}
         // Keep the mounted tabs in the layout tree when swapping views. Blitz can
         // retain stale layout children if we hide the tree while updating its contents.
         div {class:"live-pages",
-            for name in ["Analytics","Sources","Scenes","Mixer","Studio","Chat","Interactive","Settings"] {
-                div {key:"{name}",class:if visible && !showing_source && tab()==name {"tab-scroll active"}else{"tab-scroll"},"aria-hidden":if visible && !showing_source && tab()==name {"false"}else{"true"},
+            for name in sections {
+                div {key:"{name}",class:if visible && !showing_source && selected==name {"tab-scroll active"}else{"tab-scroll"},"aria-hidden":if visible && !showing_source && selected==name {"false"}else{"true"},
                     div {class:if name=="Studio" {"studio-tab-content"}else{"live-content"},
                         if name=="Analytics" {Analytics {}}
-                        if name=="Sources" {Sources {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && tab()==name}}
-                        if name=="Scenes" {Scenes {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && tab()==name}}
-                        if name=="Mixer" {crate::audio_mixer::AudioMixer {project,visible:visible && !showing_source && tab()==name}}
-                        if name=="Studio" {Studio {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && tab()==name}}
+                        if name=="Sources" {Sources {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && selected==name}}
+                        if name=="Scenes" {Scenes {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && selected==name}}
+                        if name=="Mixer" {crate::audio_mixer::AudioMixer {project,visible:visible && !showing_source && selected==name}}
+                        if name=="Studio" {Studio {key:"{project.read().id}-{project.read().server_url}",project,visible:visible && !showing_source && selected==name}}
                         if name=="Chat" {
                             StandaloneChat {running:client.chat_docked()}
                         }
@@ -67,7 +107,7 @@ pub fn Live(
                     }
                 }
             }
-            if visible && let Some(source_id)=separate() {
+            if visible && let Some(source_id)=source_preview {
                 div {class:"tab-scroll active",
                     crate::source_settings::SeparateSourceView {key:"{project.read().id}-{project.read().server_url}-{source_id}",project,source_id}
                 }
@@ -576,12 +616,11 @@ fn CameraSettings(
 
 #[component]
 fn Settings(mut project: Signal<Workspace>) -> Element {
-    let (capabilities, refresh) = use_capabilities(project);
+    let (capabilities, _) = use_capabilities(project);
     let snapshot = capabilities.read().clone();
     let available = snapshot.as_ref().and_then(|r| r.as_ref().ok()).cloned();
     rsx! {
         div {class:"page-heading",div {h1 {{tr("Stream settings")}}p {{tr("Separate canvases and outputs for each format.")}}}}
-        FfmpegStatus {capabilities,refresh}
         crate::video_preview::PreviewRate {}
         for orientation in Orientation::ALL {StreamSettings {key:"{orientation.label()}",project,orientation,capabilities:available.clone()}}
     }
@@ -888,6 +927,10 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     let start_disabled = controls_disabled || relay_active;
     let can_control_media = crate::server_access::allows(P::MediaManage);
     let can_start_program = crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT);
+    let can_view_program = crate::server_access::section_allowed(&[P::StudioView]);
+    let show_scene_selector =
+        crate::server_access::section_allowed(&[P::StudioView, P::ScenesManage]);
+    let show_mixer = crate::server_access::workspace_editor_visible();
     let status = if client.owns() {
         client.status.read().clone()
     } else {
@@ -1012,11 +1055,11 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
             }
                 if let Some(format)=formats[index] {
                     div {class:"studio-preview-pair",
-                    StudioSceneSelector {
+                    if show_scene_selector {StudioSceneSelector {
                         project, orientation:o, visible, running:true, selection:preview_selection[index],
                         publishing:format.outputs.iter().any(|out|output_is_active(out.state)),
                         program:format.applied_scene.as_ref().map(|scene|scene.id),
-                    }
+                    }}
                     div {class:"studio-program",
                     if let Some(scene)=&format.applied_scene {
                         div {class:"panel-heading",
@@ -1024,7 +1067,7 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                             span {"{scene.name}"}
                         }
                     }
-                    StudioPreview {orientation:o,base:saved_streams[index].as_ref().map_or_else(|| project.read().stream(o).base.clone(), |stream| stream.base.clone()),profiles:format.preview_profiles.clone(),render_fps:format.render_load.target_fps,visible}
+                    if can_view_program {StudioPreview {orientation:o,base:saved_streams[index].as_ref().map_or_else(|| project.read().stream(o).base.clone(), |stream| stream.base.clone()),profiles:format.preview_profiles.clone(),render_fps:format.render_load.target_fps,visible}}
                     div {class:"panel-note",SceneInputStatus {project,orientation:o}
                         if let Some(renderer)=format.renderer.as_ref(){p {{trf("Renderer: {0}", &[&renderer])}}}
                         if let Some(error)=format.error.as_ref(){p {class:"field-error",role:"alert",{tr_text(error)}}}
@@ -1072,11 +1115,11 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                             if let Some(error)=out.error.as_ref(){p {class:"field-error",{tr_text(error)}}}
                         }
                     }
-                    crate::studio_mixer::StudioMixer {project,orientation:o,visible,preview_scene:Some(initial_scenes[index])}
+                    if show_mixer {crate::studio_mixer::StudioMixer {project,orientation:o,visible,preview_scene:Some(initial_scenes[index])}}
                     }
                     }
                 }else {
-                    StudioSceneSelector {project,orientation:o,visible,selection:preview_selection[index]}
+                    if show_scene_selector {StudioSceneSelector {project,orientation:o,visible,selection:preview_selection[index]}}
                     if can_start_program && let Some(scene_id) = start_scenes[index] {
                         {
                             let scenes = std::array::from_fn(|i| (i == index).then_some(scene_id));
@@ -1098,7 +1141,7 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                     } else if can_start_program && initial_scenes[index].is_some() {
                         p {class:"form-help",{tr("Save the selected scene to start its program preview or outputs.")}}
                     }
-                    crate::studio_mixer::StudioMixer {project,orientation:o,visible,preview_scene:Some(initial_scenes[index])}
+                    if show_mixer {crate::studio_mixer::StudioMixer {project,orientation:o,visible,preview_scene:Some(initial_scenes[index])}}
                 }
             }
         }}
@@ -1340,8 +1383,8 @@ fn StudioSceneSelector(
     let changed = current
         .and_then(|scene| sync?.scene_save_state(scene))
         .is_some_and(|state| state.changed);
-    let can_edit = !client.owns()
-        || crate::server_access::allows(acheflow_media_api::access::Permission::ScenesManage);
+    let can_edit = crate::server_access::section_allowed(&[P::ScenesManage])
+        && (!client.owns() || crate::server_access::allows(P::ScenesManage));
     let can_manage_program = crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT);
     let editing_current = can_edit && current.is_some() && editing() == current;
     let draft = current.filter(|id| !running || Some(*id) != program || changed || editing_current);

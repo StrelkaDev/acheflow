@@ -1,5 +1,6 @@
 use crate::localization::{tr, tr_text, trf};
 use crate::project::Workspace;
+use acheflow_media_api::access::Permission as P;
 use acheflow_media_api::control::{ControlAction, ControlRequest, ControlSnapshot};
 use dioxus_native::prelude::*;
 
@@ -14,6 +15,19 @@ pub struct ControlClient {
     pub sync_conflict: Signal<bool>,
     pub(crate) request_generation: Signal<u64>,
 }
+pub(crate) fn state_visible() -> bool {
+    crate::server_access::section_allowed(&[
+        P::StudioView,
+        P::ChatRead,
+        P::ChatSend,
+        P::InteractiveView,
+        P::InteractiveManage,
+        P::ScenesManage,
+        P::ExtensionsConfigure,
+        P::ExtensionsRun,
+    ])
+}
+
 pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
     crate::client_authorization::provide_accounts(project);
     let mut client = ControlClient {
@@ -37,6 +51,7 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
     });
     use_resource(move || {
         let owner = identity();
+        let visible = state_visible();
         client.state.set(None);
         if try_consume_context::<crate::workspace_sync::WorkspaceSync>().is_none() {
             client.sync_conflict.set(false);
@@ -47,6 +62,9 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
         client.busy.set(false);
         *client.request_generation.write() += 1;
         async move {
+            if !visible {
+                return;
+            }
             let mut failures = 0u8;
             loop {
                 if !*client.busy.peek() {

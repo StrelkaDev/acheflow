@@ -277,6 +277,86 @@ fn network_access_is_opt_in_and_restores_from_preferences() {
 }
 
 #[tokio::test]
+async fn server_panel_refreshes_encoder_inventory_when_the_selected_server_restarts() {
+    use acheflow_media_api::MediaCapabilities;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let revision = Arc::new(AtomicU32::new(1));
+    let response_revision = revision.clone();
+    let api = axum::Router::new().route(
+        "/api/media/capabilities",
+        axum::routing::get(move || {
+            let version = response_revision.load(Ordering::Relaxed);
+            async move {
+                axum::Json(MediaCapabilities {
+                    available: true,
+                    version: Some(format!("Test FFmpeg build {version}")),
+                    ..Default::default()
+                })
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+
+    let harness = Rc::new(Harness::default());
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(harness.clone()),
+        DocumentConfig {
+            font_ctx: Some(crate::font_context()),
+            ..Default::default()
+        },
+    );
+    doc.initial_build();
+    let mut project = harness.project.get().unwrap();
+    let mut state = harness.state.get().unwrap();
+    doc.vdom.in_scope(ScopeId::APP, || {
+        project.write().server_url = format!("http://{address}")
+    });
+    let info = |process_id| ServerInfo {
+        protocol_version: 1,
+        version: "test".into(),
+        process_id,
+        managed_instance: None,
+        desktop_attached: false,
+        http_address: address,
+        rtmp_address: "127.0.0.1:1935".parse().unwrap(),
+    };
+    doc.vdom
+        .in_scope(ScopeId::APP, || state.info.set(Some(info(1))));
+    let wait_for = |doc: &mut DioxusDocument, expected: &str| {
+        settle(doc);
+        let dom = doc.inner.borrow();
+        let panel = dom
+            .query_selector(".server-settings > .ffmpeg-status")
+            .unwrap()
+            .unwrap();
+        dom.get_node(panel)
+            .unwrap()
+            .text_content()
+            .contains(expected)
+    };
+    assert!(exists(&doc, "#local-ffmpeg-path"));
+    for version in [1, 2] {
+        if version == 2 {
+            revision.store(2, Ordering::Relaxed);
+            doc.vdom
+                .in_scope(ScopeId::APP, || state.info.set(Some(info(2))));
+        }
+        let expected = format!("Test FFmpeg build {version}");
+        let shown = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !wait_for(&mut doc, &expected) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(shown.is_ok(), "{expected} was not shown in Server settings");
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn server_controls_follow_ownership_and_preferences_work_with_keyboard() {
     let harness = Rc::new(Harness::default());
     let mut doc = DioxusDocument::new(

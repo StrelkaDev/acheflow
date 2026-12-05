@@ -128,7 +128,12 @@ where
             };
             let storage_error = restore(endpoint.clone()).await;
             loop {
-                match get_session(&endpoint).await {
+                let observed = state.session.peek().clone();
+                let response = get_session(&endpoint).await;
+                if *state.session.peek() != observed {
+                    continue;
+                }
+                match response {
                     Ok(Some(session)) => {
                         if state.session.peek().as_ref() != Some(&session) {
                             state.session.set(Some(session));
@@ -181,6 +186,21 @@ pub(crate) fn allows(permission: P) -> bool {
 
 pub(crate) fn allows_all(permissions: &[P]) -> bool {
     try_consume_context::<AccessState>().is_some_and(|state| state.allows_all(permissions))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HostedInterface(pub bool);
+
+pub(crate) fn hosted_interface() -> bool {
+    try_consume_context::<HostedInterface>().is_some_and(|mode| mode.0)
+}
+
+pub(crate) fn section_allowed(permissions: &[P]) -> bool {
+    !hosted_interface() || permissions.iter().copied().any(allows)
+}
+
+pub(crate) fn workspace_editor_visible() -> bool {
+    !hosted_interface() || allows_all(&P::WORKSPACE_MANAGEMENT)
 }
 pub(crate) async fn decode<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
@@ -371,7 +391,7 @@ fn PermissionEditor(
 }
 
 #[component]
-pub(crate) fn Panel(project: Signal<Workspace>) -> Element {
+pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool) -> Element {
     let mut state = use_context::<AccessState>();
     let clipboard = try_consume_context::<crate::live_client::LiveClient>();
     let mut name = use_signal(|| {
@@ -608,9 +628,9 @@ pub(crate) fn Panel(project: Signal<Workspace>) -> Element {
         });
     };
     rsx! {div {class:"access-page",
-        div {class:"access-intro",div {h2 {{tr("Your studio, together")}}p {{tr("Connect your devices and choose who can watch or take control.")}}}
+        if !compact {div {class:"access-intro",div {h2 {{tr("Your studio, together")}}p {{tr("Connect your devices and choose who can watch or take control.")}}}
             span {class:if session.is_some(){"access-status connected"}else{"access-status"},span {class:"access-status-dot"}if session.is_some(){{tr("Connected")}}else{{tr("Not connected")}}}
-        }
+        }}
         if let Some(session)=session.as_ref() {
             div {class:"access-current",span {class:"access-device-icon","aria-hidden":"true","◈"}div {strong {"{session.device.name}"}p {if session.device.id=="owner"{{tr("This computer owns the server.")}}else{{tr("This device is connected to the server.")}}}}
                 span {class:"access-role-badge",{tr(role_name(&session.device.permissions))}}

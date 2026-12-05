@@ -8,6 +8,7 @@ use crate::{
 };
 use acheflow_client::catalog::ClientCatalog;
 use acheflow_extension_api::interaction::{CommandRule, PollRequest};
+use acheflow_media_api::access::Permission as P;
 use acheflow_media_api::control::ControlAction;
 use dioxus_native::{NodeHandle, prelude::*};
 use std::rc::Rc;
@@ -16,6 +17,7 @@ use std::rc::Rc;
 pub fn Notice() -> Element {
     let client = use_context::<ControlClient>();
     let live = use_context::<LiveClient>();
+    let can_apply = Action::Apply.allowed();
     rsx! {
         crate::control_client::ConnectionNotice {}
         if let Some(error)=client.error.read().as_ref(){p{class:"field-error",role:"alert",{tr_text(error)}}}
@@ -25,9 +27,9 @@ pub fn Notice() -> Element {
                 button{disabled:(client.busy)() || (live.busy)(),onclick:move |_|client.resolve_sync_conflict(false),{tr("Keep local edits")}}
             }
         }
-        if client.connection.read().is_none() && client.state.read().as_ref().is_some_and(|s|s.workspace_id.as_deref()!=Some(client.project.read().id.as_str())) {
+        if (can_apply || !crate::server_access::hosted_interface()) && client.connection.read().is_none() && client.state.read().as_ref().is_some_and(|s|s.workspace_id.as_deref()!=Some(client.project.read().id.as_str())) {
             div{class:"panel-note row",p{{tr("Apply this workspace to connect its chat and extensions.")}}
-                if Action::Apply.allowed() {button{disabled:live.media_controls_disabled(),onclick:move |_|live.command(Action::Apply),{tr("Apply workspace")}}}
+                if can_apply {button{disabled:live.media_controls_disabled(),onclick:move |_|live.command(Action::Apply),{tr("Apply workspace")}}}
             }
         }
     }
@@ -190,7 +192,7 @@ pub fn ChatPanel() -> Element {
         section{class:"panel chat-panel",
             div{class:"panel-heading",h2{{tr("Chat")}}if channels.is_empty(){span{class:"form-help",{tr("No connected channel")}}}}
             Notice{}
-            div{class:"chat-history",role:"log","aria-label":tr("Chat messages"),
+            if crate::server_access::section_allowed(&[P::ChatRead]) {div{class:"chat-history",role:"log","aria-label":tr("Chat messages"),
                 if state.chat.entries.is_empty(){p{class:"form-help",{tr("Messages will appear when a connected channel receives chat.")}}}
                 for entry in state.chat.entries.clone() {
                     {
@@ -212,8 +214,8 @@ pub fn ChatPanel() -> Element {
                         }}
                     }
                 }
-            }
-            personal_chat::Composer{channels,text}
+            }}
+            if crate::server_access::section_allowed(&[P::ChatSend]) {personal_chat::Composer{channels,text}}
         }
     }
 }
@@ -251,19 +253,21 @@ pub fn InteractivePage(#[props(default)] relay_mode: bool) -> Element {
         String::new()
     };
     let poll_target = target.clone();
+    let can_manage = crate::server_access::section_allowed(&[P::InteractiveManage]);
+    let can_edit_rules = can_manage && crate::server_access::section_allowed(&[P::ScenesManage]);
     rsx! {
         div{class:"page-heading",div{h1{{tr("Interactive")}}p{if relay_mode {{tr("Polls and viewer activity from connected channels.")}}else{{tr("Polls and viewer interactions with your scenes.")}}}}}
         Notice{}
-        div{class:"interaction-channel",
+        if can_manage {div{class:"interaction-channel",
             crate::live::Choice{label:tr("Channel"),value:target.clone(),choices:std::iter::once("All channels".to_owned()).chain(channels.iter().map(|key|state.channels.iter().find(|c|c.key()==*key).map(|c|c.label.clone()).unwrap_or_else(||key.clone()))).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(channels.iter().cloned()).collect::<Vec<_>>()),change:move |id|channel.set(id)}
             if channels.is_empty(){p{class:"form-help",if relay_mode {{tr("Connect a channel in Extensions to start polls.")}}else{{tr("Connect a channel in Extensions to start polls and configure commands.")}}}}
-        }
+        }}
         div{class:"interaction-grid",
                 section{class:"panel",div{class:"panel-heading",h2{{tr("Polls")}}}
-                    div{class:"padded",label{class:"field",span{{tr("Question")}}input{value:"{question}",maxlength:500,oninput:move|e|question.set(e.value())}}label{class:"field",span{{tr("Options, separated by ;")}}input{value:"{options}",oninput:move|e|options.set(e.value())}}button{disabled:(client.busy)() || channels.is_empty() || question().trim().is_empty(),onclick:move |_|client.command(ControlAction::CreatePoll{poll:PollRequest{question:question(),options:options().split(';').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect::<Vec<_>>(),channels:if poll_target.is_empty(){vec![]}else{vec![poll_target.clone()]},duration_seconds:60}}),{tr("Start 60-second poll")}}p{class:"form-help",{tr("Results are updated by the selected extensions.")}}}
-                    for poll in state.polls.iter().rev().take(5).cloned(){div{class:"poll-result",strong{"{poll.question}"}for (index,option) in poll.options.iter().enumerate(){p{"{index+1}. {option} — {poll.votes[index]}"}}for target in poll.targets.clone() {p{class:"form-help","{target.channel}: "{tr_text(&target.state)}}if let Some(error)=target.error{p{class:"field-error",{tr_text(&error)}}}}if !poll.closed && poll.targets.iter().any(|t| t.state!="closing"){div{class:"row",button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:false}),{tr("Close")}}button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:true}),{tr("Cancel")}}}}else{p{class:"form-help",if !poll.closed{{tr("Collecting final results…")}}else if poll.cancelled{{tr("Cancelled")}}else{{tr("Closed")}}}}}}
+                    if can_manage {div{class:"padded",label{class:"field",span{{tr("Question")}}input{value:"{question}",maxlength:500,oninput:move|e|question.set(e.value())}}label{class:"field",span{{tr("Options, separated by ;")}}input{value:"{options}",oninput:move|e|options.set(e.value())}}button{disabled:(client.busy)() || channels.is_empty() || question().trim().is_empty(),onclick:move |_|client.command(ControlAction::CreatePoll{poll:PollRequest{question:question(),options:options().split(';').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect::<Vec<_>>(),channels:if poll_target.is_empty(){vec![]}else{vec![poll_target.clone()]},duration_seconds:60}}),{tr("Start 60-second poll")}}p{class:"form-help",{tr("Results are updated by the selected extensions.")}}}}
+                    for poll in state.polls.iter().rev().take(5).cloned(){div{class:"poll-result",strong{"{poll.question}"}for (index,option) in poll.options.iter().enumerate(){p{"{index+1}. {option} — {poll.votes[index]}"}}for target in poll.targets.clone() {p{class:"form-help","{target.channel}: "{tr_text(&target.state)}}if let Some(error)=target.error{p{class:"field-error",{tr_text(&error)}}}}if poll.closed {p{class:"form-help",if poll.cancelled{{tr("Cancelled")}}else{{tr("Closed")}}}} else if poll.targets.iter().all(|t| t.state=="closing") {p{class:"form-help",{tr("Collecting final results…")}}} else if can_manage {div{class:"row",button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:false}),{tr("Close")}}button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:true}),{tr("Cancel")}}}}}}
                 }
-            if relay_mode {
+            if can_edit_rules && relay_mode {
                 if state.interactions.iter().any(|interaction| interaction.action.is_none()) {
                     section {class:"panel",
                         div {class:"panel-heading",h2 {{tr("Interactions")}}}
@@ -276,7 +280,7 @@ pub fn InteractivePage(#[props(default)] relay_mode: bool) -> Element {
                         }
                     }
                 }
-            } else {
+            } else if can_edit_rules {
                 CommandEditor{channel:state.channels.iter().find(|c|c.capabilities.iter().any(|s|s=="chat.send")).map(|c|c.key()).unwrap_or_default()}
             }
             section{class:"panel",div{class:"panel-heading",h2{{tr("Donations")}}}div{class:"padded",if state.donations.is_empty(){p{class:"form-help",{tr("Incoming donations appear here.")}}}for donation in state.donations.iter().rev(){div{class:"row",strong{"{donation.display_name}"}span{"{money(donation.amount_minor,donation.decimal_places)} {donation.currency}"}span{"{donation.message}"}}}}}
@@ -373,6 +377,13 @@ pub fn ExtensionsPage() -> Element {
     let snapshot = client.state.read().clone().unwrap_or_default();
     let extensions = snapshot.extensions.clone();
     let local = use_context::<Rc<ClientCatalog>>();
+    let client_visible = crate::server_access::section_allowed(&[P::ChatSend]);
+    let server_visible = crate::server_access::section_allowed(&[
+        P::ExtensionsConfigure,
+        P::ExtensionsRun,
+        P::ExtensionsUpload,
+        P::ExtensionsInstall,
+    ]);
     let scope = use_signal(|| {
         if local.installed.is_empty() && local.errors.is_empty() {
             1
@@ -380,12 +391,17 @@ pub fn ExtensionsPage() -> Element {
             0
         }
     });
-    let mut client_loaded = use_signal(|| scope() == 0);
-    use_effect(move || {
-        if scope() == 0 && !*client_loaded.peek() {
+    let current = match (client_visible, server_visible) {
+        (true, true) => scope(),
+        (true, false) => 0,
+        _ => 1,
+    };
+    let mut client_loaded = use_signal(|| current == 0);
+    use_effect(use_reactive((&current,), move |(current,)| {
+        if current == 0 && !*client_loaded.peek() {
             client_loaded.set(true);
         }
-    });
+    }));
     let mut handles: Signal<[Option<NodeHandle>; 2]> = use_signal(|| [None, None]);
     let client_label = if cfg!(target_arch = "wasm32") {
         "Browser client"
@@ -395,10 +411,10 @@ pub fn ExtensionsPage() -> Element {
     let server = crate::media::server_url(&workspace, "").unwrap_or_else(|e| e);
     rsx! {
         div {class:"page-heading",div {h1 {{tr("Extensions")}}p {{tr("Integrations and logic for this workspace.")}}}}
-        nav{class:"subnav extension-scope-tabs",role:"tablist","aria-label":tr("Extension scope"),
+        if client_visible && server_visible {nav{class:"subnav extension-scope-tabs",role:"tablist","aria-label":tr("Extension scope"),
             for (index,label) in [(0,"Client"),(1,"Server")] {
-                button{class:if scope()==index{"selected"}else{""},role:"tab",id:if index==0{"extensions-tab-client"}else{"extensions-tab-server"},
-                    "aria-selected":(scope()==index).to_string(),"aria-controls":if index==0{"extensions-panel-client"}else{"extensions-panel-server"},tabindex:if scope()==index{0}else{-1},
+                button{class:if current==index{"selected"}else{""},role:"tab",id:if index==0{"extensions-tab-client"}else{"extensions-tab-server"},
+                    "aria-selected":(current==index).to_string(),"aria-controls":if index==0{"extensions-panel-client"}else{"extensions-panel-server"},tabindex:if current==index{0}else{-1},
                     onmounted:move |e|handles.write()[index]=e.data().downcast::<NodeHandle>().cloned(),
                     onclick:move |_|select_extension_scope(scope,handles,index),
                     onkeydown:move |event|{
@@ -415,8 +431,8 @@ pub fn ExtensionsPage() -> Element {
                     {tr(label)}
                 }
             }
-        }
-        section{class:"extension-scope-panel",id:"extensions-panel-client",role:"tabpanel","aria-labelledby":"extensions-tab-client",hidden:scope()!=0,tabindex:0,
+        }}
+        if client_visible {section{class:"extension-scope-panel",id:"extensions-panel-client",role:if server_visible {"tabpanel"} else {"region"},"aria-labelledby":server_visible.then_some("extensions-tab-client"),"aria-label":(!server_visible).then(||tr("Client")),hidden:current!=0,tabindex:0,
             p{class:"form-help extension-scope-context",{tr(client_label)}" · {workspace.name}"}
             div{class:"extension-scope-intro",h2{{tr("Your accounts")}}p{class:"form-help",{tr("Send messages as yourself. Accounts and settings belong to this device; everyone reads the shared server chat.")}}}
             for error in &local.errors {p{class:"field-error",{tr_text(error)}}}
@@ -426,22 +442,22 @@ pub fn ExtensionsPage() -> Element {
             }
             }
             crate::extension_packages::Packages {server:false}
-        }
-        section{class:"extension-scope-panel",id:"extensions-panel-server",role:"tabpanel","aria-labelledby":"extensions-tab-server",hidden:scope()!=1,tabindex:0,
+        }}
+        if server_visible {section{class:"extension-scope-panel",id:"extensions-panel-server",role:if client_visible {"tabpanel"} else {"region"},"aria-labelledby":client_visible.then_some("extensions-tab-server"),"aria-label":(!client_visible).then(||tr("Server")),hidden:current!=1,tabindex:0,
             p{class:"form-help extension-scope-context",{trf("Server: {0}", &[&server])}}
             div{class:"extension-scope-intro",h2{{tr("Shared studio integrations")}}p{class:"form-help",{tr("The server collects chat once for everyone, using its own account. Your role controls which settings you can change.")}}}
             Notice {}
             if !crate::server_access::allows(acheflow_media_api::access::Permission::ExtensionsConfigure) {ServerProviders {}}
-            if scope()==1 {crate::client_authorization::server_settings::ServerSettings {}}
-            if client.state.read().is_none() && client.connection.read().is_none(){p{class:"form-help",{tr("Connecting to the selected server…")}}}
+            if current==1 {crate::client_authorization::server_settings::ServerSettings {}}
+            if crate::control_client::state_visible() && client.state.read().is_none() && client.connection.read().is_none(){p{class:"form-help",{tr("Connecting to the selected server…")}}}
             if client.state.read().is_some() && extensions.is_empty() {p{class:"form-help",{tr("No logic extensions are installed on this server.")}}}
             for status in extensions {
                 ExtensionCard {key:"server:{server}:{workspace.id}:{status.id}", id:status.id, name:status.name, busy:(live.busy)()}
             }
             permissions::WorkspacePermissions {}
             crate::extension_packages::Packages {server:true}
-            if scope()==1 {crate::client_authorization::legacy_accounts::LegacyAccounts {}}
-        }
+            if current==1 {crate::client_authorization::legacy_accounts::LegacyAccounts {}}
+        }}
     }
 }
 

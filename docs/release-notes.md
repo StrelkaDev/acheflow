@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.1.10 — 2026-12-05
+
+- The server-hosted browser client shows only device pairing and language
+  selection until the device connects. The dashboard then shows the pages and
+  controls granted to that device. Disconnecting or revoking access returns it
+  to the pairing screen.
+- Moved the FFmpeg encoder inventory and refresh action from Live settings to
+  Settings → General → Server, alongside the local FFmpeg executable settings.
+  The inventory reloads when the selected server restarts.
+
 ## 0.1.9 — 2026-12-05
 
 - Fixed a crash when pressing Tab or Shift+Tab after editing a text field in

@@ -7,6 +7,7 @@ use crate::{
     sparks::SparksWidget,
     workspaces::{WorkspaceSwitcher, Workspaces, use_workspaces},
 };
+use acheflow_media_api::access::Permission as P;
 use base64::Engine;
 use dioxus_native::{CustomWidgetAttr, prelude::*};
 
@@ -20,6 +21,15 @@ enum BroadcastMode {
 }
 
 impl BroadcastMode {
+    fn allowed(self) -> bool {
+        match self {
+            Self::Live => crate::live::SECTIONS
+                .iter()
+                .any(|name| crate::live::section_allowed(name)),
+            Self::Relay => crate::server_access::section_allowed(&[P::MediaManage]),
+        }
+    }
+
     fn page(self) -> &'static str {
         match self {
             Self::Live => "Live",
@@ -43,6 +53,69 @@ impl BroadcastMode {
 }
 
 pub fn dashboard() -> Element {
+    let (project, catalog, storage_status) = use_workspaces();
+    use_context_provider(|| catalog);
+    let language = crate::localization::provide(catalog);
+    crate::server_settings::provide(project, catalog);
+    crate::server_access::provide(project);
+    use_context_provider(|| {
+        crate::server_access::HostedInterface(!crate::media::can_choose_server())
+    });
+    rsx! {
+        {text_input_mount()}
+        style {{include_str!("dashboard.css")}}
+        DashboardGate { project, catalog, language:language.tag(),
+            DashboardShell { project, catalog, storage_status, language:language.tag() }
+        }
+    }
+}
+
+#[component]
+fn DashboardGate(
+    project: Signal<crate::project::Workspace>,
+    catalog: Signal<crate::workspaces::Catalog>,
+    language: &'static str,
+    children: Element,
+) -> Element {
+    let access = use_context::<crate::server_access::AccessState>();
+    if crate::server_access::hosted_interface() && access.session.read().is_none() {
+        return rsx! {
+            main {class:"device-pairing", lang:language,
+                crate::server_access::Panel {project, compact:true}
+                crate::localization::LanguageSettings {catalog}
+            }
+        };
+    }
+    children
+}
+
+const PAGES: [&str; 5] = ["Overview", "Live", "Relay", "Extensions", "Settings"];
+
+fn page_allowed(page: &str) -> bool {
+    use crate::server_access::section_allowed;
+    match page {
+        "Overview" => section_allowed(&[P::StudioView]),
+        "Live" => BroadcastMode::Live.allowed(),
+        "Relay" => BroadcastMode::Relay.allowed(),
+        "Extensions" => section_allowed(&[
+            P::ChatSend,
+            P::ExtensionsConfigure,
+            P::ExtensionsRun,
+            P::ExtensionsUpload,
+            P::ExtensionsInstall,
+        ]),
+        "Settings" => true,
+        _ => false,
+    }
+}
+
+#[component]
+fn DashboardShell(
+    project: Signal<crate::project::Workspace>,
+    mut catalog: Signal<crate::workspaces::Catalog>,
+    storage_status: Signal<crate::workspaces::StorageStatus>,
+    language: &'static str,
+) -> Element {
     let logo = use_hook(|| {
         format!(
             "data:image/svg+xml;base64,{}",
@@ -62,11 +135,6 @@ pub fn dashboard() -> Element {
         _ => None,
     });
     use_context_provider(|| crate::live_client::LiveTelemetryInterval(telemetry_interval));
-    let (project, mut catalog, storage_status) = use_workspaces();
-    use_context_provider(|| catalog);
-    let language = crate::localization::provide(catalog);
-    crate::server_settings::provide(project, catalog);
-    crate::server_access::provide(project);
     let effects = use_signal(|| catalog.peek().background_animation());
     use_effect(move || {
         let enabled = effects();
@@ -76,7 +144,9 @@ pub fn dashboard() -> Element {
     });
     let workspace_open = use_signal(|| false);
     let live = use_live_client(project);
-    let chat_docked = live.chat_docked();
+    crate::media::provide_encoder_discovery(project);
+    let chat_docked =
+        live.chat_docked() && crate::server_access::section_allowed(&[P::ChatRead, P::ChatSend]);
     let active_mode = use_memo(move || {
         if live.relay_active() {
             Some(BroadcastMode::Relay)
@@ -86,8 +156,28 @@ pub fn dashboard() -> Element {
             None
         }
     });
-    let mode = active_mode().unwrap_or(preferred_mode());
-    let current_page = mode.visible_page(page());
+    let mode = active_mode()
+        .filter(|mode| mode.allowed())
+        .unwrap_or_else(|| {
+            let preferred = preferred_mode();
+            if preferred.allowed() {
+                preferred
+            } else if BroadcastMode::Live.allowed() {
+                BroadcastMode::Live
+            } else {
+                BroadcastMode::Relay
+            }
+        });
+    let requested = mode.visible_page(page());
+    let current_page = if page_allowed(requested) {
+        requested
+    } else {
+        ["Overview", mode.page(), "Extensions", "Settings"]
+            .into_iter()
+            .find(|item| page_allowed(item))
+            .unwrap_or("Settings")
+    };
+    let manage_workspace = crate::server_access::workspace_editor_visible();
     let media_mode = active_mode().map_or("Idle", BroadcastMode::page);
     use_effect(move || {
         if let Some(active) = active_mode() {
@@ -120,13 +210,13 @@ pub fn dashboard() -> Element {
         }
     };
     rsx! {
-        {text_input_mount()}
-        style {{include_str!("dashboard.css")}}
-        div {class:"app",lang:language.tag(),
+        div {class:"app",lang:language,
             aside {class:"sidebar",
                 div {class:"brand",img {class:"brand-mark",alt:"Acheflow",src:logo}"acheflow"}
-                div {class:"workspace-label",{tr("WORKSPACE")}}
-                div {class:"sidebar-workspaces",WorkspaceSwitcher {project,open:workspace_open}}
+                if manage_workspace {
+                    div {class:"workspace-label",{tr("WORKSPACE")}}
+                    div {class:"sidebar-workspaces",WorkspaceSwitcher {project,open:workspace_open}}
+                }
                 SidebarNavigation {mode,active:active_mode(),current_page,
                     onchange:move|next:BroadcastMode|{
                         if active_mode.peek().is_none_or(|active| active==next) {
@@ -139,10 +229,10 @@ pub fn dashboard() -> Element {
             }
             div {class:"workspace",
                 if effects(){SparksBackground {backend}}
-                Workspaces {project,catalog,storage_status,open:workspace_open}
+                if manage_workspace {Workspaces {project,catalog,storage_status,open:workspace_open}}
                 if current_page!="Live" {{notices()}}
                 div {class:if chat_docked{"workspace-body with-live-chat"}else{"workspace-body"},
-                div {class:"tab-viewport",for tab in ["Overview","Live","Relay","Extensions","Settings"] {
+                div {class:"tab-viewport",for tab in PAGES.into_iter().filter(|tab|page_allowed(tab)) {
                     div {key:"{tab}",class:if current_page==tab{"tab-scroll active"}else{"tab-scroll"},"aria-hidden":if current_page==tab{"false"}else{"true"},
                         if tab=="Live" {
                             Live {key:"{catalog.read().active_id()}",project,visible:current_page=="Live",monitor_tab,workspace_notices:if current_page=="Live" {notices()} else {VNode::empty()}}
@@ -159,7 +249,7 @@ pub fn dashboard() -> Element {
                                         Stat {title:tr("SESSION"),value:tr(media_mode),detail:tr("Media worker state"),status:true}
                                     }
                                     if current_page=="Overview" {crate::live::ServerLoadPanel {}}
-                                    section {class:"panel",div {class:"panel-heading",h2 {{tr("Prepare your broadcast")}}}div {class:"padded",h3 {{tr("Sources → Scenes → Studio")}}p {{tr("Register expected RTMP inputs in Live / Sources. Build compositions in Live / Scenes, set separate output profiles in Settings and monitor both formats in Studio.")}}p {{tr("FFmpeg ingests authorized RTMP sources and renders scenes. Manage the live session in Studio.")}}}}
+                                    if manage_workspace {section {class:"panel",div {class:"panel-heading",h2 {{tr("Prepare your broadcast")}}}div {class:"padded",h3 {{tr("Sources → Scenes → Studio")}}p {{tr("Register expected RTMP inputs in Live / Sources. Build compositions in Live / Scenes, set separate output profiles in Settings and monitor both formats in Studio.")}}p {{tr("FFmpeg ingests authorized RTMP sources and renders scenes. Manage the live session in Studio.")}}}}}
                                 }
 
                                 if tab=="Extensions"{
@@ -187,7 +277,7 @@ fn SidebarNavigation(
     onnavigate: EventHandler<&'static str>,
 ) -> Element {
     rsx! {
-        div {class:"sidebar-mode",
+        if BroadcastMode::Live.allowed() && BroadcastMode::Relay.allowed() {div {class:"sidebar-mode",
             div {class:"broadcast-mode-buttons",role:"group","aria-label":tr("Broadcast mode"),
                 for option in [BroadcastMode::Live,BroadcastMode::Relay] {
                     ActionButton {class:if mode==option {"selected"}else{""},aria_label:tr(option.label()),pressed:mode==option,
@@ -198,9 +288,9 @@ fn SidebarNavigation(
             if let Some(active)=active {
                 p {class:"form-help",{trf("Stop {0} to switch modes.", &[&tr(active.page())])}}
             }
-        }
+        }}
         nav {"aria-label":tr("Workspace"),
-            for item in ["Overview",mode.page(),"Extensions","Settings"] {
+            for item in ["Overview",mode.page(),"Extensions","Settings"].into_iter().filter(|item|page_allowed(item)) {
                 button {class:if current_page==item{"nav-item selected"}else{"nav-item"},"data-section":item,
                     "aria-current":if current_page==item {Some("page")} else {None},onclick:move |_|onnavigate.call(item),
                     span {class:"nav-symbol","aria-hidden":"true",if item=="Live"{"▷"}else if item=="Relay"{"⇄"}else if item=="Settings"{"⚙"}else{"▦"}}
@@ -261,17 +351,26 @@ pub(crate) fn GeneralSettings(
     #[props(default = true)] visible: bool,
 ) -> Element {
     let mut section = use_signal(|| "General");
+    let show_logs = crate::server_access::section_allowed(&[P::AccessManage]);
+    let current = if section() == "Logs" && !show_logs {
+        "General"
+    } else {
+        section()
+    };
     rsx! {
         div {class:"page-heading",div {h1 {{tr("Settings")}}p {{tr("Server connection, desktop behavior and appearance.")}}}}
         nav {class:"settings-tabs","aria-label":tr("Settings sections"),
-            crate::diagnostics::TabButton {id:"settings-general",selected:section()=="General",label:tr("General"),onclick:move |_|section.set("General")}
-            crate::diagnostics::TabButton {id:"settings-access",selected:section()=="Access",label:tr("Device access"),onclick:move |_|section.set("Access")}
-            crate::diagnostics::TabButton {id:"settings-logs",selected:section()=="Logs",label:tr("Logs"),onclick:move |_|section.set("Logs")}
+            crate::diagnostics::TabButton {id:"settings-general",selected:current=="General",label:tr("General"),onclick:move |_|section.set("General")}
+            crate::diagnostics::TabButton {id:"settings-access",selected:current=="Access",label:tr("Device access"),onclick:move |_|section.set("Access")}
+            if show_logs {crate::diagnostics::TabButton {id:"settings-logs",selected:current=="Logs",label:tr("Logs"),onclick:move |_|section.set("Logs")}}
         }
-        div {style:if section()=="General"{""}else{"display:none"},
+        div {class:"general-settings","aria-hidden":(current!="General").to_string(),
         crate::localization::LanguageSettings {catalog}
-        crate::server_settings::ServerSettings {project,catalog,storage_status}
-        if visible && section()=="General" {crate::audio_monitor::OutputSettings {}}
+        if crate::live_client::status_visible()
+            || crate::server_access::section_allowed(&[P::AccessManage,P::ExtensionsConfigure,P::ChatSend]) {
+            crate::server_settings::ServerSettings {project,catalog,storage_status}
+        }
+        if visible && current=="General" && crate::server_access::section_allowed(&[P::StudioView]) {crate::audio_monitor::OutputSettings {}}
         section {class:"panel",
             div {class:"panel-heading",h2 {{tr("Appearance")}}}
             div {class:"padded settings-row",
@@ -287,8 +386,8 @@ pub(crate) fn GeneralSettings(
             }
         }
         }
-        if section()=="Access" {crate::server_access::Panel {project}}
-        if section()=="Logs" {crate::diagnostics::LogsPanel {project}}
+        if current=="Access" {crate::server_access::Panel {project}}
+        if current=="Logs" {crate::diagnostics::LogsPanel {project}}
     }
 }
 #[component]
@@ -484,6 +583,102 @@ mod mode_navigation_tests {
     use std::{cell::Cell, rc::Rc};
 
     type ActiveModeSignal = Rc<Cell<Option<Signal<Option<BroadcastMode>>>>>;
+    type TestSession = Rc<Cell<Option<Signal<Option<acheflow_media_api::access::Session>>>>>;
+
+    fn hosted_app() -> Element {
+        let session = use_signal(|| None);
+        use_context::<TestSession>().set(Some(session));
+        let access = crate::server_access::AccessState {
+            session,
+            error: use_signal(String::new),
+        };
+        use_context_provider(|| access);
+        use_context_provider(|| crate::server_access::HostedInterface(true));
+        let project = use_signal(crate::project::Workspace::default);
+        let catalog = use_signal(|| {
+            let mut catalog = crate::workspaces::Catalog::default();
+            catalog.set_language(crate::localization::LanguagePreference::En);
+            catalog
+        });
+        crate::localization::provide(catalog);
+        rsx! {DashboardGate {project,catalog,language:"en",
+            SidebarNavigation {mode:BroadcastMode::Live,active:None,current_page:"Live",
+                onchange:move |_|{},onnavigate:move |_|{}}
+            for name in crate::live::SECTIONS.into_iter().filter(|name|crate::live::section_allowed(name)) {
+                span {"data-available-live-section":name}
+            }
+        }}
+    }
+
+    #[tokio::test]
+    async fn hosted_interface_only_mounts_pairing_until_verified_and_applies_grants() {
+        use acheflow_media_api::access::{Device, Session, User};
+        let harness = TestSession::default();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(hosted_app).with_root_context(harness.clone()),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        settle(&mut doc);
+        assert!(exists(&doc, "#access-connect"));
+        assert!(exists(&doc, "[aria-label='Interface language']"));
+        assert!(!exists(&doc, "[data-section]"));
+        assert!(!exists(&doc, "[data-available-live-section]"));
+
+        let session_with = |grants: &[P]| Session {
+            user: User {
+                id: "test-user".into(),
+                name: "Test user".into(),
+            },
+            server_id: "test-server".into(),
+            device: Device {
+                user_id: "test-user".into(),
+                id: "test-device".into(),
+                name: "Browser".into(),
+                permissions: grants.iter().copied().collect(),
+                expires_at_ms: u64::MAX,
+            },
+        };
+        let mut session = harness.get().unwrap();
+        session.set(Some(session_with(&[
+            P::StudioView,
+            P::ChatRead,
+            P::InteractiveView,
+        ])));
+        settle(&mut doc);
+        assert!(!exists(&doc, "#access-connect"));
+        assert!(exists(&doc, "[data-section=Overview]"));
+        assert!(exists(&doc, "[data-section=Live]"));
+        assert!(exists(&doc, "[data-section=Settings]"));
+        assert!(!exists(
+            &doc,
+            "[data-section=Extensions], .broadcast-mode-buttons"
+        ));
+        for name in ["Analytics", "Studio", "Chat", "Interactive"] {
+            assert!(exists(
+                &doc,
+                &format!("[data-available-live-section='{name}']")
+            ));
+        }
+        for name in ["Sources", "Scenes", "Mixer", "Settings"] {
+            assert!(!exists(
+                &doc,
+                &format!("[data-available-live-section='{name}']")
+            ));
+        }
+
+        session.set(Some(session_with(&[P::AccessManage])));
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-section=Settings]"));
+        assert!(!exists(
+            &doc,
+            "[data-section=Overview], [data-section=Live], [data-section=Extensions]"
+        ));
+        session.set(None);
+        settle(&mut doc);
+        assert!(exists(&doc, "#access-connect"));
+        assert!(!exists(&doc, "[data-section]"));
+    }
 
     fn app() -> Element {
         let control = consume_context::<ActiveModeSignal>();
