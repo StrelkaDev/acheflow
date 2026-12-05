@@ -244,8 +244,12 @@ fn advance_focus(doc: &mut BaseDocument, from: NodeId, backwards: bool) -> bool 
         return false;
     };
     let candidate = |node: &blitz_dom::Node| {
+        // Traversal also visits text and comment nodes, which have no layout data.
+        if !node.is_focussable() {
+            return false;
+        }
         let size = node.final_layout().size;
-        node.is_focussable() && size.width > 0. && size.height > 0. && !hidden(doc, node.id)
+        size.width > 0. && size.height > 0. && !hidden(doc, node.id)
     };
     let next = if backwards {
         doc.prev_node(start, candidate)
@@ -441,6 +445,7 @@ mod tests {
         rsx! {div { id:"pane", style:"overflow:auto;width:280px;height:90px;",
             input {id:"first",r#type:"text",value:"first",oninput:move |_|{}}
             div { "aria-hidden":"true", style:"visibility:hidden;height:180px;",
+                "Hidden field"
                 input {id:"hidden",r#type:"text",value:"hidden",oninput:move |_|{}}
             }
             input {id:"last",r#type:"text",value:"last",oninput:move |_|{}}
