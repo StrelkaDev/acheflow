@@ -136,6 +136,10 @@ fn fixture() -> (Directory, Arc<Access>, Router, String) {
             post(crate::client_bridge::studio).with_state(access.host.clone()),
         )
         .route("/api/server/settings", get(|| async { "private-settings" }))
+        .route(
+            "/api/server/settings/egress",
+            get(|| async { Json(4_000u32) }),
+        )
         .route("/api/server/logs", get(|| async { "private-log" }));
     (directory, access.clone(), access.protect(app), owner)
 }
@@ -288,7 +292,9 @@ async fn relay_server_settings_logs_and_device_administration_are_independent() 
     let (_directory, _access, app, owner) = fixture();
     let surfaces = [
         ("/api/relay", P::RelayManage),
+        ("/api/relay/preview", P::StudioView),
         ("/api/server/settings", P::ServerConfigure),
+        ("/api/server/settings/egress", P::ServerConfigure),
         ("/api/server/logs", P::ServerLogsRead),
         ("/api/access/devices", P::AccessManage),
     ];

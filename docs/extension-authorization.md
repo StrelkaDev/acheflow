@@ -171,13 +171,21 @@ workspace/instance mapping and rejects stale, replayed or unmatched callbacks.
 
 ## Storage and lifetime
 
-On macOS, committed native credentials use Keychain. One record contains the
-accounts for a verified server identity and workspace, with isolated slots for each
+Native provider credentials use Keychain on macOS and user-scoped Windows
+Data Protection (DPAPI) under `%LOCALAPPDATA%/Acheflow/Credentials` on Windows.
+Linux uses encrypted records under `$XDG_STATE_HOME/acheflow/credentials` or
+`$HOME/.local/state/acheflow/credentials`. The Linux directory and its encryption
+key are private to the account running Acheflow. For a systemd server, keep that
+directory on persistent storage and keep the service account stable across restarts.
+A backup containing both the Linux key and records can decrypt the saved
+credentials, so protect the backup like the live directory.
+
+One record contains the accounts for a verified server identity and workspace, with isolated slots for each
 extension and public application ID. One account is active per slot. Disconnect
 removes only that slot; the last disconnect removes the empty workspace record.
 Disabling the client part removes its active session without deleting the saved account. A locked or
-unavailable keychain produces an error; there is no plaintext-file fallback. Other
-native platforms need their own OS vault adapter before durable use.
+unavailable credential store produces an error. On macOS, unlock Keychain
+before retrying a saved account.
 
 Existing per-extension records migrate when that account is next opened or saved.
 The new workspace record is saved before the old record is removed; interrupted
@@ -231,10 +239,10 @@ the application Client ID requires reauthorization. **Stop collecting** preserve
 the account. **Disconnect server account** stops it and removes its credential slot.
 When the server asks for sign-in, choose **Reconnect server account**. Reauthorizing
 the same account preselects its existing channel during review. If the server cannot
-open its credential storage, unlock Keychain on the server and choose **Retry saved
-account** to retry using the stored credentials and settings.
-macOS has the OS vault adapter; other native server platforms fail closed until
-their adapter is implemented.
+open its credential storage, restore access to that store and choose **Retry
+saved account** to retry using the stored credentials and settings.
+The server must run under the same OS account that saved the credentials and
+have persistent access to its credential store.
 
 ## Personal accounts on the trusted server
 

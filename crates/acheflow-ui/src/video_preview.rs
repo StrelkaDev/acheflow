@@ -189,6 +189,55 @@ pub fn VideoPreview(
     }
 }
 
+/// A preview surface shared with Relay's client-side decoder.
+#[derive(Clone)]
+pub(crate) struct Playback {
+    latest: Latest,
+    sequence: Signal<u64>,
+}
+
+impl Playback {
+    pub(crate) fn update(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
+        let sequence = self.sequence.peek().wrapping_add(1);
+        *self.latest.lock().unwrap() = Some(Arc::new(Frame {
+            sequence,
+            snapshot_id: None,
+            received_at: Instant::now(),
+            width,
+            height,
+            rgba,
+        }));
+        self.sequence.set(sequence);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        if self.latest.lock().unwrap().take().is_some() {
+            let sequence = self.sequence.peek().wrapping_add(1);
+            self.sequence.set(sequence);
+        }
+    }
+}
+
+pub(crate) fn use_playback() -> (Playback, Element) {
+    let latest: Latest = use_hook(|| Arc::new(Mutex::new(None)));
+    let widget_latest = latest.clone();
+    let widget = use_hook(move || {
+        CustomWidgetAttr::new(PreviewWidget {
+            latest: widget_latest,
+            gpu: None,
+            fit: true,
+        })
+    });
+    let sequence = use_signal(|| 0u64);
+    let version = sequence();
+    let valid = latest.lock().unwrap().is_some();
+    let surface = rsx! {
+        object {class:"live-preview relay-preview-video",style:if valid {""}else{"visibility:hidden"},
+            "data":widget,"data-frame":"{version}",role:"img","aria-label":tr("Video preview")}
+    };
+    (Playback { latest, sequence }, surface)
+}
+
 fn waiting_notice(encoded: bool) -> &'static str {
     if encoded {
         "Starting encoded preview…"
@@ -239,6 +288,13 @@ async fn fetch_snapshot(
         let message = match response.status().as_u16() {
             401 | 403 => return Err(SnapshotError::AccessDenied),
             202 => "Starting encoded preview…",
+            429 if response
+                .headers()
+                .get("x-acheflow-preview-paused")
+                .is_some_and(|value| value == "egress") =>
+            {
+                "Preview paused to prioritize stream outputs."
+            }
             429 => "All encoded preview slots are busy. Retrying…",
             422 => {
                 "This profile cannot be encoded by the server. Check the output settings and FFmpeg."

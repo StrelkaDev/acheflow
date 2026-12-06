@@ -789,3 +789,10 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
 .permission-identity dt { color:#8797ad; min-width:90px; }
 .permission-identity dd { margin:0; width:calc(100% - 110px); overflow-wrap:anywhere; color:#bac5d5; }
 .permission-empty h3 { margin:0 0 8px; font-size:13px; }
+
+.relay-monitor { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 1fr); align-items:start; gap:16px; }
+.relay-monitor-preview .padded { display:flex; flex-direction:column; gap:12px; }
+.relay-preview-surface { width:100%; aspect-ratio:16/9; min-height:160px; background:#0c1017; }
+.relay-preview-video { width:100%; height:100%; }
+.relay-monitor .chat-panel { min-width:0; }
+@media (max-width:800px) { .relay-monitor { grid-template-columns:minmax(0, 1fr); } }

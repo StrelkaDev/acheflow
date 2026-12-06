@@ -88,7 +88,7 @@ fn ServerCard(source: String) -> Element {
         "reconnecting" => "Reconnecting",
         "failed" => "Unavailable",
         "stopped" if current.is_some() => "Stopped",
-        "connecting" => "Connecting",
+        "starting" | "connecting" => "Connecting",
         _ => "Not configured",
     };
     rsx! {section{class:"panel extension-card server-integration",
@@ -100,7 +100,7 @@ fn ServerCard(source: String) -> Element {
             }
             ActionButton{expanded:Some(expanded()),onclick:move|_|expanded.set(!expanded()),if expanded(){{tr("Close settings")}}else{{tr("Account & settings")}}}
         }
-        if state=="storage_unavailable" {p{class:"padded form-help",role:"alert",{tr("The server could not open the saved account. Unlock Keychain on the server, then choose Retry saved account in Account & settings.")}}}
+        if state=="storage_unavailable" {p{class:"padded form-help",role:"alert",{tr("The server could not open the saved account. Check the server credential store, then choose Retry saved account in Account & settings.")}}}
         if expanded(){div{class:"padded extension-settings",ServerLoad{source}}}
     }}
 }

@@ -338,6 +338,11 @@ async fn authorize(
         (&Method::POST, path) if path.starts_with("/api/access/personal-send/") => {
             principal.allows(P::ChatSend)
         }
+        (&Method::GET, path)
+            if path == "/api/relay/preview" || path.starts_with("/api/relay/preview/") =>
+        {
+            principal.allows(P::StudioView)
+        }
         (&Method::GET | &Method::POST | &Method::DELETE, "/api/relay") => {
             principal.allows(P::RelayManage)
         }
@@ -362,7 +367,7 @@ async fn authorize(
         (&Method::DELETE, path) if path.starts_with("/api/access/devices/") => {
             true // Registry enforces ownership or administrative authority.
         }
-        (&Method::GET | &Method::PUT, "/api/server/settings") => {
+        (&Method::GET | &Method::PUT, "/api/server/settings" | "/api/server/settings/egress") => {
             principal.allows(P::ServerConfigure)
         }
         (&Method::GET, "/api/server/logs") => principal.allows(P::ServerLogsRead),

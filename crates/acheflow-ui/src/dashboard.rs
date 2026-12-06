@@ -26,7 +26,7 @@ impl BroadcastMode {
             Self::Live => crate::live::SECTIONS
                 .iter()
                 .any(|name| crate::live::section_allowed(name)),
-            Self::Relay => crate::server_access::section_allowed(&[P::RelayManage]),
+            Self::Relay => crate::server_access::section_allowed(&[P::RelayManage, P::StudioView]),
         }
     }
 
@@ -261,7 +261,7 @@ fn DashboardShell(
                         }
                     }
                 }}
-                BroadcastChat {docked:chat_docked}
+                BroadcastChat {docked:chat_docked && !(current_page=="Relay" && relay_tab().visible()==RelayTab::Preview)}
                 }
             }
         }
@@ -650,10 +650,8 @@ mod mode_navigation_tests {
         assert!(exists(&doc, "[data-section=Overview]"));
         assert!(exists(&doc, "[data-section=Live]"));
         assert!(exists(&doc, "[data-section=Settings]"));
-        assert!(!exists(
-            &doc,
-            "[data-section=Extensions], .broadcast-mode-buttons"
-        ));
+        assert!(!exists(&doc, "[data-section=Extensions]"));
+        assert!(exists(&doc, ".broadcast-mode-buttons"));
         for name in ["Analytics", "Studio", "Chat", "Interactive"] {
             assert!(exists(
                 &doc,

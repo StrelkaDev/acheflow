@@ -5,6 +5,7 @@ mod code_editor;
 mod control_client;
 mod dashboard;
 mod diagnostics;
+mod egress;
 mod extension_packages;
 pub mod extension_panel;
 #[cfg(test)]

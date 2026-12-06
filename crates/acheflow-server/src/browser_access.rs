@@ -39,6 +39,9 @@ fn origins(value: &str) -> Result<CorsLayer, String> {
             HeaderName::from_static(acheflow_media_api::live::PREVIEW_FRAME_ID_HEADER),
             HeaderName::from_static("x-frame-width"),
             HeaderName::from_static("x-frame-height"),
+            HeaderName::from_static("x-acheflow-preview-paused"),
+            HeaderName::from_static("x-acheflow-preview-quality"),
+            HeaderName::from_static("x-acheflow-segment"),
         ]))
 }
 

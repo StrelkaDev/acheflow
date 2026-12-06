@@ -34,6 +34,8 @@ pub struct ServerSettings {
     pub rtmp_port: u16,
     pub http_tls: TlsFiles,
     pub rtmp_tls: TlsFiles,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress_limit_kbps: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +55,7 @@ impl Default for ServerSettings {
             rtmp_port: 1935,
             http_tls: TlsFiles::default(),
             rtmp_tls: TlsFiles::default(),
+            egress_limit_kbps: None,
         }
     }
 }

@@ -361,7 +361,7 @@ async fn prepare_attempt(
         "-c:a",
         "aac",
         "-b:a",
-        "128k",
+        &format!("{}k", acheflow_media_api::live::LIVE_AUDIO_BITRATE_KBPS),
         "-ar",
         "48000",
         "-ac",

@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.1.12 — 2026-12-07
+
+- Provider credentials now persist on Linux and Windows. Saved server accounts
+  can resume collecting shared chat after a restart.
+- Relay has a source preview tab with a source selector and shared chat for
+  moderators. It plays the source video in the client and offers a lower-bitrate
+  preview when the server has spare capacity.
+- A shared server upload limit applies to Live and Relay. Output editors
+  estimate combined upload before starting, warn when it exceeds the limit, and
+  preserve bandwidth for destinations by pausing previews when needed.
+- Relay setup now describes RTMP and SRT settings for compatible publishers.
+
 ## 0.1.11 — 2026-12-06
 
 - Device invitations now offer separate permissions for Relay, live audio

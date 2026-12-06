@@ -212,6 +212,7 @@ pub(crate) fn ServerSettings(
                 if !(state.error)().is_empty() {p {class:"error",role:"alert",{tr_text((state.error)())}}}
                 p {class:"form-help",role:"status",{storage_status.read().label()}}
             }
+            crate::egress::Settings {project}
             if crate::media::encoders_visible() {ServerEncoderInventory {project}}
         }
         callback_proxy::CallbackProxySettings{project}

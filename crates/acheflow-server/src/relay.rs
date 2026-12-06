@@ -1,3 +1,5 @@
+mod preview;
+
 use crate::{live::RuntimeState, rtmp};
 use acheflow_media_api::{
     MediaCapabilities, MediaType,
@@ -10,7 +12,7 @@ use acheflow_media_api::{
 };
 use axum::{
     Json, Router,
-    extract::{Path as RoutePath, State},
+    extract::{Path as RoutePath, Query, State},
     http::StatusCode,
     routing::{delete, get},
 };
@@ -33,6 +35,8 @@ pub(crate) struct Relay {
     srt_bind: IpAddr,
     shutdown: CancellationToken,
     sessions: Mutex<Vec<Session>>,
+    preview_transfer: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(crate) egress_limit: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicU32>>,
 }
 
 struct Session {
@@ -40,6 +44,7 @@ struct Session {
     task: JoinHandle<()>,
     phase: watch::Receiver<RelayPhase>,
     route: RelayRoute,
+    preview: preview::Preview,
 }
 
 type Error = (StatusCode, Json<ApiError>);
@@ -50,7 +55,16 @@ impl Relay {
             srt_bind,
             shutdown,
             sessions: Mutex::new(Vec::new()),
+            preview_transfer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            egress_limit: Default::default(),
         }
+    }
+
+    pub(crate) fn egress_limit_kbps(&self) -> Option<u32> {
+        self.egress_limit
+            .get()
+            .map(|limit| limit.load(std::sync::atomic::Ordering::Relaxed))
+            .filter(|&value| value != 0)
     }
 
     pub(crate) async fn active(&self) -> bool {
@@ -76,6 +90,7 @@ impl Relay {
 
     fn status(&self, sessions: &[Session]) -> RelayStatus {
         RelayStatus {
+            egress_limit_kbps: self.egress_limit_kbps(),
             routes: sessions
                 .iter()
                 .filter(|session| !session.task.is_finished())
@@ -94,6 +109,8 @@ pub(crate) fn routes(runtime: RuntimeState) -> Router {
     Router::new()
         .route("/api/relay", get(status).post(start).delete(stop))
         .route("/api/relay/{input}/{port}", delete(stop_route))
+        .route("/api/relay/preview", get(preview_routes))
+        .route("/api/relay/preview/{input}/{port}", get(preview_segment))
         .layer(axum::extract::DefaultBodyLimit::max(48 * 1024))
         .with_state(runtime)
 }
@@ -101,6 +118,67 @@ pub(crate) fn routes(runtime: RuntimeState) -> Router {
 async fn status(State(runtime): State<RuntimeState>) -> Json<RelayStatus> {
     let sessions = runtime.relay.sessions.lock().await;
     Json(runtime.relay.status(&sessions))
+}
+
+async fn preview_routes(
+    State(runtime): State<RuntimeState>,
+) -> Json<Vec<acheflow_media_api::relay::RelayPreviewSource>> {
+    let sessions = runtime.relay.sessions.lock().await;
+    Json(
+        sessions
+            .iter()
+            .filter(|session| !session.task.is_finished())
+            .map(|session| acheflow_media_api::relay::RelayPreviewSource {
+                input: session.route.input,
+                port: session.route.port,
+            })
+            .collect(),
+    )
+}
+
+#[derive(serde::Deserialize)]
+struct PreviewQuery {
+    after: Option<u64>,
+    #[serde(default)]
+    reduced: bool,
+}
+
+async fn preview_segment(
+    State(runtime): State<RuntimeState>,
+    RoutePath((input, port)): RoutePath<(RelayInput, u16)>,
+    Query(query): Query<PreviewQuery>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let preview = {
+        let sessions = runtime.relay.sessions.lock().await;
+        sessions
+            .iter()
+            .find(|session| {
+                !session.task.is_finished()
+                    && session.route.input == input
+                    && session.route.port == port
+            })
+            .map(|session| session.preview.clone())
+    };
+    let Some(preview) = preview else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if preview.stalled() {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    let Some(segment) = preview.segment(query.after) else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    let Ok(permit) = runtime.relay.preview_transfer.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let limit = runtime
+        .relay
+        .egress_limit_kbps()
+        .map(|kbps| u64::from(kbps) * 1000);
+    segment
+        .response(runtime, preview, query.reduced, limit, permit)
+        .await
 }
 
 async fn start(
@@ -206,6 +284,8 @@ async fn start(
     })?;
     let route = settings.status();
     let task_cancel = cancel.clone();
+    let preview = preview::Preview::default();
+    let worker_preview = preview.clone();
     let task = tokio::spawn(async move {
         if let Some((listener, digest)) = listener.zip(settings.rtmp_key_digest) {
             let (sender, receiver) = mpsc::channel(1);
@@ -217,13 +297,23 @@ async fn start(
                 Some(receiver),
                 &task_cancel,
                 &phase_tx,
+                &worker_preview,
             );
             tokio::join!(serve, async {
                 work.await;
                 task_cancel.cancel();
             });
         } else {
-            run_workers(&settings, &executable, first, None, &task_cancel, &phase_tx).await;
+            run_workers(
+                &settings,
+                &executable,
+                first,
+                None,
+                &task_cancel,
+                &phase_tx,
+                &worker_preview,
+            )
+            .await;
         }
     });
     sessions.push(Session {
@@ -231,6 +321,7 @@ async fn start(
         task,
         phase,
         route,
+        preview,
     });
     runtime.start_load_monitoring();
     Ok(Json(relay.status(&sessions)))
@@ -276,6 +367,7 @@ async fn run_workers(
     mut streams: Option<mpsc::Receiver<rtmp::RelayStream>>,
     cancel: &CancellationToken,
     phase: &watch::Sender<RelayPhase>,
+    preview: &preview::Preview,
 ) {
     loop {
         let stream = if let Some(streams) = &mut streams {
@@ -302,7 +394,11 @@ async fn run_workers(
             None
         };
         if streams.is_none() || stream.is_some() {
-            forward(child, stream, cancel, phase).await;
+            let muxer = match settings.input {
+                RelayInput::Rtmp => "flv",
+                RelayInput::Srt => "mpegts",
+            };
+            forward(child, stream, cancel, phase, (preview, executable, muxer)).await;
         }
         phase.send_replace(RelayPhase::Retrying);
         loop {
@@ -323,51 +419,64 @@ async fn forward(
     stream: Option<rtmp::RelayStream>,
     cancel: &CancellationToken,
     phase: &watch::Sender<RelayPhase>,
+    (preview, executable, muxer): (&preview::Preview, &Path, &str),
 ) {
-    let mut progress = BufReader::new(child.stdout.take().expect("piped FFmpeg progress")).lines();
+    let video = child.stdout.take().expect("piped FFmpeg preview");
+    let mut progress = BufReader::new(child.stderr.take().expect("piped FFmpeg progress")).lines();
+    let preview_reader = preview.remux(video, executable, muxer);
     let pipe = child.stdin.take();
-    let progress = async {
-        let stall = Duration::from_secs(20);
-        let deadline = tokio::time::sleep(stall);
-        tokio::pin!(deadline);
-        let mut last_time = 0;
-        loop {
-            let line = tokio::select! {
-                // A network muxer can keep FFmpeg alive after an input ends.
-                _ = &mut deadline, if last_time > 0 => return true,
-                line = progress.next_line() => line,
-            };
-            let Ok(Some(line)) = line else { break };
-            if let Some(time) = line
-                .strip_prefix("out_time_us=")
-                .and_then(|value| value.parse::<i64>().ok())
-                .filter(|time| *time > last_time)
-            {
-                last_time = time;
-                deadline.as_mut().reset(tokio::time::Instant::now() + stall);
-                phase.send_replace(RelayPhase::Forwarding);
-            }
-        }
-        child.wait().await.is_err()
-    };
-    let finished = async {
-        tokio::pin!(progress);
-        if let Some(((mut stream, _permit), mut pipe)) = stream.zip(pipe) {
-            tokio::select! {
-                result = &mut progress => result,
-                _ = tokio::io::copy(&mut stream, &mut pipe) => {
-                    drop(pipe);
-                    progress.await
+    let should_kill = {
+        let progress = async {
+            let stall = Duration::from_secs(20);
+            let deadline = tokio::time::sleep(stall);
+            tokio::pin!(deadline);
+            let mut last_time = 0;
+            loop {
+                let line = tokio::select! {
+                    // A network muxer can keep FFmpeg alive after an input ends.
+                    _ = &mut deadline, if last_time > 0 => return true,
+                    line = progress.next_line() => line,
+                };
+                let Ok(Some(line)) = line else { break };
+                if let Some(time) = line
+                    .strip_prefix("out_time_us=")
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .filter(|time| *time > last_time)
+                {
+                    last_time = time;
+                    deadline.as_mut().reset(tokio::time::Instant::now() + stall);
+                    preview.forwarded();
+                    phase.send_replace(RelayPhase::Forwarding);
                 }
             }
-        } else {
-            progress.await
+            child.wait().await.is_err()
+        };
+        let finished = async {
+            tokio::pin!(progress);
+            if let Some(((mut stream, _permit), mut pipe)) = stream.zip(pipe) {
+                tokio::select! {
+                    result = &mut progress => result,
+                    _ = tokio::io::copy(&mut stream, &mut pipe) => {
+                        drop(pipe);
+                        progress.await
+                    }
+                }
+            } else {
+                progress.await
+            }
+        };
+        tokio::pin!(preview_reader);
+        let mut preview_finished = false;
+        tokio::pin!(finished);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break true,
+                result = &mut finished => break result,
+                () = &mut preview_reader, if !preview_finished => preview_finished = true,
+            }
         }
     };
-    let should_kill = tokio::select! {
-        _ = cancel.cancelled() => true,
-        result = finished => result,
-    };
+    preview.clear();
     if should_kill {
         let _ = child.kill().await;
     }
@@ -379,6 +488,7 @@ struct Settings {
     input: RelayInput,
     port: u16,
     outputs: Vec<OutputSettings>,
+    input_bitrate_kbps: Option<u32>,
 }
 
 struct OutputSettings {
@@ -449,6 +559,7 @@ impl Settings {
             input: request.input,
             port: request.port,
             outputs,
+            input_bitrate_kbps: request.input_bitrate_kbps.filter(|&value| value != 0),
         })
     }
 
@@ -457,6 +568,7 @@ impl Settings {
             input: self.input,
             port: self.port,
             phase: RelayPhase::WaitingForSource,
+            input_bitrate_kbps: self.input_bitrate_kbps,
             outputs: self
                 .outputs
                 .iter()
@@ -619,11 +731,11 @@ impl Settings {
             "-nostdin",
             "-nostats",
             "-loglevel",
-            "error",
+            "quiet",
             "-max_alloc",
             "67108864",
             "-progress",
-            "pipe:1",
+            "pipe:2",
             "-rw_timeout",
             "8000000",
         ]);
@@ -645,6 +757,16 @@ impl Settings {
         for output in &self.outputs {
             output.append(&mut command, self.outputs.len() > 1);
         }
+        // A bounded FIFO copies original packets out of the primary process.
+        // A null sink keeps the tee alive if the preview consumer fails.
+        let preview_muxer = match self.input {
+            RelayInput::Rtmp => "flv:flvflags=no_duration_filesize",
+            RelayInput::Srt => "mpegts",
+        };
+        let tap = format!(
+            "[onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1:f={preview_muxer}:flush_packets=1]pipe:1|[f=null]pipe:1"
+        );
+        command.args(["-map", "0:v:0", "-c:v", "copy", "-f", "tee", &tap]);
         command
             .stdin(if self.input == RelayInput::Rtmp {
                 Stdio::piped()
@@ -654,7 +776,7 @@ impl Settings {
             .stdout(Stdio::piped())
             // FFmpeg diagnostics can contain stream keys and passphrases.
             .env_remove("FFREPORT")
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         command
     }

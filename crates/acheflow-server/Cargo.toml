@@ -27,7 +27,7 @@ url = "2"
 subtle = "=2.4.1"
 tokio.workspace = true
 tower-http.workspace = true
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "network"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 acheflow-camera = { path = "../acheflow-camera" }

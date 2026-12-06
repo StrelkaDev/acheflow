@@ -29,6 +29,8 @@ pub struct StartRelay {
     pub stream_key: String,
     #[serde(default)]
     pub passphrase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_bitrate_kbps: Option<u32>,
     pub outputs: Vec<RelayOutput>,
 }
 
@@ -119,6 +121,8 @@ pub enum RelayPhase {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RelayStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_limit_kbps: Option<u32>,
     pub routes: Vec<RelayRoute>,
     pub srt_bind: std::net::IpAddr,
 }
@@ -128,6 +132,14 @@ pub struct RelayRoute {
     pub input: RelayInput,
     pub port: u16,
     pub phase: RelayPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_bitrate_kbps: Option<u32>,
     /// Destinations contain only the scheme, host and port.
     pub outputs: Vec<RelayOutput>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayPreviewSource {
+    pub input: RelayInput,
+    pub port: u16,
 }

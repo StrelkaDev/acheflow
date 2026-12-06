@@ -150,6 +150,10 @@ async fn serve(
     let media_state: ffmpeg::CapabilityState =
         std::sync::Arc::new(tokio::sync::Mutex::new(capabilities));
     let runtime = live::Runtime::new(media_state.clone(), rtmp_listener.local_addr()?.to_string());
+    let _ = runtime
+        .relay
+        .egress_limit
+        .set(settings.egress_limit.clone());
     let control_host = control::ControlHost::new(runtime.clone());
     let access = access::Access::open(access_path, control_host.clone())?;
     control_host.providers.set_server(&access.server_id())?;
@@ -186,6 +190,10 @@ async fn serve(
         .route(
             "/api/server/settings",
             get(settings::get).put(settings::save),
+        )
+        .route(
+            "/api/server/settings/egress",
+            get(settings::get_egress).put(settings::save_egress),
         )
         .with_state(settings);
     let live_routes = audio_monitor::routes()

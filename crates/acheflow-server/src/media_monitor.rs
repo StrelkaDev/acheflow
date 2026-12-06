@@ -14,12 +14,14 @@ const LOAD_INTERVAL: Duration = Duration::from_millis(250);
 pub struct ServerMonitor {
     started: OnceLock<()>,
     history: Arc<Mutex<VecDeque<ServerLoadSample>>>,
+    egress: Arc<Mutex<Option<(Instant, u64)>>>,
 }
 
 impl ServerMonitor {
     pub(crate) fn start(&self) {
         self.started.get_or_init(|| {
             let history = Arc::downgrade(&self.history);
+            let egress = Arc::downgrade(&self.egress);
             let gpu = gpu_monitor::start(history.clone());
             tokio::spawn(async move {
                 let interval = LOAD_INTERVAL.max(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
@@ -28,32 +30,60 @@ impl ServerMonitor {
                 let mut system = sysinfo::System::new().ok();
                 let mut primed = false;
                 let mut legacy_gpu = None;
+                let mut networks = sysinfo::Networks::new_with_refreshed_list().ok();
+                let mut last_network_sample = Instant::now();
                 while let Some(history) = history.upgrade() {
                     ticker.tick().await;
                     let Some(mut current) = system.take() else {
                         break;
                     };
                     // System calls stay off the renderer and the async workers.
-                    let Ok((updated, mut sample)) = tokio::task::spawn_blocking(move || {
-                        current.refresh_cpu_usage();
-                        current.refresh_memory_specifics(
-                            sysinfo::MemoryRefreshKind::nothing().with_ram(),
-                        );
-                        let sample = ServerLoadSample {
-                            time_ms: crate::control::now_ms(),
-                            cpu_percent: current.global_cpu_usage().clamp(0., 100.),
-                            ram_used_bytes: current.used_memory(),
-                            ram_total_bytes: current.total_memory(),
-                            busiest_gpu_percent: None,
-                            gpus: Vec::new(),
-                        };
-                        (current, sample)
-                    })
-                    .await
+                    let Ok((updated, updated_networks, sent, mut sample)) =
+                        tokio::task::spawn_blocking(move || {
+                            if let Some(networks) = networks.as_mut() {
+                                networks.refresh(true);
+                            }
+                            let sent = networks.as_ref().map(|interfaces| {
+                                interfaces
+                                    .iter()
+                                    .filter(|(name, _)| {
+                                        let name = name.to_string_lossy().to_ascii_lowercase();
+                                        name != "lo" && name != "lo0" && !name.contains("loopback")
+                                    })
+                                    .fold(0u64, |total, (_, data)| {
+                                        total.saturating_add(data.transmitted())
+                                    })
+                            });
+                            current.refresh_cpu_usage();
+                            current.refresh_memory_specifics(
+                                sysinfo::MemoryRefreshKind::nothing().with_ram(),
+                            );
+                            let sample = ServerLoadSample {
+                                time_ms: crate::control::now_ms(),
+                                cpu_percent: current.global_cpu_usage().clamp(0., 100.),
+                                ram_used_bytes: current.used_memory(),
+                                ram_total_bytes: current.total_memory(),
+                                busiest_gpu_percent: None,
+                                gpus: Vec::new(),
+                            };
+                            (current, networks, sent, sample)
+                        })
+                        .await
                     else {
                         break;
                     };
                     system = Some(updated);
+                    networks = updated_networks;
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(last_network_sample).as_secs_f64();
+                    last_network_sample = now;
+                    if primed
+                        && elapsed > 0.
+                        && let Some(egress) = egress.upgrade()
+                    {
+                        *egress.lock().unwrap() =
+                            sent.map(|bytes| (now, (bytes as f64 * 8. / elapsed) as u64));
+                    }
                     if primed && sample.ram_total_bytes > 0 && sample.cpu_percent.is_finite() {
                         sample.gpus = std::mem::take(&mut *gpu.lock().unwrap());
                         if !sample.gpus.is_empty() {
@@ -84,6 +114,18 @@ impl ServerMonitor {
                 }
             });
         });
+    }
+
+    pub(crate) fn latest(&self) -> Option<ServerLoadSample> {
+        self.history.lock().unwrap().back().cloned()
+    }
+
+    pub(crate) fn egress_bps(&self) -> Option<u64> {
+        self.egress
+            .lock()
+            .unwrap()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(2))
+            .map(|(_, bps)| bps)
     }
 
     pub fn samples_since(&self, after: Option<u64>) -> Vec<ServerLoadSample> {

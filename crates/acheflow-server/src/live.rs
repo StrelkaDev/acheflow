@@ -53,7 +53,7 @@ pub struct Runtime {
     pub rtmp_tls: std::sync::atomic::AtomicBool,
     pub shutdown: CancellationToken,
     pub activated: std::sync::atomic::AtomicBool,
-    monitor: crate::media_monitor::ServerMonitor,
+    pub(crate) monitor: crate::media_monitor::ServerMonitor,
     saved: Mutex<(u64, Option<crate::workspace_store::Store>)>,
 }
 
@@ -80,6 +80,14 @@ impl Runtime {
             activated: std::sync::atomic::AtomicBool::new(false),
             monitor: Default::default(),
             saved: Mutex::new((0, None)),
+        })
+    }
+
+    fn preview_link_busy(&self) -> bool {
+        self.relay.egress_limit_kbps().is_some_and(|kbps| {
+            self.monitor
+                .egress_bps()
+                .is_some_and(|used| used >= u64::from(kbps) * 800)
         })
     }
 
@@ -118,6 +126,7 @@ impl Runtime {
             })
             .collect();
         LiveStatus {
+            egress_limit_kbps: self.relay.egress_limit_kbps(),
             relay_active,
             stop_output_supported: true,
             activated: self.activated.load(Ordering::Acquire),
@@ -1255,6 +1264,13 @@ pub async fn preview(
         Ok(output) => output,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
+    if runtime.preview_link_busy() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("x-acheflow-preview-paused", "egress")],
+        )
+            .into_response();
+    }
     let (encoded, snapshot_format) = match query.get("mode").map(String::as_str) {
         Some("encoded") if output.is_some() => (
             Some(runtime.capabilities.lock().await.clone()),
@@ -1343,6 +1359,13 @@ pub async fn source_preview(
     Path(id): Path<u32>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if runtime.preview_link_busy() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("x-acheflow-preview-paused", "egress")],
+        )
+            .into_response();
+    }
     let frame = {
         let workspace = runtime.workspace.read().unwrap();
         if query

@@ -28,13 +28,15 @@ support the codecs and tracks it receives.
 
 1. Choose **RTMP** for a publisher running on the server machine, or **SRT**
    for an encrypted publisher. Use a free listen port. Each RTMP source has a
-   generated stream key that you can replace before starting. In OBS, enter
-   `rtmp://127.0.0.1:PORT/live` as the server and use that source's key in the
+   generated stream key that you can replace before starting. In your RTMP sender,
+   enter `rtmp://127.0.0.1:PORT/live` as the server and use that source's key in the
    stream key field. If your publisher takes a single URL, select **Show full
    RTMP URL** before starting the route. Acheflow checks the key before accepting
    a publication. SRT binds to the same
-   interface as the server's RTMP ingest and requires a shared passphrase. In
-   OBS, append `&pbkeylen=16&passphrase=YOUR-PASSPHRASE` to the SRT source URL.
+   interface as the server's RTMP ingest. Configure your SRT sender in caller
+   mode with the shared passphrase and AES-128 encryption. If the sender takes
+   those settings in the URL, append `&pbkeylen=16&passphrase=YOUR-PASSPHRASE`
+   to the displayed SRT address.
 2. Use **Add output** to add the destinations for that source. Enter each full
    RTMP(S) publish URL including its stream key, or an SRT receiver URL with a
    UDP port. The relay connects as an SRT caller.
@@ -51,6 +53,33 @@ is running, including a Live program preview, stop it before switching modes.
 The **Chat** tab uses the workspace’s connected channels and permissions. During
 an active broadcast, chat appears in the sidebar. **Interactive** shows polls,
 donations and extension actions that work without a scene.
+
+Open **Relay / Preview** and choose the input to monitor. With **View studio**
+and **Read chat**, a moderator can watch the source video next to the merged
+workspace chat. Preview uses the original compressed video by default, with a
+delay that depends on the source's keyframe interval. The browser decodes codecs
+it supports. The desktop client uses its local FFmpeg to decode the preview.
+
+**Reduce preview quality** requests a lower-bitrate H.264 preview. The server
+uses a single CPU encoding worker when CPU and memory telemetry show headroom.
+With insufficient headroom, the player falls back to original video if bandwidth
+allows. The preview pauses with a warning when a forwarding stall is detected
+or when its estimated bitrate would exceed available headroom.
+
+### Upload bandwidth
+
+In **Settings → General → Server**, set **Server upload limit (kbps)** to the
+usable upload capacity. Saving applies immediately to Relay and Live. Enter 0 to
+disable the limit. Existing servers can still use `ACHEFLOW_RELAY_EGRESS_KBPS`
+as a default until an upload limit is saved.
+
+The output editors estimate combined upload before starting and warn if the
+estimate exceeds the limit. The calculation includes audio and a 5% overhead
+allowance. Live includes enabled outputs across both formats. Relay includes
+running routes and the route being edited. For **Stream copy**, enter the
+publisher's combined video and audio bitrate. An empty field leaves that part of
+the estimate unknown. Warnings are advisory. Both modes pause preview when
+upload capacity needs to be reserved for destinations.
 
 Relay runs on the selected server and keeps running when you switch tabs or close
 the client. A publisher can reconnect after a disconnect. Up to eight sources

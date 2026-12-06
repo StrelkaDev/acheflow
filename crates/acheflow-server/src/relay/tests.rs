@@ -9,6 +9,7 @@ fn request(input: RelayInput, port: u16, destination: &str) -> StartRelay {
         port,
         stream_key: RTMP_KEY.into(),
         passphrase: "example-secret".into(),
+        input_bitrate_kbps: None,
         outputs: vec![RelayOutput {
             destination: destination.into(),
             transcode: None,
@@ -236,8 +237,75 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
         };
-        let (published, received, _) = tokio::time::timeout(Duration::from_secs(15), async {
-            tokio::join!(publisher, receive, watch_forwarding)
+        let watch_preview = async {
+            let paths = preview_routes(State(runtime.clone())).await.0;
+            assert_eq!(paths[0].input, input);
+            assert_eq!(paths[0].port, input_port);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let clip = preview_segment(
+                    State(runtime.clone()),
+                    RoutePath((input, input_port)),
+                    Query(PreviewQuery {
+                        after: None,
+                        reduced: false,
+                    }),
+                )
+                .await;
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no preview for {input:?} (SRT output: {srt_output}, transcode: {transcode}, HTTP: {}, phase: {:?})",
+                    clip.status(),
+                    status(State(runtime.clone())).await.0.routes[0].phase,
+                );
+                if clip.status() == StatusCode::OK {
+                    let preview = runtime.relay.sessions.lock().await[0].preview.clone();
+                    let segment = preview.segment(None).expect("current preview segment");
+                    let permit = std::sync::Arc::new(tokio::sync::Semaphore::new(1))
+                        .acquire_owned()
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        segment
+                            .response(runtime.clone(), preview, false, Some(1_000), permit)
+                            .await
+                            .status(),
+                        StatusCode::TOO_MANY_REQUESTS,
+                    );
+                    let bytes = axum::body::to_bytes(clip.into_body(), 2 * 1024 * 1024)
+                        .await
+                        .unwrap();
+                    let decoded = pipe_ffmpeg(
+                        &executable,
+                        &bytes,
+                        &[
+                            "-f",
+                            "mp4",
+                            "-i",
+                            "pipe:0",
+                            "-map",
+                            "0:v:0",
+                            "-f",
+                            "framehash",
+                            "pipe:1",
+                        ],
+                    )
+                    .await;
+                    assert!(
+                        decoded.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&decoded.stderr)
+                    );
+                    assert!(
+                        String::from_utf8_lossy(&decoded.stdout).contains("#dimensions 0: 128x72")
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        };
+        let (published, received, _, _) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(publisher, receive, watch_forwarding, watch_preview)
         })
         .await
         .expect("relay did not forward media before timeout");

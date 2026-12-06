@@ -616,13 +616,35 @@ fn CameraSettings(
 
 #[component]
 fn Settings(mut project: Signal<Workspace>) -> Element {
+    let client = use_context::<LiveClient>();
+    let limit = client
+        .status
+        .read()
+        .as_ref()
+        .and_then(|status| status.egress_limit_kbps);
+    let workspace = project.read();
+    let estimate = crate::egress::Estimate::from_outputs(
+        Orientation::ALL
+            .into_iter()
+            .flat_map(|orientation| &workspace.stream(orientation).outputs)
+            .filter(|output| output.enabled)
+            .map(|output| {
+                Some(
+                    output
+                        .bitrate_kbps
+                        .saturating_add(acheflow_media_api::live::LIVE_AUDIO_BITRATE_KBPS),
+                )
+            }),
+    );
     let (capabilities, _) = use_capabilities(project);
     let snapshot = capabilities.read().clone();
     let available = snapshot.as_ref().and_then(|r| r.as_ref().ok()).cloned();
     rsx! {
         div {class:"page-heading",div {h1 {{tr("Stream settings")}}p {{tr("Separate canvases and outputs for each format.")}}}}
         crate::video_preview::PreviewRate {}
-        for orientation in Orientation::ALL {StreamSettings {key:"{orientation.label()}",project,orientation,capabilities:available.clone()}}
+        for orientation in Orientation::ALL {
+            StreamSettings {key:"{orientation.label()}",project,orientation,capabilities:available.clone(),estimate,limit}
+        }
     }
 }
 #[component]
@@ -630,6 +652,8 @@ fn StreamSettings(
     mut project: Signal<Workspace>,
     orientation: Orientation,
     capabilities: Option<MediaCapabilities>,
+    #[props(default)] estimate: crate::egress::Estimate,
+    #[props(default)] limit: Option<u32>,
 ) -> Element {
     let stream = project.read().stream(orientation).clone();
     let mut expanded = use_signal(|| None::<usize>);
@@ -681,6 +705,9 @@ fn StreamSettings(
             p {class:"form-help", {tr("Stop this format in Studio to save its canvas or change its destination list.")}}
         }
         div {class:"panel-heading",h2 {{tr("Restream outputs")}}button {class:"primary",disabled:running || busy || !can_add_output,onclick:move |_|{let size=project.read().stream(orientation).base.clone();project.write().stream_mut(orientation).outputs.push(Output{ protocol: Default::default(),name:"New destination".into(),url:String::new(),key:String::new(),resolution:size,quality:"Standard".into(),codec:"h264".into(),encoder:None,bitrate_kbps:4500, bitrate_mode: Default::default(),keyframe_interval_secs:2,enabled:true,audio:Default::default()});expanded.set(Some(project.peek().stream(orientation).outputs.len()-1));},{tr("+ Output")}}}
+        if !stream.outputs.is_empty() {
+            div {class:"padded",crate::egress::Budget {estimate, limit}}
+        }
         for (index,out) in stream.outputs.iter().enumerate() {
             {
                 let saved_output = saved.as_ref().and_then(|saved| saved.outputs.get(index));

@@ -7,7 +7,10 @@ use clap::Parser;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 use tokio::sync::Mutex;
 
@@ -57,6 +60,8 @@ pub struct SettingsState {
     startup_saved: ServerSettings,
     path: PathBuf,
     overrides: Vec<String>,
+    egress_fallback: u32,
+    pub egress_limit: Arc<AtomicU32>,
 }
 
 pub fn load(path: &Path) -> Result<ServerSettings, String> {
@@ -176,7 +181,16 @@ impl SettingsState {
         if args.desktop_managed {
             validate_managed(&active)?;
         }
+        let egress_fallback = std::env::var("ACHEFLOW_RELAY_EGRESS_KBPS")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or_default();
+        let egress_limit = Arc::new(AtomicU32::new(
+            saved.egress_limit_kbps.unwrap_or(egress_fallback),
+        ));
         Ok(Arc::new(Self {
+            egress_fallback,
+            egress_limit,
             active,
             startup_saved: saved.clone(),
             saved: Mutex::new(saved),
@@ -187,22 +201,52 @@ impl SettingsState {
 
     async fn status(&self) -> ServerSettingsStatus {
         let saved = self.saved.lock().await.clone();
+        let mut active = self.active.clone();
+        let mut startup_saved = self.startup_saved.clone();
+        active.egress_limit_kbps = saved.egress_limit_kbps;
+        startup_saved.egress_limit_kbps = saved.egress_limit_kbps;
+        let restart_required = saved != active && saved != startup_saved;
+        let limit = self.egress_limit.load(Ordering::Relaxed);
+        active.egress_limit_kbps =
+            (limit != 0 || saved.egress_limit_kbps.is_some()).then_some(limit);
         ServerSettingsStatus {
-            restart_required: saved != self.active && saved != self.startup_saved,
-            active: self.active.clone(),
+            restart_required,
+            active,
             saved,
             overrides: self.overrides.clone(),
         }
     }
 
-    async fn save(&self, settings: ServerSettings) -> Result<(), String> {
-        settings.validate()?;
+    async fn save(&self, mut settings: ServerSettings) -> Result<(), String> {
         let mut saved = self.saved.lock().await;
+        if settings.egress_limit_kbps.is_none() {
+            settings.egress_limit_kbps = saved.egress_limit_kbps;
+        }
+        self.save_locked(&mut saved, settings).await
+    }
+
+    async fn save_egress(&self, kbps: u32) -> Result<(), String> {
+        let mut saved = self.saved.lock().await;
+        let mut pending = saved.clone();
+        pending.egress_limit_kbps = Some(kbps);
+        self.save_locked(&mut saved, pending).await
+    }
+
+    async fn save_locked(
+        &self,
+        saved: &mut ServerSettings,
+        settings: ServerSettings,
+    ) -> Result<(), String> {
+        settings.validate()?;
         let path = self.path.clone();
         let pending = settings.clone();
         tokio::task::spawn_blocking(move || persist(&path, &pending))
             .await
             .map_err(|e| format!("Settings worker failed: {e}"))??;
+        self.egress_limit.store(
+            settings.egress_limit_kbps.unwrap_or(self.egress_fallback),
+            Ordering::Relaxed,
+        );
         *saved = settings;
         Ok(())
     }
@@ -252,6 +296,21 @@ pub async fn save(
         .await
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(ApiError { error })))?;
     Ok(Json(state.status().await))
+}
+
+pub async fn get_egress(State(state): State<Arc<SettingsState>>) -> Json<u32> {
+    Json(state.egress_limit.load(Ordering::Relaxed))
+}
+
+pub async fn save_egress(
+    State(state): State<Arc<SettingsState>>,
+    Json(kbps): Json<u32>,
+) -> Result<Json<u32>, (StatusCode, Json<ApiError>)> {
+    state
+        .save_egress(kbps)
+        .await
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(ApiError { error })))?;
+    Ok(Json(kbps))
 }
 
 #[cfg(test)]
@@ -330,6 +389,8 @@ mod tests {
             saved: Mutex::new(ServerSettings::default()),
             path: path.clone(),
             overrides: vec![],
+            egress_fallback: 0,
+            egress_limit: Default::default(),
         };
         let settings = ServerSettings {
             rtmp_host: "0.0.0.0".into(),
@@ -346,6 +407,8 @@ mod tests {
             saved: Mutex::new(settings.clone()),
             path: path.clone(),
             overrides: vec![],
+            egress_fallback: 0,
+            egress_limit: Default::default(),
         };
         assert!(!restarted.status().await.restart_required);
         let mut invalid = settings.clone();
@@ -360,6 +423,40 @@ mod tests {
 #[cfg(test)]
 mod storage_tests {
     use super::*;
+    #[tokio::test]
+    async fn egress_settings_apply_without_a_restart_and_persist() {
+        let root = std::env::temp_dir().join(format!(
+            "acheflow-egress-settings-{}",
+            acheflow_media_api::workspace::new_token()
+        ));
+        let args = || Args {
+            config: root.join("server.json"),
+            ..Default::default()
+        };
+        let settings = SettingsState::from_args(args()).unwrap();
+        let runtime = crate::live::Runtime::new(Default::default(), "127.0.0.1:1935".into());
+        assert!(
+            runtime
+                .relay
+                .egress_limit
+                .set(settings.egress_limit.clone())
+                .is_ok()
+        );
+        settings.save_egress(12_000).await.unwrap();
+        assert_eq!(runtime.status().await.egress_limit_kbps, Some(12_000));
+        assert_eq!(
+            settings.status().await.active.egress_limit_kbps,
+            Some(12_000)
+        );
+        assert!(!settings.status().await.restart_required);
+        let reopened = SettingsState::from_args(args()).unwrap();
+        assert_eq!(reopened.egress_limit.load(Ordering::Relaxed), 12_000);
+        settings.save_egress(0).await.unwrap();
+        assert_eq!(runtime.relay.egress_limit_kbps(), None);
+        assert_eq!(load(&args().config).unwrap().egress_limit_kbps, Some(0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn custom_settings_path_is_created_and_restored_by_a_new_server_state() {
         let root = std::env::temp_dir().join(format!(

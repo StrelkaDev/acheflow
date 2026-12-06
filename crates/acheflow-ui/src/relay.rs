@@ -1,3 +1,5 @@
+mod monitor;
+
 use crate::localization::{tr, tr_text, trf};
 use crate::{
     live::Choice, media::VideoEncoderPicker, project::Workspace, server_access,
@@ -19,14 +21,29 @@ use reqwest::Method;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelayTab {
     Settings,
+    Preview,
     Chat,
     Interactive,
 }
 
 impl RelayTab {
+    const ALL: [Self; 4] = [Self::Settings, Self::Preview, Self::Chat, Self::Interactive];
+
+    pub(crate) fn visible(self) -> Self {
+        if self.allowed() {
+            self
+        } else {
+            Self::ALL
+                .into_iter()
+                .find(|tab| tab.allowed())
+                .unwrap_or(Self::Settings)
+        }
+    }
+
     fn allowed(self) -> bool {
         match self {
             Self::Settings => server_access::section_allowed(&[Permission::RelayManage]),
+            Self::Preview => server_access::section_allowed(&[Permission::StudioView]),
             Self::Chat => crate::live::section_allowed("Chat"),
             Self::Interactive => crate::live::section_allowed("Interactive"),
         }
@@ -35,6 +52,7 @@ impl RelayTab {
     fn label(self) -> &'static str {
         match self {
             Self::Settings => "Settings",
+            Self::Preview => "Preview",
             Self::Chat => "Chat",
             Self::Interactive => "Interactive",
         }
@@ -48,15 +66,11 @@ pub(crate) fn Relay(
     mut tab: Signal<RelayTab>,
 ) -> Element {
     let chat_docked = use_context::<crate::live_client::LiveClient>().chat_docked();
-    let sections = [RelayTab::Settings, RelayTab::Chat, RelayTab::Interactive]
+    let sections = RelayTab::ALL
         .into_iter()
         .filter(|section| section.allowed())
         .collect::<Vec<_>>();
-    let current = if sections.contains(&tab()) {
-        tab()
-    } else {
-        RelayTab::Settings
-    };
+    let current = tab().visible();
     rsx! {
         div {class:"live-root",
             nav {class:"subnav","aria-label":tr("Relay sections"),
@@ -75,6 +89,7 @@ pub(crate) fn Relay(
                                 main {class:"live-content",
                                     match section {
                                         RelayTab::Settings => rsx! {RelaySettings {project,visible:selected}},
+                                        RelayTab::Preview => rsx! {if selected {monitor::Monitor {project}}},
                                         RelayTab::Chat => rsx! {crate::live::StandaloneChat {running:chat_docked}},
                                         RelayTab::Interactive => rsx! {crate::interaction::InteractivePage {key:"{project.read().id}",relay_mode:true}},
                                     }
@@ -194,6 +209,20 @@ fn RelayControls(endpoint: String, visible: bool, #[props(default)] live_active:
     );
     let current = status();
     let routes = current.as_ref().map(|value| &value.routes);
+    let limit = current.as_ref().and_then(|value| value.egress_limit_kbps);
+    let running_rates = routes
+        .into_iter()
+        .flatten()
+        .flat_map(|route| {
+            route.outputs.iter().map(|output| {
+                output
+                    .transcode
+                    .as_ref()
+                    .map(relay_encoded_rate)
+                    .or(route.input_bitrate_kbps)
+            })
+        })
+        .collect::<Vec<_>>();
     let disabled = busy() || connection().is_some();
     let start_blocked =
         disabled || live_active || routes.is_none_or(|routes| routes.len() >= MAX_RELAY_ROUTES);
@@ -221,7 +250,7 @@ fn RelayControls(endpoint: String, visible: bool, #[props(default)] live_active:
             }
         }
         for id in drafts() {
-            RouteEditor {key:"{id}",id,capabilities,bind,
+            RouteEditor {key:"{id}",id,capabilities,bind,running_rates:running_rates.clone(),limit,
                 active_inputs:routes.into_iter().flatten().map(|route|(route.input,route.port)).collect::<Vec<_>>(),
                 busy:busy(),start_blocked,removable:drafts.read().len()>1,
                 onstart:move|body|submit.call((Method::POST,String::new(),Some(body))),
@@ -325,6 +354,8 @@ fn RouteEditor(
     capabilities: RelayCapabilities,
     bind: Option<std::net::IpAddr>,
     active_inputs: Vec<(RelayInput, u16)>,
+    running_rates: Vec<Option<u32>>,
+    limit: Option<u32>,
     busy: bool,
     start_blocked: bool,
     removable: bool,
@@ -336,6 +367,7 @@ fn RouteEditor(
     let mut stream_key = use_signal(crate::project::new_token);
     let mut show_url = use_signal(|| false);
     let mut passphrase = use_signal(String::new);
+    let mut expected_bitrate = use_signal(String::new);
     let mut outputs = use_signal(|| vec![OutputDraft::new(0)]);
     let mut next_output = use_signal(|| 1u32);
     let available = capabilities.read();
@@ -355,6 +387,21 @@ fn RouteEditor(
         .filter(|_| !is_srt && valid_source)
         .map(|port| format!("rtmp://127.0.0.1:{port}/live/{}", stream_key.read()));
     let valid_outputs = outputs.read().iter().all(|output| output.valid(caps));
+    let input_bitrate = expected_bitrate
+        .read()
+        .parse::<u32>()
+        .ok()
+        .filter(|&value| value > 0);
+    let has_copy = outputs.read().iter().any(|output| !*output.enabled.read());
+    let estimate = crate::egress::Estimate::from_outputs(running_rates.into_iter().chain(
+        outputs.read().iter().map(|output| {
+            if *output.enabled.read() {
+                Some(relay_encoded_rate(&output.transcode.read()))
+            } else {
+                input_bitrate
+            }
+        }),
+    ));
     let active = port_number.is_some_and(|port| active_inputs.contains(&(input(), port)));
     let suffix = id + 1;
     rsx! {
@@ -402,6 +449,13 @@ fn RouteEditor(
                         }
                     }
                     div {class:"field",
+                        if has_copy {
+                            label {class:"field",span {{tr("Expected source bitrate including audio (kbps)")}}
+                                input {r#type:"text",inputmode:"numeric",maxlength:10,value:expected_bitrate(),disabled:busy,
+                                    oninput:move |event| expected_bitrate.set(event.value())}
+                            }
+                        }
+                        crate::egress::Budget {estimate,limit}
                         for (index,output) in outputs().into_iter().enumerate() {
                             OutputEditor {key:"{output.id}",number:index+1,output,capabilities,busy,removable:outputs.read().len()>1,
                                 onremove:move |_|outputs.write().retain(|draft|draft.id!=output.id)}
@@ -417,7 +471,7 @@ fn RouteEditor(
                     ActionButton {class:"primary",disabled:start_blocked||!valid_source||!valid_outputs,onclick:move |_|{
                         if let Some(port)=port_number {
                             onstart.call(StartRelay {
-                                input:*input.peek(),port,
+                                input:*input.peek(),port,input_bitrate_kbps:input_bitrate,
                                 stream_key:if is_srt {String::new()}else{stream_key.peek().clone()},
                                 passphrase:if is_srt {passphrase.peek().clone()}else{String::new()},
                                 outputs:outputs.peek().iter().map(OutputDraft::request).collect(),
@@ -428,6 +482,12 @@ fn RouteEditor(
             }
         }
     }
+}
+
+fn relay_encoded_rate(profile: &RelayTranscode) -> u32 {
+    profile
+        .bitrate_kbps
+        .saturating_add(profile.audio_bitrate_kbps)
 }
 
 #[component]
@@ -547,7 +607,7 @@ fn publisher_details(
     match input {
         RelayInput::Rtmp => rsx! {
             p {class:"readonly-field","rtmp://127.0.0.1:{port}/live"}
-            p {class:"form-help",{tr("On the server machine, enter this address and the source’s stream key in OBS.")}}
+            p {class:"form-help",{tr("On the server machine, configure your RTMP sender with this address and the source’s stream key.")}}
         },
         RelayInput::Srt => {
             let loopback = bind.is_some_and(|address| address.is_loopback());
@@ -557,7 +617,7 @@ fn publisher_details(
                 .unwrap_or_else(|| format!("SERVER-HOST:{port}"));
             rsx! {
                 p {class:"readonly-field","srt://{host}?mode=caller"}
-                p {class:"form-help",{tr("In OBS, append &pbkeylen=16&passphrase=YOUR-PASSPHRASE to the address.")}}
+                p {class:"form-help",{tr("Configure your SRT sender in caller mode with the shared passphrase and AES-128 encryption. For URL-based settings, append &pbkeylen=16&passphrase=YOUR-PASSPHRASE to the address.")}}
                 if loopback {
                     p {class:"form-help",{tr("The server is listening on loopback. For a remote publisher, set the server’s RTMP bind address to a network interface.")}}
                 }
@@ -648,6 +708,72 @@ mod tests {
         while doc.poll(None) {}
     }
 
+    fn monitor_app() -> Element {
+        let endpoint = consume_context::<String>();
+        let project = use_signal(move || Workspace {
+            server_url: endpoint,
+            ..Default::default()
+        });
+        use_context_provider(|| server_access::HostedInterface(true));
+        rsx! { monitor::Monitor {project} }
+    }
+
+    #[tokio::test]
+    async fn monitor_switches_video_inputs_and_requests_reduced_quality() {
+        use acheflow_media_api::relay::RelayPreviewSource;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let server = axum::Router::new()
+            .route("/api/relay/preview", axum::routing::get(|| async {
+                axum::Json(vec![
+                    RelayPreviewSource { input: RelayInput::Rtmp, port: 1936 },
+                    RelayPreviewSource { input: RelayInput::Srt, port: 9000 },
+                ])
+            }))
+            .route("/api/relay/preview/{input}/{port}", axum::routing::get(
+                move |axum::extract::Path((input, port)): axum::extract::Path<(String, u16)>,
+                      axum::extract::RawQuery(query): axum::extract::RawQuery| {
+                    let _ = seen.send((input, port, query.unwrap_or_default()));
+                    async { axum::http::StatusCode::TOO_MANY_REQUESTS }
+                }
+            ));
+        let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(monitor_app).with_root_context(endpoint),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        for (input, port, quality) in [
+            ("rtmp", 1936, false),
+            ("srt", 9000, false),
+            ("srt", 9000, true),
+        ] {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    while doc.poll(None) {}
+                    if requests.try_recv().is_ok_and(|(path, candidate, query)| {
+                        path == input
+                            && candidate == port
+                            && query.contains(&format!("reduced={quality}"))
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            if input == "rtmp" {
+                activate(&mut doc, "button[aria-label='Relay input']");
+                activate(&mut doc, "button[role=option]:last-child");
+            } else if !quality {
+                activate(&mut doc, "button[role=checkbox]");
+            }
+        }
+        server.abort();
+    }
+
     #[tokio::test]
     async fn relay_loads_status_and_reveals_transcode_settings_on_request() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -665,6 +791,7 @@ mod tests {
                 async {
                     axum::Json(RelayStatus {
                         routes: Vec::new(),
+                        egress_limit_kbps: Some(4_000),
                         srt_bind: Ipv4Addr::LOCALHOST.into(),
                     })
                 }
@@ -674,6 +801,7 @@ mod tests {
                 async {
                     axum::Json(RelayStatus {
                         routes: Vec::new(),
+                        egress_limit_kbps: Some(4_000),
                         srt_bind: Ipv4Addr::LOCALHOST.into(),
                     })
                 }
@@ -769,6 +897,14 @@ mod tests {
                 .root_element()
                 .outer_html()
                 .contains("libx264")
+        );
+
+        assert!(
+            doc.inner
+                .borrow()
+                .root_element()
+                .outer_html()
+                .contains("Known outputs already exceed the server limit of 4000 kbps.")
         );
 
         let hardware = "button[aria-label='Hardware']";

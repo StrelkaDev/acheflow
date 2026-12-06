@@ -541,6 +541,8 @@ pub struct RestartOutputRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_limit_kbps: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay_active: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -559,6 +561,7 @@ pub struct LiveStatus {
     pub server_load: Vec<ServerLoadSample>,
 }
 pub const SERVER_LOAD_HISTORY: usize = 240;
+pub const LIVE_AUDIO_BITRATE_KBPS: u32 = 128;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaTelemetry {
