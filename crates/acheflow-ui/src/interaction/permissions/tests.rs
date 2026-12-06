@@ -93,7 +93,7 @@ fn app() -> Element {
                     id: "device".into(),
                     user_id: "operator".into(),
                     name: "Device".into(),
-                    permissions: [P::ExtensionsConfigure].into(),
+                    permissions: [P::ExtensionsConfigure, P::ExtensionsRun].into(),
                     expires_at_ms: u64::MAX,
                 },
             })

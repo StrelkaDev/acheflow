@@ -469,3 +469,60 @@ fn upload_permission_migration_preserves_admin_roles_without_expanding_install_o
             .contains(&P::ExtensionsUpload)
     );
 }
+
+#[test]
+fn legacy_devices_and_invites_keep_equivalent_rights_once() {
+    let (directory, registry, owner) = setup();
+    let legacy = permissions(&[P::StudioView, P::MediaManage, P::AccessManage]);
+    let first = registry.invite(&owner, legacy.clone(), NOW).unwrap();
+    let old_device = registry
+        .pair(&first.code, "Old device", "fixture", NOW)
+        .unwrap();
+    let pending = registry
+        .link_invite(&old_device.session, legacy.clone(), NOW)
+        .unwrap();
+    drop(registry);
+    let path = directory.path();
+    let mut disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    disk["version"] = 3.into();
+    std::fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
+    let registry = Registry::open(path.clone()).unwrap();
+    let expected = legacy
+        .iter()
+        .copied()
+        .chain([
+            P::RelayManage,
+            P::AudioMonitor,
+            P::ServerConfigure,
+            P::ServerLogsRead,
+        ])
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        registry
+            .authenticate(old_device.token.as_deref().unwrap(), NOW)
+            .unwrap()
+            .device
+            .permissions,
+        expected
+    );
+    let linked = registry
+        .pair(&pending.code, "Linked device", "fixture", NOW)
+        .unwrap();
+    assert_eq!(linked.session.device.permissions, expected);
+    let current = registry.authenticate(&directory.owner(), NOW).unwrap();
+    let fresh = registry.invite(&current, legacy.clone(), NOW).unwrap();
+    let fresh = registry
+        .pair(&fresh.code, "New device", "fixture", NOW)
+        .unwrap();
+    drop(registry);
+    assert_eq!(
+        Registry::open(path)
+            .unwrap()
+            .authenticate(fresh.token.as_deref().unwrap(), NOW)
+            .unwrap()
+            .device
+            .permissions,
+        legacy
+    );
+}

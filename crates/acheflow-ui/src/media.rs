@@ -72,7 +72,7 @@ fn use_encoder_discovery(project: Signal<Workspace>) -> (Capabilities, Signal<u3
     let capabilities = use_resource(move || {
         let _ = crate::server_access::identity();
         let _ = crate::server_settings::selected_server_process();
-        let visible = crate::live_client::status_visible();
+        let visible = encoders_visible();
         let next = revision();
         let refresh = next != *handled_revision.peek();
         if refresh {
@@ -88,6 +88,16 @@ fn use_encoder_discovery(project: Signal<Workspace>) -> (Capabilities, Signal<u3
         }
     });
     (capabilities, revision)
+}
+
+pub(crate) fn encoders_visible() -> bool {
+    use acheflow_media_api::access::Permission as P;
+    crate::server_access::section_allowed(&[
+        P::StudioView,
+        P::ScenesManage,
+        P::MediaManage,
+        P::RelayManage,
+    ])
 }
 
 async fn fetch(url: String, refresh: bool) -> Result<MediaCapabilities, String> {

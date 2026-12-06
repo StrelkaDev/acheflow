@@ -26,7 +26,7 @@ pub(crate) enum RelayTab {
 impl RelayTab {
     fn allowed(self) -> bool {
         match self {
-            Self::Settings => server_access::section_allowed(&[Permission::MediaManage]),
+            Self::Settings => server_access::section_allowed(&[Permission::RelayManage]),
             Self::Chat => crate::live::section_allowed("Chat"),
             Self::Interactive => crate::live::section_allowed("Interactive"),
         }
@@ -92,7 +92,7 @@ pub(crate) fn Relay(
 fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
     let endpoint = use_memo(move || crate::media::server_url(&project.read(), "/api/relay"));
     let identity = server_access::identity();
-    let allowed = server_access::allows(Permission::MediaManage);
+    let allowed = server_access::allows(Permission::RelayManage);
     let live_active = use_context::<crate::live_client::LiveClient>().live_active();
     let server = endpoint();
     let key = format!("{server:?}:{identity:?}");
@@ -104,11 +104,11 @@ fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
         if identity.is_none() {
             p {role:"status",{tr("Connect and pair with a server to use Relay.")}}
         } else if !allowed {
-            p {role:"status",{tr("Media management permission is required to use Relay.")}}
+            p {role:"status",{tr("Relay management permission is required.")}}
         } else { match server {
             Ok(endpoint) => rsx! {
                 div {key:"{key}",
-                    if visible { crate::live::ServerLoadPanel {} }
+                    if visible && crate::live_client::status_visible() { crate::live::ServerLoadPanel {} }
                     RelayControls {endpoint,visible,live_active}
                 }
             },

@@ -81,6 +81,7 @@ fn pending(access: &Access, workspace: &Workspace, slot: &str) -> PendingAccount
         workspace: workspace.id.clone(),
         revision: access.host.runtime.saved_state().0,
         provider: "alpha".into(),
+        installation: provider_identity(&access.host.provider("alpha").unwrap()).unwrap(),
         binding: ServerIntegration {
             enabled: true,
             application: slot.into(),
@@ -89,6 +90,37 @@ fn pending(access: &Access, workspace: &Workspace, slot: &str) -> PendingAccount
             config: BTreeMap::from([("server_authorization_fixture".into(), "true".into())]),
         },
     }
+}
+
+#[tokio::test]
+async fn changed_provider_installation_cannot_commit_a_verified_account() {
+    let (_dir, access, owner, workspace) = fixture();
+    let pending = pending(&access, &workspace, "fixture");
+    let verified = authorized().await;
+    access
+        .host
+        .provider_catalog
+        .write()
+        .unwrap()
+        .installed
+        .get_mut("alpha")
+        .unwrap()
+        .manifest
+        .name
+        .push_str(" replacement");
+    let store = Memory::default();
+    let result = complete(&access, &owner, pending, verified, &store).await;
+    assert_eq!(result.err().unwrap().status(), 409);
+    assert!(
+        access
+            .host
+            .runtime
+            .saved_state()
+            .1
+            .unwrap()
+            .server_integrations
+            .is_empty()
+    );
 }
 #[tokio::test]
 async fn connection_needs_no_separate_grant_and_locked_vault_preserves_the_old_binding() {

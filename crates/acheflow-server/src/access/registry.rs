@@ -52,6 +52,24 @@ fn hexadecimal(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn migrate_permissions(permissions: &mut BTreeSet<Permission>) {
+    use Permission as P;
+    for (permission, required) in [
+        (P::RelayManage, &[P::MediaManage][..]),
+        (P::AudioMonitor, &[P::StudioView, P::MediaManage][..]),
+        (P::ServerConfigure, &[P::AccessManage][..]),
+        (P::ServerLogsRead, &[P::AccessManage][..]),
+        (
+            P::ServerChatSend,
+            &[P::ChatSend, P::ExtensionsConfigure, P::ExtensionsRun][..],
+        ),
+    ] {
+        if required.iter().all(|grant| permissions.contains(grant)) {
+            permissions.insert(permission);
+        }
+    }
+}
+
 // No Debug: owner authority and hashed credentials never enter diagnostics.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,7 +200,7 @@ impl Registry {
                 }
                 let bytes = std::fs::read(&path).map_err(|_| unavailable())?;
                 let mut disk: Disk = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-                if !matches!(disk.version, 1..=3)
+                if !matches!(disk.version, 1..=4)
                     || !hexadecimal(&disk.server_id, 32)
                     || !hexadecimal(&disk.owner_key, 64)
                     || disk.devices.len() > 128
@@ -219,6 +237,21 @@ impl Registry {
                         }
                     }
                     disk.version = 3;
+                }
+                if disk.version < 4 {
+                    for permissions in disk
+                        .devices
+                        .iter_mut()
+                        .map(|stored| &mut stored.device.permissions)
+                        .chain(
+                            disk.invitations
+                                .iter_mut()
+                                .map(|invite| &mut invite.permissions),
+                        )
+                    {
+                        migrate_permissions(permissions);
+                    }
+                    disk.version = 4;
                     persist(&path, &disk)?;
                 }
                 disk
@@ -229,7 +262,7 @@ impl Registry {
                     name: "Server owner".into(),
                 };
                 let disk = Disk {
-                    version: 3,
+                    version: 4,
                     owner_user: user.id.clone(),
                     users: vec![user],
                     server_id: random(16)?,

@@ -26,7 +26,7 @@ impl BroadcastMode {
             Self::Live => crate::live::SECTIONS
                 .iter()
                 .any(|name| crate::live::section_allowed(name)),
-            Self::Relay => crate::server_access::section_allowed(&[P::MediaManage]),
+            Self::Relay => crate::server_access::section_allowed(&[P::RelayManage]),
         }
     }
 
@@ -351,7 +351,7 @@ pub(crate) fn GeneralSettings(
     #[props(default = true)] visible: bool,
 ) -> Element {
     let mut section = use_signal(|| "General");
-    let show_logs = crate::server_access::section_allowed(&[P::AccessManage]);
+    let show_logs = crate::server_access::section_allowed(&[P::ServerLogsRead]);
     let current = if section() == "Logs" && !show_logs {
         "General"
     } else {
@@ -366,11 +366,11 @@ pub(crate) fn GeneralSettings(
         }
         div {class:"general-settings","aria-hidden":(current!="General").to_string(),
         crate::localization::LanguageSettings {catalog}
-        if crate::live_client::status_visible()
-            || crate::server_access::section_allowed(&[P::AccessManage,P::ExtensionsConfigure,P::ChatSend]) {
+        if crate::media::encoders_visible()
+            || crate::server_access::section_allowed(&[P::ServerConfigure,P::ExtensionsConfigure,P::ChatSend]) {
             crate::server_settings::ServerSettings {project,catalog,storage_status}
         }
-        if visible && current=="General" && crate::server_access::section_allowed(&[P::StudioView]) {crate::audio_monitor::OutputSettings {}}
+        if visible && current=="General" && (!crate::server_access::hosted_interface() || crate::server_access::allows_all(&P::AUDIO_MONITORING)) {crate::audio_monitor::OutputSettings {}}
         section {class:"panel",
             div {class:"panel-heading",h2 {{tr("Appearance")}}}
             div {class:"padded settings-row",

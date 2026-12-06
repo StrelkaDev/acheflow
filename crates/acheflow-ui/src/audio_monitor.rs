@@ -152,8 +152,7 @@ async fn run(mut monitor: Monitor, url: String, mut playback: Playback) -> Resul
 }
 
 fn allowed() -> bool {
-    crate::server_access::allows(Permission::StudioView)
-        && crate::server_access::allows(Permission::MediaManage)
+    crate::server_access::allows_all(&Permission::AUDIO_MONITORING)
 }
 
 #[component]

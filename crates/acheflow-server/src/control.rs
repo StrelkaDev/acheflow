@@ -594,15 +594,22 @@ impl ControlHost {
         self: &Arc<Self>,
         request: ControlRequest,
     ) -> Result<ControlSnapshot, String> {
+        self.execute_detached_if_needed(request, || true).await
+    }
+    async fn execute_detached_if_needed(
+        self: &Arc<Self>,
+        request: ControlRequest,
+        is_live: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<ControlSnapshot, String> {
         if matches!(&request.action, ControlAction::SetExtension { .. }) {
             // Finish the transition and record its result if the caller disconnects
             // while the previous guest is draining after the settings were saved.
             let host = self.clone();
-            return tokio::spawn(async move { host.execute_while(request, || true).await })
+            return tokio::spawn(async move { host.execute_while(request, is_live).await })
                 .await
                 .map_err(|_| "unavailable: extension configuration task stopped")?;
         }
-        self.execute_while(request, || true).await
+        self.execute_while(request, is_live).await
     }
     /// Native receipts must still be live after waiting for command/guest locks.
     pub(crate) async fn execute_while(
@@ -765,6 +772,9 @@ impl ControlHost {
             }
             ControlAction::SetScene { scene_id, spatial } => {
                 let _control = self.runtime.control.lock().await;
+                if !is_live() {
+                    return Err("unavailable: request expired".into());
+                }
                 if self
                     .runtime
                     .control_revision
@@ -781,6 +791,9 @@ impl ControlHost {
             | ControlAction::SetInteraction { .. }
             | ControlAction::TriggerInteraction { .. } => {
                 let _control = self.runtime.control.lock().await;
+                if !is_live() {
+                    return Err("unavailable: request expired".into());
+                }
                 if self
                     .runtime
                     .control_revision
@@ -849,10 +862,13 @@ pub async fn snapshot(
 }
 pub async fn command(
     State(host): State<Arc<ControlHost>>,
+    axum::Extension(grant): axum::Extension<crate::access::DeviceGrant>,
     Json(request): Json<ControlRequest>,
 ) -> Result<Json<ControlSnapshot>, (StatusCode, Json<Value>)> {
-    host.execute(request).await.map(Json).map_err(|message|{
-        let status=if message.starts_with("conflict") {StatusCode::CONFLICT}else {StatusCode::BAD_REQUEST};
+    let action = request.action.clone();
+    let authorized = move || grant.current().is_some_and(|actor| actor.command(&action));
+    host.execute_detached_if_needed(request, authorized.clone()).await.map(Json).map_err(|message|{
+        let status=if !authorized() {StatusCode::FORBIDDEN} else if message.starts_with("conflict") {StatusCode::CONFLICT}else {StatusCode::BAD_REQUEST};
         (status,Json(json!({"error":{"code":message.split(':').next().unwrap_or("invalid_argument"),"message":message}})))
     })
 }

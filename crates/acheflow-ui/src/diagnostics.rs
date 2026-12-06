@@ -88,7 +88,10 @@ fn render_entries(entries: &[LogEntry], filter: &str) -> String {
 
 #[component]
 pub(crate) fn LogsPanel(project: Signal<crate::project::Workspace>) -> Element {
+    use acheflow_media_api::access::Permission;
     let mut source = use_signal(|| "Client");
+    let server_allowed = use_memo(|| crate::server_access::allows(Permission::ServerLogsRead));
+    let selected = use_memo(move || if server_allowed() { source() } else { "Client" });
     let mut paused = use_signal(|| false);
     let mut filter = use_signal(String::new);
     let mut entries = use_signal(Vec::<LogEntry>::new);
@@ -96,7 +99,7 @@ pub(crate) fn LogsPanel(project: Signal<crate::project::Workspace>) -> Element {
     let mut loaded_source = use_signal(|| "Client");
     let target = use_memo(move || crate::media::server_url(&project.read(), "/api/server/logs"));
     use_resource(move || {
-        let source = source();
+        let source = selected();
         let paused = paused();
         let target = target();
         if source != *loaded_source.peek() || !paused {
@@ -131,24 +134,29 @@ pub(crate) fn LogsPanel(project: Signal<crate::project::Workspace>) -> Element {
             }
         }
     });
-    let text = render_entries(&entries.read(), &filter());
+    let source_label = selected();
+    let text = if source_label == loaded_source() {
+        render_entries(&entries.read(), &filter())
+    } else {
+        String::new()
+    };
     rsx! {section {class:"panel logs-panel",
         div {class:"panel-heading",h2 {{tr("Logs")}}span {class:"badge",if paused(){{tr("Paused")}}else{{tr("Updating every second")}}}}
         div {class:"padded",
             nav {class:"settings-tabs","aria-label":tr("Log source"),
-                TabButton {id:"logs-client",selected:source()=="Client",label:tr("Client"),onclick:move |_|source.set("Client")}
-                TabButton {id:"logs-server",selected:source()=="Server",label:tr("Server"),onclick:move |_|source.set("Server")}
+                TabButton {id:"logs-client",selected:source_label=="Client",label:tr("Client"),onclick:move |_|source.set("Client")}
+                if server_allowed() {TabButton {id:"logs-server",selected:source_label=="Server",label:tr("Server"),onclick:move |_|source.set("Server")}}
             }
             div {class:"logs-toolbar",
                 label {class:"field",span {{tr("Search logs")}}input {id:"logs-filter",r#type:"search",value:filter(),oninput:move|event|filter.set(event.value())}}
                 TabButton {id:"logs-pause",selected:paused(),label:if paused(){tr("Resume")}else{tr("Pause")},onclick:move |_|paused.set(!paused())}
             }
-            p {class:"form-help",if source()=="Client"{{tr("This client session: connections, commands and extension runtime events.")}}else{{tr("Selected server: startup, API operations and runtime events. History resets when the server restarts.")}}}
+            p {class:"form-help",if source_label=="Client"{{tr("This client session: connections, commands and extension runtime events.")}}else{{tr("Selected server: startup, API operations and runtime events. History resets when the server restarts.")}}}
             if !error().is_empty(){p {class:"field-error",role:"alert",{tr_text(error())}}}
-            pre {id:"diagnostic-log",class:"diagnostic-log",tabindex:"0","aria-label":trf("{0} log entries", &[&tr(source())]),
+            pre {id:"diagnostic-log",class:"diagnostic-log",tabindex:"0","aria-label":trf("{0} log entries", &[&tr(source_label)]),
                 if text.is_empty(){if filter().is_empty(){{tr("No log entries yet.")}}else{{tr("No entries match this search.")}}}else{"{text}"}
             }
-            if source()=="Server"{crate::server_settings::StartupLogs {}}
+            if source_label=="Server" || !server_allowed(){crate::server_settings::StartupLogs {}}
         }
     }}
 }

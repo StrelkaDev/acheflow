@@ -74,6 +74,7 @@ fn fixture() -> (Directory, Arc<Access>, Router, String) {
     };
     let app = Router::new()
         .merge(access.routes())
+        .merge(crate::relay::routes(access.host.runtime.clone()))
         .merge(crate::audio_monitor::routes().with_state(access.host.runtime.clone()))
         .merge(crate::server_workspace::routes(access.host.clone()))
         .route(
@@ -222,7 +223,26 @@ async fn audio_monitor_authorizes_pcm_and_ends_an_open_stream_after_revocation()
     .await
     .status();
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let listener = paired(&app, &owner, &[P::StudioView, P::MediaManage]).await;
+    for permissions in [
+        [P::StudioView, P::MediaManage],
+        [P::AudioMonitor, P::MediaManage],
+    ] {
+        let device = paired(&app, &owner, &permissions).await;
+        assert_eq!(
+            call(
+                &app,
+                "GET",
+                &endpoint,
+                device.token.as_deref(),
+                serde_json::Value::Null,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let listener = paired(&app, &owner, &P::AUDIO_MONITORING).await;
     let response = call(
         &app,
         "GET",
@@ -261,6 +281,167 @@ async fn audio_monitor_authorizes_pcm_and_ends_an_open_stream_after_revocation()
     );
     assert_eq!(access.monitor_slots.available_permits(), 8);
     runtime.close().await;
+}
+
+#[tokio::test]
+async fn relay_server_settings_logs_and_device_administration_are_independent() {
+    let (_directory, _access, app, owner) = fixture();
+    let surfaces = [
+        ("/api/relay", P::RelayManage),
+        ("/api/server/settings", P::ServerConfigure),
+        ("/api/server/logs", P::ServerLogsRead),
+        ("/api/access/devices", P::AccessManage),
+    ];
+    for permission in surfaces.iter().map(|(_, p)| *p).chain([P::MediaManage]) {
+        let device = paired(&app, &owner, &[permission]).await;
+        for (path, required) in surfaces {
+            let response = call(
+                &app,
+                "GET",
+                path,
+                device.token.as_deref(),
+                serde_json::Value::Null,
+                None,
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                if required == permission {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                },
+                "{permission:?} {path}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn sending_with_a_server_integration_requires_its_own_chat_permission() {
+    let (_directory, _access, app, owner) = fixture();
+    let command = |action| {
+        serde_json::to_value(ControlRequest {
+            request_id: format!("{}:test", now()),
+            workspace_id: "fixture".into(),
+            expected_revision: 0,
+            action,
+        })
+        .unwrap()
+    };
+    for (rights, can_send) in [
+        (vec![P::ChatSend], false),
+        (
+            vec![P::ExtensionsConfigure, P::ExtensionsRun, P::ChatSend],
+            false,
+        ),
+        (vec![P::ServerChatSend], true),
+    ] {
+        let device = paired(&app, &owner, &rights).await;
+        let response = call(
+            &app,
+            "POST",
+            "/api/control/commands",
+            device.token.as_deref(),
+            command(ControlAction::SendChat {
+                targets: vec!["fixture:channel".into()],
+                text: "Fixture message".into(),
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            if can_send {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn extension_panel_actions_also_require_server_chat_permission() {
+    let (_directory, _access, app, owner) = fixture();
+    for (chat_permission, expected) in [
+        (P::ChatSend, StatusCode::FORBIDDEN),
+        (P::ServerChatSend, StatusCode::OK),
+    ] {
+        let device = paired(
+            &app,
+            &owner,
+            &[
+                P::ExtensionsConfigure,
+                P::ExtensionsRun,
+                P::ScenesManage,
+                P::InteractiveManage,
+                chat_permission,
+            ],
+        )
+        .await;
+        let response = call(
+            &app,
+            "POST",
+            "/api/control/commands",
+            device.token.as_deref(),
+            serde_json::to_value(ControlRequest {
+                request_id: format!("{}:test", now()),
+                workspace_id: "fixture".into(),
+                expected_revision: 0,
+                action: ControlAction::ExtensionEvent {
+                    id: "fixture".into(),
+                    action_id: "fixture".into(),
+                    value: String::new(),
+                    config: None,
+                },
+            })
+            .unwrap(),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn a_command_waiting_for_the_host_lock_loses_access_on_revocation() {
+    let (_dir, access, app, owner) = fixture();
+    let device = paired(&app, &owner, &[P::ExtensionsConfigure]).await;
+    let command_app = access.protect(
+        Router::new()
+            .route("/api/control/commands", post(crate::control::command))
+            .with_state(access.host.clone()),
+    );
+    let lock = access.host.command_lock.lock().await;
+    let request = call(
+        &command_app,
+        "POST",
+        "/api/control/commands",
+        device.token.as_deref(),
+        serde_json::to_value(ControlRequest {
+            request_id: format!("{}:test", now()),
+            workspace_id: "fixture".into(),
+            expected_revision: 0,
+            action: ControlAction::SetCallbackProxy {
+                url: "https://example.invalid".into(),
+            },
+        })
+        .unwrap(),
+        None,
+    );
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    access
+        .registry
+        .revoke(
+            &access.registry.authenticate(&owner, now()).unwrap(),
+            &device.session.device.id,
+            now(),
+        )
+        .unwrap();
+    drop(lock);
+    assert_eq!(request.await.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -779,8 +960,10 @@ async fn revocation_immediately_rejects_a_previously_valid_device_and_logout_wor
 #[tokio::test]
 async fn executor_identity_is_device_bound_and_revocation_withdraws_its_registrations() {
     let (_directory, access, app, owner) = fixture();
-    let first = paired(&app, &owner, &[P::ExtensionsRun]).await;
-    let second = paired(&app, &owner, &[P::ExtensionsRun]).await;
+    let rights = [P::ExtensionsRun, P::ServerChatSend];
+    let first = paired(&app, &owner, &rights).await;
+    let second = paired(&app, &owner, &rights).await;
+    let run_only = paired(&app, &owner, &[P::ExtensionsRun]).await;
     let workspace = {
         let mut saved = access.host.runtime.workspace.write().unwrap();
         let saved = saved.as_mut().unwrap();
@@ -800,6 +983,19 @@ async fn executor_identity_is_device_bound_and_revocation_withdraws_its_registra
         saved.id.clone()
     };
     let body = serde_json::json!({"workspace_id":workspace,"client_id":"studio-same","operation":{"type":"register","registration":{"version":1,"generation":1,"connections":[{"id":"fixture","provider":"executor-fixture","account_id":"bot","channel_id":"channel-a","capabilities":["chat.send"]}]}}});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/control/executor",
+            run_only.token.as_deref(),
+            body.clone(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
     for (index, device) in [&first, &second].into_iter().enumerate() {
         let mut body = body.clone();
         body["operation"]["registration"]["connections"][0]["channel_id"] =
@@ -987,19 +1183,28 @@ async fn saved_configuration_is_private_and_import_requires_all_apply_rights() {
     assert_eq!(filtered["view"]["horizontal"]["outputs"][0]["key"], "");
     assert_eq!(filtered["view"]["horizontal"]["outputs"][0]["url"], "");
     assert!(!filtered.to_string().contains("fixture-output-secret"));
-    let reader = paired(&app, &owner, &[P::ChatRead]).await;
-    let response = call(
-        &app,
-        "GET",
-        "/api/workspace",
-        reader.token.as_deref(),
-        serde_json::Value::Null,
-        None,
-    )
-    .await;
-    let chat_only = value(response).await;
-    assert!(chat_only["view"]["scenes"].as_array().unwrap().is_empty());
-    assert!(chat_only["view"]["sources"].as_array().unwrap().is_empty());
+    for grant in [P::ChatRead, P::InteractiveView] {
+        let reader = paired(&app, &owner, &[grant]).await;
+        let response = call(
+            &app,
+            "GET",
+            "/api/workspace",
+            reader.token.as_deref(),
+            serde_json::Value::Null,
+            None,
+        )
+        .await;
+        let projection = value(response).await;
+        assert!(projection["view"]["scenes"].as_array().unwrap().is_empty());
+        assert!(projection["view"]["sources"].as_array().unwrap().is_empty());
+        assert!(
+            projection["view"]["horizontal"]["outputs"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(projection["summary"]["id"], workspace.id);
+    }
     assert_eq!(filtered["summary"]["id"], workspace.id);
     let response = call(
         &app,

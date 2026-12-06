@@ -39,12 +39,28 @@ pub(crate) struct MonitorGrant {
     _slot: Arc<tokio::sync::OwnedSemaphorePermit>,
 }
 
+#[derive(Clone)]
+pub(crate) struct DeviceGrant {
+    access: Arc<Access>,
+    session: acheflow_media_api::access::Session,
+}
+
+impl DeviceGrant {
+    pub(crate) fn current(&self) -> Option<Principal> {
+        self.access
+            .registry
+            .current(&self.session, now())
+            .ok()
+            .map(Principal)
+    }
+}
+
 impl MonitorGrant {
     pub(crate) fn allowed(&self) -> bool {
         self.access
             .registry
             .authenticate(&self.token, now())
-            .is_some_and(|session| Principal(session).all(&[P::StudioView, P::MediaManage]))
+            .is_some_and(|session| Principal(session).all(&P::AUDIO_MONITORING))
     }
 }
 
@@ -323,10 +339,10 @@ async fn authorize(
             principal.allows(P::ChatSend)
         }
         (&Method::GET | &Method::POST | &Method::DELETE, "/api/relay") => {
-            principal.allows(P::MediaManage)
+            principal.allows(P::RelayManage)
         }
         (&Method::DELETE, path) if path.starts_with("/api/relay/") => {
-            principal.allows(P::MediaManage)
+            principal.allows(P::RelayManage)
         }
         (&Method::GET, "/api/workspace") => true,
         (
@@ -346,9 +362,17 @@ async fn authorize(
         (&Method::DELETE, path) if path.starts_with("/api/access/devices/") => {
             true // Registry enforces ownership or administrative authority.
         }
-        (&Method::GET, "/api/server/settings" | "/api/server/logs")
-        | (&Method::PUT, "/api/server/settings") => principal.allows(P::AccessManage),
-        (&Method::GET, "/api/media/capabilities" | "/api/live/status" | "/api/live/telemetry") => {
+        (&Method::GET | &Method::PUT, "/api/server/settings") => {
+            principal.allows(P::ServerConfigure)
+        }
+        (&Method::GET, "/api/server/logs") => principal.allows(P::ServerLogsRead),
+        (&Method::GET, "/api/media/capabilities") => principal.any(&[
+            P::StudioView,
+            P::ScenesManage,
+            P::MediaManage,
+            P::RelayManage,
+        ]),
+        (&Method::GET, "/api/live/status" | "/api/live/telemetry") => {
             principal.any(&[P::StudioView, P::ScenesManage, P::MediaManage])
         }
         (&Method::GET, "/api/media/cameras" | "/api/media/microphones") => {
@@ -364,7 +388,7 @@ async fn authorize(
             | "/api/live/outputs",
         ) => principal.allows(P::MediaManage),
         (&Method::GET, path) if path.starts_with("/api/live/monitor/") => {
-            principal.all(&[P::StudioView, P::MediaManage])
+            principal.all(&P::AUDIO_MONITORING)
         }
         (&Method::GET, path)
             if path.starts_with("/api/live/preview/") || path.starts_with("/api/live/source/") =>
@@ -375,6 +399,7 @@ async fn authorize(
             P::StudioView,
             P::ChatRead,
             P::ChatSend,
+            P::ServerChatSend,
             P::InteractiveView,
             P::InteractiveManage,
             P::ScenesManage,
@@ -410,6 +435,10 @@ async fn authorize(
             _slot: Arc::new(slot),
         });
     }
+    request.extensions_mut().insert(DeviceGrant {
+        access: access.clone(),
+        session: principal.0.clone(),
+    });
     request.extensions_mut().insert(principal.clone());
     let mut response = next.run(request).await;
     if response.status().is_success()

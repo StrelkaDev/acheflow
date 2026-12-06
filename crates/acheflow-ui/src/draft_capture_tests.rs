@@ -30,7 +30,12 @@ fn app() -> Element {
                     id: "fixture-device".into(),
                     user_id: "fixture-user".into(),
                     name: "Fixture".into(),
-                    permissions: [Permission::StudioView, Permission::MediaManage].into(),
+                    permissions: [
+                        Permission::StudioView,
+                        Permission::MediaManage,
+                        Permission::AudioMonitor,
+                    ]
+                    .into(),
                     expires_at_ms: u64::MAX,
                 },
             })

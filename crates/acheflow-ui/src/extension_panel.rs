@@ -50,6 +50,10 @@ fn render_widget(
     extension: String,
     client: crate::control_client::ControlClient,
 ) -> Element {
+    let action_disabled = (client.busy)()
+        || !crate::server_access::allows_all(
+            &acheflow_media_api::access::Permission::EXTENSION_PANEL_ACTION,
+        );
     match widget {
         PanelWidget::Row { widgets } => {
             rsx! {div{class:"extension-action-row",for widget in widgets{{render_widget(widget,extension.clone(),client)}}}}
@@ -78,10 +82,10 @@ fn render_widget(
             primary,
             requires,
         } => {
-            rsx! {button{class:if primary{"primary"}else{""},disabled:(client.busy)() || !requires.is_empty(),onclick:move |_|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:String::new(),config:None}),{tr_text(&label)}}}
+            rsx! {button{class:if primary{"primary"}else{""},disabled:action_disabled || !requires.is_empty(),onclick:move |_|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:String::new(),config:None}),{tr_text(&label)}}}
         }
         PanelWidget::TextInput { id, label, value } => {
-            rsx! {label{class:"field",span{{tr_text(&label)}}input{value:"{value}",maxlength:8192,onchange:move |e|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:e.value(),config:None})}}}
+            rsx! {label{class:"field",span{{tr_text(&label)}}input{value:"{value}",maxlength:8192,disabled:action_disabled,onchange:move |e|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:e.value(),config:None})}}}
         }
         PanelWidget::Select {
             id,
@@ -89,7 +93,7 @@ fn render_widget(
             value,
             options,
         } => {
-            rsx! {div{class:"field",span{{tr_text(&label)}}div{class:"row",role:"group","aria-label":label.clone(),for option in options{button{class:if value==option{"selected"}else{""},onclick:{let extension=extension.clone();let id=id.clone();let option=option.clone();move |_|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:option.clone(),config:None})},"{option}"}}}}}
+            rsx! {div{class:"field",span{{tr_text(&label)}}div{class:"row",role:"group","aria-label":label.clone(),for option in options{button{class:if value==option{"selected"}else{""},disabled:action_disabled,onclick:{let extension=extension.clone();let id=id.clone();let option=option.clone();move |_|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:option.clone(),config:None})},"{option}"}}}}}
         }
     }
 }

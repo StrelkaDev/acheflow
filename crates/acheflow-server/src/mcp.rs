@@ -82,6 +82,8 @@ fn validate_executors(
     for e in executors {
         if !acheflow_extension_api::integration::valid_id(&e.id, 64)
             || e.id.contains([':', '.'])
+            || e.id.starts_with("studio-")
+            || e.id.starts_with("server-")
             || !acheflow_extension_api::integration::valid_id(&e.workspace_id, 128)
         {
             return Err("invalid MCP executor identity or workspace".into());
@@ -307,6 +309,22 @@ pub async fn serve(host: Arc<ControlHost>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn configured_executor_ids_cannot_overlap_internal_actors() {
+        use crate::client_bridge::ExecutorCredential;
+        for id in ["studio-fixture", "server-fixture", "external-fixture"] {
+            let result = validate_executors(
+                &[ExecutorCredential {
+                    id: id.into(),
+                    workspace_id: "fixture".into(),
+                    token: "e".repeat(32),
+                }],
+                &"o".repeat(32),
+                None,
+            );
+            assert_eq!(result.is_ok(), id == "external-fixture");
+        }
+    }
     #[test]
     fn reader_snapshots_do_not_expose_operator_settings_or_panels() {
         let (host, _) = crate::control::tests::host();

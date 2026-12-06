@@ -57,7 +57,7 @@ fn error(error: String) -> Error {
 }
 async fn import(
     State(host): State<Arc<ControlHost>>,
-    Extension(principal): Extension<Principal>,
+    Extension(grant): Extension<crate::access::DeviceGrant>,
     Json(mut request): Json<ImportWorkspace>,
 ) -> Result<Json<WorkspaceState>, Error> {
     let _command = host.command_lock.lock().await;
@@ -77,6 +77,17 @@ async fn import(
         .map(|w| w.id.clone());
     request.workspace.edit_revision = request.expected_revision;
     let _control = host.runtime.control.lock().await;
+    let principal = grant
+        .current()
+        .filter(Principal::workspace_management)
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(ApiError {
+                    error: "This device does not have permission.".into(),
+                }),
+            )
+        })?;
     host.runtime
         .install(request.workspace, false)
         .await
@@ -110,7 +121,7 @@ fn display(
             output.key.clear();
         }
     }
-    if !principal.any(&[P::StudioView, P::ScenesManage, P::InteractiveView]) {
+    if !principal.any(&[P::StudioView, P::ScenesManage]) {
         workspace.sources.clear();
         workspace.scenes.clear();
         workspace.horizontal.outputs.clear();

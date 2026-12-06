@@ -69,9 +69,10 @@ fn PermissionCard(grant: CapabilityGrant) -> Element {
         .unwrap_or_else(|| tr("Saved channel access").into());
     let stream = channel.and_then(|c| c.stream_id.clone());
     let disabled = (client.busy)()
-        || !crate::server_access::allows(
+        || !crate::server_access::allows_all(&[
             acheflow_media_api::access::Permission::ExtensionsConfigure,
-        );
+            acheflow_media_api::access::Permission::ExtensionsRun,
+        ]);
     let send_supported =
         provider.is_some_and(|i| i.manifest.subscriptions.iter().any(|s| s == "chat.send"));
     let identity = grant.clone();

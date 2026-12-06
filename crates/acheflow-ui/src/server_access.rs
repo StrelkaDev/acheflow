@@ -336,10 +336,24 @@ impl Role {
                 .collect(),
             Self::Chat => [P::ChatRead, P::ChatSend].into_iter().collect(),
             Self::Scenes => [P::StudioView, P::ScenesManage].into_iter().collect(),
-            Self::Operator => P::ALL
-                .into_iter()
-                .filter(|p| !matches!(p, P::AccessManage | P::ExtensionsInstall))
-                .collect(),
+            Self::Operator => [
+                P::StudioView,
+                P::InteractiveView,
+                P::ChatRead,
+                P::ChatSend,
+                P::ServerChatSend,
+                P::ScenesManage,
+                P::MediaManage,
+                P::WorkspaceManage,
+                P::InteractiveManage,
+                P::RelayManage,
+                P::AudioMonitor,
+                P::ExtensionsConfigure,
+                P::ExtensionsRun,
+                P::ExtensionsUpload,
+            ]
+            .into_iter()
+            .collect(),
             Self::Administrator => P::ALL.into_iter().collect(),
         }
     }
@@ -369,19 +383,65 @@ fn RolePicker(mut grants: Signal<BTreeSet<P>>, available: BTreeSet<P>, busy: boo
         }
     }}
 }
+const PERMISSION_GROUPS: [(&str, &[P]); 4] = [
+    (
+        "Viewing",
+        &[
+            P::StudioView,
+            P::AudioMonitor,
+            P::InteractiveView,
+            P::ChatRead,
+        ],
+    ),
+    (
+        "Production",
+        &[
+            P::ChatSend,
+            P::ServerChatSend,
+            P::ScenesManage,
+            P::MediaManage,
+            P::RelayManage,
+            P::WorkspaceManage,
+            P::InteractiveManage,
+        ],
+    ),
+    (
+        "Extensions",
+        &[
+            P::ExtensionsConfigure,
+            P::ExtensionsRun,
+            P::ExtensionsUpload,
+            P::ExtensionsInstall,
+        ],
+    ),
+    (
+        "Administration",
+        &[P::AccessManage, P::ServerConfigure, P::ServerLogsRead],
+    ),
+];
+
+#[cfg(test)]
+#[test]
+fn invitation_editor_includes_every_device_permission_once() {
+    let listed: Vec<_> = PERMISSION_GROUPS
+        .iter()
+        .flat_map(|(_, grants)| grants.iter().copied())
+        .collect();
+    assert_eq!(listed.len(), P::ALL.len());
+    assert_eq!(
+        listed.into_iter().collect::<BTreeSet<_>>(),
+        P::ALL.into_iter().collect()
+    );
+}
+
 #[component]
 fn PermissionEditor(
     mut grants: Signal<BTreeSet<P>>,
     available: BTreeSet<P>,
     busy: bool,
 ) -> Element {
-    rsx! {div {class:"access-permissions",for (label,permissions) in [
-        ("Viewing",vec![P::StudioView,P::InteractiveView,P::ChatRead]),
-        ("Production",vec![P::ChatSend,P::ScenesManage,P::MediaManage,P::WorkspaceManage,P::InteractiveManage]),
-        ("Extensions",vec![P::ExtensionsConfigure,P::ExtensionsRun,P::ExtensionsInstall]),
-        ("Administration",vec![P::AccessManage]),
-    ] {if permissions.iter().any(|p|available.contains(p)) {div {class:"access-permission-group",h4 {{tr(label)}}
-        for permission in permissions.into_iter().filter(|p|available.contains(p)) {
+    rsx! {div {class:"access-permissions",for (label,permissions) in PERMISSION_GROUPS {if permissions.iter().any(|p|available.contains(p)) {div {class:"access-permission-group",h4 {{tr(label)}}
+        for permission in permissions.iter().copied().filter(|p|available.contains(p)) {
             ActionButton {class:if grants.read().contains(&permission){"access-permission selected"}else{"access-permission"},pressed:Some(grants.read().contains(&permission)),disabled:busy,onclick:move |_|{let mut values=grants.write();if !values.remove(&permission){values.insert(permission);}},
                 span {class:"access-check","aria-hidden":"true",if grants.read().contains(&permission){"✓"}}
                 span {{tr(permission.label())}}

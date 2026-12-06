@@ -1,6 +1,7 @@
 //! Route domain commands by capability; no external service knowledge belongs here.
 use crate::control::{ControlHost, Services};
 use acheflow_extension_api::integration::*;
+use acheflow_extension_api::{ExtensionPanel, PanelWidget};
 use acheflow_media_api::control::{ControlAction, ControlRequest};
 use serde_json::{Value, json};
 
@@ -363,16 +364,42 @@ pub fn validate_effect(host: &ControlHost, origin: &str, effect: &Value) -> Resu
             .map_err(|_| "invalid interaction action")?;
         validate_action(host, Some(&action))?;
     }
-    if kind == "panel"
-        && let Some(widgets) = effect["panel"]["widgets"].as_array()
-    {
-        for widget in widgets {
-            if widget["type"] == "link" {
-                return Err(
-                    "server logic extensions cannot publish provider authorization links".into(),
-                );
-            }
+    if kind == "panel" {
+        let panel: ExtensionPanel = serde_json::from_value(effect["panel"].clone())
+            .map_err(|_| "invalid extension panel")?;
+        if contains_links(&panel.widgets) {
+            return Err(
+                "server logic extensions cannot publish provider authorization links".into(),
+            );
         }
     }
     Ok(())
+}
+
+fn contains_links(widgets: &[PanelWidget]) -> bool {
+    widgets.iter().any(|widget| match widget {
+        PanelWidget::Link { .. } => true,
+        PanelWidget::Row { widgets } | PanelWidget::Disclosure { widgets, .. } => {
+            contains_links(widgets)
+        }
+        _ => false,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn server_panel_link_check_descends_through_rows_and_disclosures() {
+    let panel = |widgets| PanelWidget::Row {
+        widgets: vec![PanelWidget::Disclosure {
+            label: "Details".into(),
+            widgets,
+        }],
+    };
+    assert!(!contains_links(&[panel(vec![PanelWidget::Label {
+        text: "Result".into()
+    }])]));
+    assert!(contains_links(&[panel(vec![PanelWidget::Link {
+        label: "Example".into(),
+        url: "https://example.invalid".into(),
+    }])]));
 }

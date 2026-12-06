@@ -44,7 +44,10 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
                         .iter()
                         .any(|p| p.provider == provider_id && p.server_owned)
             })
-            && crate::server_access::allows(acheflow_media_api::access::Permission::ExtensionsRun)
+            && crate::server_access::allows_all(&[
+                acheflow_media_api::access::Permission::ExtensionsRun,
+                acheflow_media_api::access::Permission::ServerChatSend,
+            ])
             && try_consume_context::<crate::live_client::LiveClient>().is_some_and(|live| {
                 live.status
                     .read()

@@ -16,6 +16,7 @@ struct Harness {
     state: Cell<Option<ServerState>>,
     catalog: Cell<Option<Signal<crate::workspaces::Catalog>>>,
     project: Cell<Option<Signal<Workspace>>>,
+    server_logs: Cell<bool>,
 }
 fn app() -> Element {
     let harness = use_context::<Rc<Harness>>();
@@ -31,7 +32,23 @@ fn app() -> Element {
     };
     use_context_provider(|| state);
     let access = crate::server_access::AccessState {
-        session: use_signal(|| None),
+        session: use_signal(|| {
+            use acheflow_media_api::access::{Device, Permission, Session, User};
+            harness.server_logs.get().then(|| Session {
+                server_id: "fixture".into(),
+                user: User {
+                    id: "fixture".into(),
+                    name: "Fixture".into(),
+                },
+                device: Device {
+                    user_id: "fixture".into(),
+                    id: "fixture".into(),
+                    name: "Fixture".into(),
+                    permissions: [Permission::ServerLogsRead].into_iter().collect(),
+                    expires_at_ms: u64::MAX,
+                },
+            })
+        }),
         error: use_signal(String::new),
     };
     use_context_provider(|| access);
@@ -156,6 +173,7 @@ async fn device_access_opens_from_its_own_tab_with_keyboard_and_masks_invitation
 async fn settings_logs_open_with_keyboard_and_switch_between_client_and_server() {
     crate::diagnostics::record("error", "fixture", "Fixture log line: HTTP/2 unavailable");
     let harness = Rc::new(Harness::default());
+    harness.server_logs.set(true);
     let mut doc = DioxusDocument::new(
         VirtualDom::new(app).with_root_context(harness.clone()),
         DocumentConfig {

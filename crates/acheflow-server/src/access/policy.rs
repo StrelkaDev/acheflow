@@ -25,9 +25,7 @@ impl Principal {
     pub fn command(&self, action: &ControlAction) -> bool {
         match action {
             ControlAction::SetCallbackProxy { .. } => self.allows(P::ExtensionsConfigure),
-            ControlAction::SendChat { .. } => {
-                self.all(&[P::ChatSend, P::ExtensionsConfigure, P::ExtensionsRun])
-            }
+            ControlAction::SendChat { .. } => self.allows(P::ServerChatSend),
             ControlAction::SetScene { .. } => self.allows(P::ScenesManage),
             ControlAction::CreatePoll { .. } | ControlAction::ClosePoll { .. } => {
                 self.allows(P::InteractiveManage)
@@ -46,13 +44,7 @@ impl Principal {
                 self.all(&[P::ExtensionsConfigure, P::ExtensionsRun])
             }
             // A generic guest panel action can run arbitrary declared effects.
-            ControlAction::ExtensionEvent { .. } => self.all(&[
-                P::ExtensionsConfigure,
-                P::ExtensionsRun,
-                P::ChatSend,
-                P::ScenesManage,
-                P::InteractiveManage,
-            ]),
+            ControlAction::ExtensionEvent { .. } => self.all(&P::EXTENSION_PANEL_ACTION),
         }
     }
     pub fn snapshot(&self, mut snapshot: ControlSnapshot) -> ControlSnapshot {
@@ -63,6 +55,13 @@ impl Principal {
             snapshot
                 .client_executors
                 .retain(|executor| !executor.client_id.starts_with("server-"));
+            for connection in snapshot
+                .client_executors
+                .iter_mut()
+                .flat_map(|executor| &mut executor.connections)
+            {
+                connection.account_id.clear();
+            }
         }
         if !self.workspace_management() {
             snapshot.workspace_fingerprint = None;

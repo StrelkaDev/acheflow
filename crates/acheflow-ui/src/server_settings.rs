@@ -212,7 +212,7 @@ pub(crate) fn ServerSettings(
                 if !(state.error)().is_empty() {p {class:"error",role:"alert",{tr_text((state.error)())}}}
                 p {class:"form-help",role:"status",{storage_status.read().label()}}
             }
-            if crate::live_client::status_visible() {ServerEncoderInventory {project}}
+            if crate::media::encoders_visible() {ServerEncoderInventory {project}}
         }
         callback_proxy::CallbackProxySettings{project}
     }

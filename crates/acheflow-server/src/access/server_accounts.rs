@@ -1,5 +1,6 @@
 //! Explicit trusted-server connection. No caller-supplied storage or account identity is trusted.
 use super::*;
+use acheflow_client::catalog::Installed;
 use acheflow_client::server_account::{ServerAccount, authorization};
 use acheflow_media_api::{server_provider::*, workspace::Workspace};
 
@@ -31,28 +32,22 @@ pub(super) async fn connect(
     Path(provider): Path<String>,
     Json(request): Json<ConnectServerAccount>,
 ) -> Result<Json<ServerAccountConnected>, Error> {
-    if !access.host.package_execution_allowed(&provider) {
-        return Err(Error(
-            403,
-            "Approve this server package before authorizing it.",
-        ));
-    }
     if !request.trust_server {
         return Err(Error(
             400,
             "Confirm that you trust this server with the account.",
         ));
     }
-    check(
-        &access,
-        &principal,
-        &request.workspace_id,
-        request.expected_revision,
-    )?;
-    let installed = access
-        .host
-        .provider(&provider)
-        .ok_or(Error(404, "Provider is not installed on this server."))?;
+    let (installed, mut proposed) = {
+        let _command = access.host.command_lock.lock().await;
+        let workspace = check(
+            &access,
+            &principal,
+            &request.workspace_id,
+            request.expected_revision,
+        )?;
+        (approved_provider(&access, &provider)?, workspace)
+    };
     if request.config.len() > 32
         || request.config.iter().any(|(key, value)| {
             installed
@@ -69,13 +64,7 @@ pub(super) async fn connect(
     {
         return Err(Error(422, "Invalid account settings."));
     }
-    // Validate all public fields before making any external request or OS-vault write.
-    let mut proposed = check(
-        &access,
-        &principal,
-        &request.workspace_id,
-        request.expected_revision,
-    )?;
+    let installation = provider_identity(&installed)?;
     let binding = ServerIntegration {
         enabled: true,
         application: registry::random(16)?,
@@ -89,7 +78,7 @@ pub(super) async fn connect(
         .map_err(|_| Error(422, "Invalid server provider settings."))?;
     let verified = verify(
         &access,
-        &provider,
+        &installed,
         request.config,
         request.credentials,
         &request.expected_account,
@@ -103,23 +92,43 @@ pub(super) async fn connect(
             revision: request.expected_revision,
             provider,
             binding,
+            installation,
         },
         verified,
         &SystemStore,
     )
     .await
 }
-pub(super) async fn verify(
+// Call while holding command_lock, which also guards package replacement.
+fn approved_provider(access: &Access, id: &str) -> Result<Installed, Error> {
+    if !access.host.package_execution_allowed(id) {
+        return Err(Error(
+            403,
+            "Approve this server package before authorizing it.",
+        ));
+    }
+    access
+        .host
+        .provider(id)
+        .ok_or(Error(404, "Provider is not installed on this server."))
+}
+
+fn provider_identity(installed: &Installed) -> Result<[u8; 32], Error> {
+    let manifest = serde_json::to_vec(&installed.manifest)
+        .map_err(|_| Error(503, "Cannot identify the installed provider."))?;
+    let mut fingerprint = openssl::sha::Sha256::new();
+    fingerprint.update(&openssl::sha::sha256(&manifest));
+    fingerprint.update(&installed.module);
+    Ok(fingerprint.finish())
+}
+
+async fn verify(
     access: &Access,
-    provider: &str,
+    installed: &Installed,
     config: std::collections::BTreeMap<String, String>,
     credentials: std::collections::BTreeMap<String, String>,
     expected_account: &str,
 ) -> Result<authorization::AuthorizedAccount, Error> {
-    let installed = access
-        .host
-        .provider(provider)
-        .ok_or(Error(404, "Provider is not installed on this server."))?;
     if config.len() > 32
         || config.iter().any(|(key, value)| {
             installed
@@ -169,6 +178,7 @@ struct PendingAccount {
     revision: u64,
     provider: String,
     binding: ServerIntegration,
+    installation: [u8; 32],
 }
 trait AccountStore: Sync {
     fn save(
@@ -225,6 +235,13 @@ async fn complete(
 ) -> Result<Json<ServerAccountConnected>, Error> {
     let _command = access.host.command_lock.lock().await;
     let previous = check(access, principal, &pending.workspace, pending.revision)?;
+    let installed = approved_provider(access, &pending.provider)?;
+    if provider_identity(&installed)? != pending.installation {
+        return Err(Error(
+            409,
+            "Server package changed. Reauthorize this account.",
+        ));
+    }
     if verified.account_id() != pending.binding.account_id {
         return Err(Error(
             422,
@@ -372,14 +389,12 @@ pub(super) async fn module(
     Extension(principal): Extension<Principal>,
     Path(provider): Path<String>,
 ) -> Result<axum::response::Response, Error> {
+    let _command = access.host.command_lock.lock().await;
     let current = Principal(access.registry.current(&principal.0, now())?);
-    if !current.server_accounts() || !access.host.package_execution_allowed(&provider) {
+    if !current.server_accounts() {
         return Err(denied());
     }
-    let installed = access
-        .host
-        .provider(&provider)
-        .ok_or(Error(404, "Server integration is not installed."))?;
+    let installed = approved_provider(&access, &provider)?;
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/wasm")],
         installed.module,
@@ -421,10 +436,20 @@ pub(super) async fn configure(
         .ok_or(Error(404, "Connect a server account first."))?;
     // Application identity chooses a credential slot and cannot be changed by a
     // settings write. Reauthorization is required for a different application.
-    if binding.config.get("client_id") != request.config.get("client_id") {
+    let installed = access.host.provider(&provider);
+    let setup = installed
+        .as_ref()
+        .and_then(|provider| provider.manifest.application_setup.as_ref());
+    let application_changed = binding.config.get("client_id") != request.config.get("client_id")
+        || setup.is_some_and(|app| {
+            app.settings
+                .iter()
+                .any(|id| binding.config.get(id) != request.config.get(id))
+        });
+    if application_changed {
         return Err(Error(
             409,
-            "Reauthorize the server account after changing its application Client ID.",
+            "Reauthorize the server account after changing its application settings.",
         ));
     }
     binding.enabled = request.enabled;

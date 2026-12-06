@@ -18,8 +18,21 @@ pub enum Permission {
     ExtensionsUpload,
     ExtensionsInstall,
     AccessManage,
+    RelayManage,
+    AudioMonitor,
+    ServerConfigure,
+    ServerLogsRead,
+    ServerChatSend,
 }
 impl Permission {
+    pub const AUDIO_MONITORING: [Self; 2] = [Self::StudioView, Self::AudioMonitor];
+    pub const EXTENSION_PANEL_ACTION: [Self; 5] = [
+        Self::ExtensionsConfigure,
+        Self::ExtensionsRun,
+        Self::ServerChatSend,
+        Self::ScenesManage,
+        Self::InteractiveManage,
+    ];
     pub const WORKSPACE_MANAGEMENT: [Self; 5] = [
         Self::WorkspaceManage,
         Self::ScenesManage,
@@ -33,7 +46,7 @@ impl Permission {
         Self::ExtensionsRun,
     ];
 
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 18] = [
         Self::StudioView,
         Self::InteractiveView,
         Self::ChatRead,
@@ -47,6 +60,11 @@ impl Permission {
         Self::ExtensionsUpload,
         Self::ExtensionsInstall,
         Self::AccessManage,
+        Self::RelayManage,
+        Self::AudioMonitor,
+        Self::ServerConfigure,
+        Self::ServerLogsRead,
+        Self::ServerChatSend,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -63,6 +81,11 @@ impl Permission {
             Self::ExtensionsUpload => "Upload extension packages",
             Self::ExtensionsInstall => "Install extensions",
             Self::AccessManage => "Manage device access",
+            Self::RelayManage => "Manage Relay",
+            Self::AudioMonitor => "Listen to live audio",
+            Self::ServerConfigure => "Configure server",
+            Self::ServerLogsRead => "Read server logs",
+            Self::ServerChatSend => "Send chat as the server",
         }
     }
 }

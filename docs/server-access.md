@@ -6,7 +6,7 @@ Acheflow device sessions are separate from provider accounts and OAuth scopes.
 After authentication, clients follow the server workspace. Devices without full
 Apply grants receive a display projection with keys, transport URLs, extension
 configuration and capability policy removed; scene/source details also require
-studio, scene-control or interactive-view rights.
+studio or scene-control rights.
 
 The server separates users and devices. Personal provider credentials stay on
 each originating device; sending requires both current Acheflow `chat_send` and
@@ -74,10 +74,16 @@ revoke a linked device, including one with more permissions; this does not grant
 the caller any of those permissions. Changing a display name never changes
 ownership or permissions.
 
-Access-file version 1 migrates atomically to version 2 before startup completes.
+Older access files migrate atomically before startup completes.
 The owner gets a stable user identity, and each legacy device gets a separate
 identity; names and administrator rights do not prove shared ownership. Existing
 tokens, expiry, grants and outstanding participant invitations are retained.
+The version 4 migration keeps previously effective Relay, audio monitoring,
+server configuration, server log and shared-chat rights on existing devices
+and invitations. New invitations must grant these rights explicitly. Keep a
+private pre-upgrade backup of the access file if you may need an older server.
+Upgrade desktop clients alongside the server so they can read sessions that
+contain the new permission names.
 User identities remain after device revocation for stable future account ownership.
 The store limits retained users to 1,024 and active devices to 128.
 
@@ -86,18 +92,23 @@ The store limits retained users to 1,024 and active devices to 128.
 | View studio | Counters, image previews, public scenes and visual documents |
 | View interactive | Polls, rules, donations and interactive state |
 | Read chat / Send chat | Independent merged-chat read and typed send rights |
+| Send chat as the server | Send through a shared integration, or claim and report delegated sends from a Studio executor that can run extensions |
 | Control scenes | Existing spatial-scene commands |
 | Start / stop media | Stop/restart outputs and refresh encoder capabilities |
+| Manage Relay | Create and stop relay routes and see their connection details |
+| Listen to live audio | Open an audio monitor when View studio is also granted |
 | Apply workspace configuration | Full Apply/Start, together with scene/media/extension configure/run grants |
 | Control interactive | Create/close polls; scene-driven rules/actions also need scene control |
 | Configure extensions / Run extensions | Separate public configuration and enable/disable/executor rights |
 | Upload extensions / Install extensions | Independent staged ZIP upload and activation grants; execution requires separate approval |
-| Manage device access | Invitations, revocation, server settings and diagnostics |
+| Manage device access | Invitations and revocation for other users |
+| Configure server | Read and change server listener settings |
+| Read server logs | Read server diagnostics |
 
 Full Apply/Start contains sources, outputs and extensions, so it requires every
 corresponding management grant. A narrowly granted scene operator uses scene
 commands rather than replacing the entire configuration. Generic guest panel
-events require configure/run, chat-send, scene and interactive management because
+events require configure/run, server chat send, scene and interactive management because
 panels can invoke their declared effects.
 
 Read and command responses are filtered on the server. Viewers do not receive
@@ -158,7 +169,8 @@ limits 429.
 The separate loopback MCP listener retains its explicitly configured operator,
 reader and workspace-pinned executor credentials. Device tokens do not become MCP
 operator credentials. Reader snapshots use the same read projection as combined
-studio/interactive/chat viewers. Executors cannot call operator tools. See
+studio/interactive/chat viewers. Executors cannot call operator tools. Executor
+IDs beginning with `studio-` or `server-` are reserved for internal actors. See
 [executor configuration](client-executor.md).
 
 Cookie behavior follows [MDN's Set-Cookie reference](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie).

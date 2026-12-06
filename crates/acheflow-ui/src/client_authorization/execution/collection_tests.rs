@@ -72,7 +72,7 @@ fn app() -> Element {
                     id: "device".into(),
                     user_id: "user".into(),
                     name: "Device".into(),
-                    permissions: [P::StudioView, P::ExtensionsRun].into(),
+                    permissions: [P::StudioView, P::ExtensionsRun, P::ServerChatSend].into(),
                     expires_at_ms: u64::MAX,
                 },
             })

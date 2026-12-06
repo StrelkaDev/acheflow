@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.1.11 — 2026-12-06
+
+- Device invitations now offer separate permissions for Relay, live audio
+  monitoring, server configuration, server logs, and sending chat through shared
+  integrations. The invitation editor also exposes extension package uploads.
+  See [device permissions](server-access.md#permissions).
+- Revoking a device stops its audio monitor and prevents queued control commands
+  from running. Devices limited to interactive features no longer receive Studio
+  scene and source details.
+
 ## 0.1.10 — 2026-12-05
 
 - The server-hosted browser client shows only device pairing and language

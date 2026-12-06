@@ -20,6 +20,7 @@ pub(crate) fn state_visible() -> bool {
         P::StudioView,
         P::ChatRead,
         P::ChatSend,
+        P::ServerChatSend,
         P::InteractiveView,
         P::InteractiveManage,
         P::ScenesManage,

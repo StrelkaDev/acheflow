@@ -11,6 +11,7 @@ use std::sync::Arc;
 pub async fn studio(
     axum::extract::State(host): axum::extract::State<Arc<ControlHost>>,
     axum::Extension(principal): axum::Extension<crate::access::Principal>,
+    axum::Extension(grant): axum::Extension<crate::access::DeviceGrant>,
     axum::Json(request): axum::Json<acheflow_media_api::control::StudioExecutorRequest>,
 ) -> Result<axum::Json<Value>, (axum::http::StatusCode, axum::Json<Value>)> {
     let result = if !request.client_id.starts_with("studio-")
@@ -20,7 +21,7 @@ pub async fn studio(
     } else {
         let requested = request.client_id.clone();
         let actor = principal.executor_id(&requested);
-        let result = call(
+        let result = call_inner(
             &host,
             &ExecutorCredential {
                 id: actor,
@@ -28,6 +29,8 @@ pub async fn studio(
                 token: String::new(),
             },
             request.operation,
+            None,
+            Some(&grant),
         )
         .await;
         // The wire identity stays compatible with the local runtime's ledger;
@@ -82,7 +85,7 @@ pub async fn call(
     actor: &ExecutorCredential,
     request: ExecutorRequest,
 ) -> Result<Value, String> {
-    call_inner(host, actor, request, None).await
+    call_inner(host, actor, request, None, None).await
 }
 pub(crate) async fn call_server(
     host: &Arc<ControlHost>,
@@ -90,15 +93,34 @@ pub(crate) async fn call_server(
     actor: &ExecutorCredential,
     request: ExecutorRequest,
 ) -> Result<Value, String> {
-    call_inner(host, actor, request, Some(provider)).await
+    call_inner(host, actor, request, Some(provider), None).await
 }
 async fn call_inner(
     host: &Arc<ControlHost>,
     actor: &ExecutorCredential,
     request: ExecutorRequest,
     server_provider: Option<&str>,
+    device_grant: Option<&crate::access::DeviceGrant>,
 ) -> Result<Value, String> {
     let _command = host.command_lock.lock().await;
+    if let Some(grant) = device_grant {
+        use acheflow_media_api::access::Permission as P;
+        let actor = grant.current().ok_or("forbidden: device session expired")?;
+        if !actor.allows(P::ExtensionsRun) {
+            return Err("forbidden: executor access is no longer granted".into());
+        }
+        let uses_chat_send = match &request {
+            ExecutorRequest::Register { registration } => registration
+                .connections
+                .iter()
+                .any(|c| c.capabilities.contains(&Capability::ChatSend)),
+            ExecutorRequest::Claim { .. } | ExecutorRequest::Report { .. } => true,
+            _ => false,
+        };
+        if uses_chat_send && !actor.allows(P::ServerChatSend) {
+            return Err("forbidden: device cannot send chat".into());
+        }
+    }
     if server_provider.is_none() && actor.token.is_empty() {
         match &request {
             ExecutorRequest::Register { registration }
