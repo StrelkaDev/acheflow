@@ -1,6 +1,9 @@
 //! Dedicated server account namespace; it never loads a device's local account.
 pub mod authorization;
 use crate::{local::LocalState, runtime::ProviderRuntime};
+use acheflow_extension_api::integration::GuestManifest;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 pub struct ServerAccount {
     key: String,
@@ -9,6 +12,21 @@ pub struct ServerAccount {
     last_checkpoint: Option<std::time::Instant>,
 }
 impl ServerAccount {
+    pub async fn resolve_channel(
+        &self,
+        manifest: &GuestManifest,
+        config: &BTreeMap<String, String>,
+        target: &str,
+    ) -> Result<String, &'static str> {
+        let secrets = self
+            .state
+            .lock()
+            .map_err(|_| "Account storage unavailable.")?
+            .secrets
+            .clone();
+        resolve_channel(manifest, config, target, secrets).await
+    }
+
     pub fn name_workspace(server: &str, workspace: &str, name: &str) -> Result<(), String> {
         crate::vault::name_workspace(&format!("server:{server}"), workspace, name, "Server")
     }
@@ -125,6 +143,82 @@ impl ServerAccount {
     }
 }
 
+async fn resolve_channel(
+    manifest: &GuestManifest,
+    config: &BTreeMap<String, String>,
+    target: &str,
+    secrets: BTreeMap<String, String>,
+) -> Result<String, &'static str> {
+    resolve_channel_with(
+        manifest,
+        config,
+        target,
+        secrets,
+        |effect, mut secrets| async move {
+            crate::transport::http(&effect, manifest, &mut secrets).await
+        },
+    )
+    .await
+}
+
+async fn resolve_channel_with(
+    manifest: &GuestManifest,
+    config: &BTreeMap<String, String>,
+    target: &str,
+    secrets: BTreeMap<String, String>,
+    http: impl AsyncFnOnce(Value, BTreeMap<String, String>) -> Result<Value, String>,
+) -> Result<String, &'static str> {
+    use acheflow_extension_api::integration::valid_id;
+    let target = target.trim();
+    let Some(lookup) = manifest.target_channel_lookup() else {
+        return valid_id(target, 128)
+            .then(|| target.to_owned())
+            .ok_or("Invalid server channel settings.");
+    };
+    if lookup.is_channel_id(target) {
+        return Ok(target.to_owned());
+    }
+    let alias = target.strip_prefix('@').unwrap_or(target);
+    if alias.is_empty()
+        || alias.len() > 128
+        || !alias
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.' | '·'))
+    {
+        return Err("Invalid server channel settings.");
+    }
+    let mut query = lookup.query.clone();
+    query.insert(lookup.parameter.clone(), alias.to_owned());
+    let mut effect = json!({
+        "url": lookup.url, "method": "GET", "query": query,
+        "headers": {"Authorization": {"secret": "access_token", "prefix": "Bearer "}}
+    });
+    if let Some(header) = &lookup.client_id_header {
+        effect["headers"][header] = json!(
+            config
+                .get("client_id")
+                .ok_or("Missing application Client ID.")?
+        );
+    }
+    let response = http(effect, secrets)
+        .await
+        .map_err(|_| "The platform could not look up the channel.")?;
+    if matches!(response["status"].as_u64(), Some(401 | 403)) {
+        return Err(
+            "The platform refused the channel lookup. Check the bot authorization and API permissions.",
+        );
+    }
+    if response["status"] != 200 {
+        return Err("The platform could not look up the channel.");
+    }
+    response["payload"]
+        .pointer(&lookup.path)
+        .and_then(Value::as_str)
+        .filter(|value| lookup.is_channel_id(value))
+        .map(str::to_owned)
+        .ok_or("The platform did not find that channel. Check its login or ID.")
+}
+
 pub(crate) fn storage_key(
     server: &str,
     workspace: &str,
@@ -156,6 +250,58 @@ mod tests {
     use crate::runtime::Identity;
     use acheflow_extension_api::client_execution::Connection;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn twitch_logins_and_youtube_handles_resolve_to_canonical_ids() {
+        let catalog = crate::catalog::ClientCatalog::discover_server_at(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions"),
+        );
+        let config = BTreeMap::from([("client_id".to_owned(), "test-app".to_owned())]);
+        let secrets = BTreeMap::from([("access_token".to_owned(), "synthetic-token".to_owned())]);
+        let youtube_id = "UCabcdefghijklmnopqrstuv";
+        for (provider, id, parameter, response) in [
+            ("twitch", "123", "login", json!({"data":[{"id":"123"}]})),
+            (
+                "youtube",
+                youtube_id,
+                "forHandle",
+                json!({"items":[{"id":youtube_id}]}),
+            ),
+        ] {
+            let manifest = &catalog.installed[provider].manifest;
+            let resolved = resolve_channel_with(
+                manifest,
+                &config,
+                "@example",
+                secrets.clone(),
+                async |effect, tokens| {
+                    assert_eq!(effect["query"][parameter], "example");
+                    assert_eq!(effect["headers"]["Authorization"]["secret"], "access_token");
+                    assert_eq!(
+                        tokens.get("access_token").map(String::as_str),
+                        Some("synthetic-token")
+                    );
+                    if provider == "twitch" {
+                        assert_eq!(effect["headers"]["Client-Id"], "test-app");
+                    } else {
+                        assert_eq!(effect["query"]["part"], "id");
+                    }
+                    Ok(json!({"status":200,"payload":response}))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(resolved, id);
+            let canonical =
+                resolve_channel_with(manifest, &config, id, secrets.clone(), async |_, _| {
+                    panic!("Canonical channel IDs need no alias lookup")
+                })
+                .await
+                .unwrap();
+            assert_eq!(canonical, id);
+        }
+    }
+
     #[test]
     fn personal_slots_never_collide_with_other_users_or_public_shared_bindings() {
         let personal = personal_storage_key(

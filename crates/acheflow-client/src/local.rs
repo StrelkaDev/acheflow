@@ -191,6 +191,15 @@ impl LocalSession {
             .as_str()
             .filter(|id| acheflow_extension_api::integration::valid_id(id, 128))
     }
+    pub fn verified_server_account(&self) -> Option<&str> {
+        self.credential_revision()?;
+        if self.staged.is_some() {
+            return None;
+        }
+        self.state.storage["account"].as_str().filter(|id| {
+            *id != "local-account" && acheflow_extension_api::integration::valid_id(id, 128)
+        })
+    }
 
     /// Presence only; local form rendering never receives credential values.
     /// Fork credentials into an action-only instance on this device. Never bind
@@ -431,13 +440,9 @@ impl LocalSession {
         self.server_credentials_unbound()
     }
     pub(crate) fn server_credentials_unbound(&self) -> Result<AccountCredentials, String> {
-        let account = self.state.storage["account"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or("Authorize this account before connecting it to the server.")?;
-        if self.staged.is_some() || self.credential_revision().is_none() {
-            return Err("Finish account authorization before connecting it to the server.".into());
-        }
+        let account = self
+            .verified_server_account()
+            .ok_or("Finish account authorization before connecting it to the server.")?;
         Ok(AccountCredentials {
             account_id: account.into(),
             channel_id: self.server_channel_id().map(str::to_owned),

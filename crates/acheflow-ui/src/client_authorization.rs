@@ -211,7 +211,7 @@ pub(crate) fn ClientAuthorization(
             sessions
                 .read()
                 .get(&session_key(&identity(), &id))
-                .and_then(|session| session.credential_revision().map(|_| session.account_id()))
+                .and_then(|session| session.verified_server_account().map(str::to_owned))
         })
         .flatten();
     let sign_in = rsx! {

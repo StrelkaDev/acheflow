@@ -73,9 +73,8 @@ pub(super) fn ServerAccount(
         |setting| tr_text(&setting.help),
     );
     let authorized = sessions.read().get(&key).and_then(|session| {
-        session.credential_revision()?;
         Some((
-            session.account_id(),
+            session.verified_server_account()?.to_owned(),
             session.server_channel_id().map(str::to_owned),
         ))
     });
@@ -136,7 +135,13 @@ pub(super) fn ServerAccount(
             .read()
             .clone()
             .unwrap_or_else(|| saved_target.clone());
-        let target_change = (change_monitored_channel && target.trim() != saved_target)
+        let needs_lookup = !target.trim().is_empty()
+            && manifest
+                .and_then(|m| m.target_channel_lookup())
+                .is_some_and(|lookup| !lookup.is_channel_id(target.trim()));
+        let target_change = (change_monitored_channel
+            && can_execute
+            && (target.trim() != saved_target || needs_lookup))
             .then(|| target.trim().to_owned());
         (binding, target, target_change)
     });

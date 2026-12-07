@@ -18,6 +18,17 @@ impl AuthorizedAccount {
     pub fn channel_id(&self) -> Option<&str> {
         self.channel.as_deref()
     }
+    pub async fn resolve_channel(
+        &self,
+        manifest: &GuestManifest,
+        config: &BTreeMap<String, String>,
+        target: &str,
+    ) -> Result<String, &'static str> {
+        if self.provider != manifest.id {
+            return Err("Account belongs to another provider.");
+        }
+        super::resolve_channel(manifest, config, target, self.state.secrets.clone()).await
+    }
     pub fn save(
         &self,
         server: &str,
@@ -133,7 +144,10 @@ mod tests {
         );
         for id in ["youtube", "twitch", "vklive"] {
             let installed = &catalog.installed[id];
-            let response = payload(id);
+            let mut response = payload(id);
+            if id == "youtube" {
+                response.as_object_mut().unwrap().remove("sub");
+            }
             let mut requests = 0;
             let account = authorize_with(
                 installed.manifest.clone(),
@@ -158,7 +172,7 @@ mod tests {
             .unwrap();
             assert_eq!(requests, if id == "youtube" { 2 } else { 1 });
             let expected = match id {
-                "youtube" => ("verified-user", Some("UCverified")),
+                "youtube" => ("UCverified", Some("UCverified")),
                 "twitch" => ("caster", Some("123456")),
                 _ => ("123", Some("verified-slug")),
             };
@@ -171,6 +185,32 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn youtube_server_authorization_rejects_a_token_without_an_account_or_channel() {
+        let catalog = crate::catalog::ClientCatalog::discover_server_at(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions"),
+        );
+        let installed = &catalog.installed["youtube"];
+        let mut response = payload("youtube");
+        response.as_object_mut().unwrap().remove("sub");
+        let result = authorize_with(
+            installed.manifest.clone(),
+            &installed.module,
+            config(),
+            BTreeMap::from([("access_token".into(), "synthetic-token".into())]),
+            |_, effect| {
+                let result = if effect["id"] == "auth:channel" {
+                    json!({"id":"auth:channel","status":200,"payload":{"items":[]}})
+                } else {
+                    json!({"id":"auth:validate","status":200,"payload":response})
+                };
+                Box::pin(async move { result })
+            },
+        )
+        .await;
+        assert!(result.is_err());
     }
     #[tokio::test]
     async fn invalid_identity_scope_application_or_http_status_never_produces_a_saved_account() {

@@ -159,6 +159,11 @@ impl ChatPresentation {
     }
 }
 impl GuestManifest {
+    pub fn target_channel_lookup(&self) -> Option<TargetChannelLookup> {
+        let value = self.authentication.as_ref()?.get("target_channel")?;
+        serde_json::from_value(value.clone()).ok()
+    }
+
     pub fn server_channel(&self) -> ServerChannel {
         self.chat_presentation
             .as_ref()
@@ -359,6 +364,35 @@ impl GuestManifest {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetChannelLookup {
+    pub url: String,
+    pub parameter: String,
+    pub path: String,
+    pub id_prefix: Option<String>,
+    pub id_length: Option<usize>,
+    pub client_id_header: Option<String>,
+    #[serde(default)]
+    pub query: std::collections::BTreeMap<String, String>,
+}
+
+impl TargetChannelLookup {
+    pub fn is_channel_id(&self, value: &str) -> bool {
+        valid_id(value, 128)
+            && self.id_length.is_none_or(|length| value.len() == length)
+            && match &self.id_prefix {
+                Some(prefix) => {
+                    value.starts_with(prefix)
+                        && value
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                }
+                None => value.bytes().all(|byte| byte.is_ascii_digit()),
+            }
     }
 }
 fn client_only_capability(capability: &str) -> bool {

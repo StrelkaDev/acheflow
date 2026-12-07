@@ -218,8 +218,9 @@ and OAuth remain extension-owned; native callbacks terminate on the authorizing
 device, while browser flows use that page's origin. After sign-in, the card
 shows the server connection form. Twitch, VK Video Live, and YouTube follow
 the signed-in account's channel by default. To monitor another channel, enter
-its numeric Twitch channel ID, VK Video Live slug, or YouTube channel ID
-(starting with `UC`). Enter a target if the bot account has no channel.
+its Twitch login or numeric ID, VK Video Live slug, or YouTube `@handle`
+or channel ID (starting with `UC`). Saving an existing Twitch login resolves it
+to a numeric ID. Enter a target if the bot account has no channel.
 
 Confirm trust and select **Connect account to server** to start collection.
 The trusted server can access its stored access/refresh tokens and application

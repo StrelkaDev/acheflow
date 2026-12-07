@@ -347,6 +347,13 @@ without a declaration accept a manually entered channel ID. The server verifies
 the authorized channel itself and passes the saved channel ID to the guest with
 the `start` event.
 
+An optional `authentication.target_channel` declaration lets the server resolve
+target aliases using a bounded HTTPS GET with the bot's token. It supplies the
+URL, query parameter, fixed query fields and response path. An optional
+`client_id_header` forwards the configured application ID. The server persists
+the canonical ID before starting collection. The ID is numeric by default, or
+can declare `id_prefix` and `id_length`.
+
 A guest can publish a `setting_options` panel widget with an `id` and an array
 of `{value, label}` options for a public text setting marked `live_options: true`.
 The server reports the choices only to users with configuration rights. Selecting

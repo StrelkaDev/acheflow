@@ -270,6 +270,7 @@
         "token_url": "https://oauth2.googleapis.com/token",
         "native_pkce": true,
         "browser_module": "youtube-oauth.js",
+        "target_channel": {"url": "https://www.googleapis.com/youtube/v3/channels", "parameter": "forHandle", "path": "/items/0/id", "id_prefix": "UC", "id_length": 24, "query": {"part": "id"}},
         "validation": {
           "request": {
             "url": "https://oauth2.googleapis.com/tokeninfo",
@@ -284,8 +285,10 @@
           "client_path": "/aud",
           "expires_path": "/expires_in",
           "account_path": "/sub",
+          "account_fallback_path": "/user_id",
           "channel": {
             "path": "/items/0/id",
+            "account_fallback": true,
             "optional": true,
             "request": {
               "url": "https://www.googleapis.com/youtube/v3/channels",
@@ -349,7 +352,7 @@
       },
       "chat_presentation": {
         "server_channel": {"kind": "authorized", "allow_override": true},
-        "server_channel_hint": "Enter the YouTube channel ID that starts with UC.",
+        "server_channel_hint": "Enter the YouTube @handle or the channel ID starting with UC.",
         "icon_path": "M22 7c0-2-1-3-3-3H5C3 4 2 5 2 7v10c0 2 1 3 3 3h14c2 0 3-1 3-3ZM10 8l6 4-6 4Z",
         "help": "Chat for the selected live broadcast. Sending uses the authorized channel and is subject to live chat permissions and restrictions."
       },

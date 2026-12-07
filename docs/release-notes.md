@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.1.14 — 2026-12-07
+
+- Server chat settings accept Twitch logins and numeric channel IDs, and
+  YouTube handles and channel IDs.
+- Fixed YouTube server sign-in when Google returns a valid token without a
+  user ID. The setup shows the channel step only after verifying the bot account.
+
 ## 0.1.13 — 2026-12-07
 
 - Server chat setup separates bot sign-in and channel selection, with Russian

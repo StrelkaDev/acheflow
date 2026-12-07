@@ -274,6 +274,7 @@
             ]
           }
         ],
+        "target_channel": {"url": "https://api.twitch.tv/helix/users", "parameter": "login", "path": "/data/0/id", "client_id_header": "Client-Id"},
         "validation": {
           "request": {
             "url": "https://id.twitch.tv/oauth2/validate",
@@ -329,7 +330,7 @@
       },
       "chat_presentation": {
         "server_channel": {"kind": "authorized", "allow_override": true},
-        "server_channel_hint": "Enter the numeric Twitch channel ID.",
+        "server_channel_hint": "Enter the Twitch login or numeric channel ID.",
         "icon_path": "M4 2 2 6v14h5v3l4-3h4l7-7V2Zm16 10-4 4h-5l-3 3v-3H5V4h15ZM9 6h2v6H9Zm6 0h2v6h-2Z",
         "help": "Live channel chat via EventSub. Sending uses the connected account."
       },

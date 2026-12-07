@@ -59,12 +59,15 @@ fn encode(value: &str) -> String {
         .collect()
 }
 fn account(payload: &Value, validation: &Value) -> Option<String> {
-    let value = payload.pointer(validation["account_path"].as_str()?)?;
-    value
+    let read = |key: &str| {
+        let value = payload.pointer(validation[key].as_str()?)?;
+        value
         .as_str()
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| value.as_u64().filter(|id| *id > 0).map(|id| id.to_string()))
+    };
+    read("account_path").or_else(|| read("account_fallback_path"))
 }
 fn authorization_channel<'a>(payload: &'a Value, channel: &Value) -> Option<&'a str> {
     payload.pointer(channel["path"].as_str()?)?.as_str().filter(|value| {
@@ -488,6 +491,9 @@ impl Authorization {
         } else if input["id"] == "auth:channel" && std::mem::take(&mut self.channel_pending) {
             let channel = &auth["validation"]["channel"];
             let resolved = authorization_channel(&input["payload"], channel);
+            if self.account.is_empty() && channel["account_fallback"] == true {
+                self.account = resolved.unwrap_or_default().into();
+            }
             if resolved.is_some() || channel["optional"] == true {
                 self.commit(manifest, input, resolved, output);
             } else {
@@ -553,6 +559,10 @@ impl Authorization {
         }
     }
     fn commit(&mut self, manifest: &Value, input: &Value, channel: Option<&str>, output: &mut Vec<Value>) {
+        if input["execution_host"] == "server" && self.account.is_empty() {
+            self.fail("The platform did not confirm the bot account. Sign in with an account that has a channel.");
+            return;
+        }
         self.authorized = true;
         self.pending = false;
         self.error.clear();

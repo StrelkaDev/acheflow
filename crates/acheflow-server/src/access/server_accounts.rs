@@ -85,12 +85,13 @@ pub(super) async fn connect(
     let channel_id = match selection {
         acheflow_extension_api::integration::ServerChannel::Authorized {
             allow_override: true,
-        } if !request.channel_id.is_empty() => {
-            if !acheflow_extension_api::integration::valid_id(&request.channel_id, 128) {
-                return Err(Error(422, "Invalid server channel settings."));
-            }
-            request.channel_id
-        }
+        } if !request.channel_id.is_empty() => tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            verified.resolve_channel(&installed.manifest, &request.config, &request.channel_id),
+        )
+        .await
+        .map_err(|_| Error(504, "Channel lookup timed out."))?
+        .map_err(|error| Error(422, error))?,
         acheflow_extension_api::integration::ServerChannel::Authorized { .. } => verified
             .channel_id()
             .ok_or(Error(
@@ -436,7 +437,7 @@ pub(super) async fn configure(
     Path(provider): Path<String>,
     Json(request): Json<ConfigureServerIntegration>,
 ) -> Result<Json<ServerAccountConnected>, Error> {
-    let _command = access.host.command_lock.lock().await;
+    let mut _command = access.host.command_lock.lock().await;
     let current = Principal(access.registry.current(&principal.0, now())?);
     if !current.allows(P::ExtensionsConfigure) {
         return Err(denied());
@@ -466,7 +467,15 @@ pub(super) async fn configure(
             }
         })
         .transpose()?;
-    let channel_changed = target.is_some_and(|channel| channel != previous.channel_id);
+    let installed = access.host.provider(&provider);
+    let resolve_target = target.is_some_and(|target| {
+        installed
+            .as_ref()
+            .and_then(|provider| provider.manifest.target_channel_lookup())
+            .is_some_and(|lookup| !lookup.is_channel_id(target))
+    });
+    let channel_changed =
+        resolve_target || target.is_some_and(|channel| channel != previous.channel_id);
     if (previous.enabled != request.enabled || channel_changed) && !current.allows(P::ExtensionsRun)
     {
         return Err(denied());
@@ -477,7 +486,6 @@ pub(super) async fn configure(
     let mut binding = previous.clone();
     // Application identity chooses a credential slot and cannot be changed by a
     // settings write. Reauthorization is required for a different application.
-    let installed = access.host.provider(&provider);
     let selection = installed
         .as_ref()
         .map(|provider| provider.manifest.server_channel())
@@ -493,14 +501,6 @@ pub(super) async fn configure(
     {
         return Err(Error(422, "This account determines the monitored channel."));
     }
-    if let Some(channel) = target
-        && channel_changed
-    {
-        if !acheflow_extension_api::integration::valid_id(channel, 128) {
-            return Err(Error(422, "Invalid server channel settings."));
-        }
-        binding.channel_id = channel.to_owned();
-    }
     let setup = installed
         .as_ref()
         .and_then(|provider| provider.manifest.application_setup.as_ref());
@@ -515,6 +515,54 @@ pub(super) async fn configure(
             409,
             "Reauthorize the server account after changing its application settings.",
         ));
+    }
+    if let Some(channel) = target
+        && channel_changed
+    {
+        binding.channel_id = if resolve_target {
+            let installed = approved_provider(&access, &provider)?;
+            let fingerprint = provider_identity(&installed)?;
+            let account = ServerAccount::load(
+                &access.registry.server_id(),
+                &request.workspace_id,
+                &provider,
+                &binding.application,
+                &binding.account_id,
+            )
+            .map_err(|_| Error(503, "Cannot open the server credential store."))?
+            .ok_or(Error(
+                422,
+                "Reconnect the server account to look up this channel.",
+            ))?;
+            let _validation = access
+                .account_checks
+                .try_acquire()
+                .map_err(|_| Error(429, "Another account is being checked. Try again shortly."))?;
+            drop(_command);
+            let resolved = tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                account.resolve_channel(&installed.manifest, &binding.config, channel),
+            )
+            .await
+            .map_err(|_| Error(504, "Channel lookup timed out."))?
+            .map_err(|error| Error(422, error))?;
+            _command = access.host.command_lock.lock().await;
+            check(
+                &access,
+                &principal,
+                &request.workspace_id,
+                request.expected_revision,
+            )?;
+            if provider_identity(&approved_provider(&access, &provider)?)? != fingerprint {
+                return Err(Error(409, "Server package changed. Try again."));
+            }
+            resolved
+        } else {
+            if !acheflow_extension_api::integration::valid_id(channel, 128) {
+                return Err(Error(422, "Invalid server channel settings."));
+            }
+            channel.to_owned()
+        };
     }
     binding.enabled = request.enabled;
     binding.config = request.config;
