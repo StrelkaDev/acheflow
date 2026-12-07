@@ -94,8 +94,20 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
         div{class:"chat-sender row",span{{tr("Send from this device:")}}strong{"{sender}"}}
         div{class:"chat-targets",role:"group","aria-label":tr("Send message to"),
             for channel in &channels {
-                {let key=channel.key();let selected=key==choice;let key_press=key.clone();let label=channel.label.clone();
-                 rsx!{ActionButton{class:if selected{"chat-target selected"}else{"chat-target"},pressed:Some(selected),aria_label:Some(label.clone()),disabled:running,onclick:move|_|targets.set(vec![key_press.clone()]),"{label}"}}}
+                {
+                    let key=channel.key();
+                    let selected=key==choice;
+                    let label=channel.label.clone();
+                    let (path,_)=chat_brand(&catalog,&channel.extension_id);
+                    rsx! {ActionButton {
+                        key:"{key}",
+                        class:if selected {"chat-target selected"} else {"chat-target"},
+                        pressed:selected, aria_label:label.clone(), disabled:running,
+                        onclick:move |_|targets.set(vec![key.clone()]),
+                        ChatIcon {path}
+                        span {class:"chat-target-label","aria-hidden":"true","{label}"}
+                    }}
+                }
             }
         }
         if channel.is_none() && !choice.is_empty(){p{class:"field-error",{tr("The selected channel disconnected. Choose a connected channel; the draft will not be redirected automatically.")}}}

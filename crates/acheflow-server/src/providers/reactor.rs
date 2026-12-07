@@ -69,10 +69,21 @@ impl Registration<'_> {
         }
         let stream_id = channel["stream_id"].as_str().map(str::to_owned);
         let channel_label = channel["label"].as_str().map(str::to_owned);
+        let player_url = channel["player_url"]
+            .as_str()
+            .filter(|url| {
+                self.bridge
+                    .host
+                    .upgrade()
+                    .and_then(|host| host.provider(&self.bridge.provider))
+                    .is_some_and(|provider| provider.manifest.allows_player_url(url))
+            })
+            .map(str::to_owned);
         if self.active
             && runtime.identity().connection.capabilities == capabilities
             && runtime.identity().connection.stream_id == stream_id
             && runtime.identity().connection.channel_label == channel_label
+            && runtime.identity().connection.player_url == player_url
         {
             return Ok(());
         }
@@ -81,6 +92,7 @@ impl Registration<'_> {
         connection.capabilities = capabilities;
         connection.stream_id = stream_id;
         connection.channel_label = channel_label;
+        connection.player_url = player_url;
         connection.id = acheflow_media_api::workspace::new_token();
         runtime.select_connection(connection)?;
         Executor(self.bridge).heartbeat(runtime).await?;

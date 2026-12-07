@@ -47,6 +47,7 @@ async fn two_local_installations_run_real_wasm_without_any_server_catalog() {
                 generation: 1,
                 connection: Connection {
                     channel_label: None,
+                    player_url: None,
                     stream_id: None,
                     id: "local".into(),
                     provider: id,

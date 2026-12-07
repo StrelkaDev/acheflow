@@ -93,6 +93,7 @@ mod tests {
                 "alpha",
                 acheflow_extension_api::integration::Channel {
                     stream_id: None,
+                    player_url: None,
                     id: "channel".into(),
                     extension_id: "alpha".into(),
                     label: "Shared read-only source".into(),

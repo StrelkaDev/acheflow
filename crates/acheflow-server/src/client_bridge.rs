@@ -176,6 +176,11 @@ async fn call_inner(
                     .as_ref()
                     .and_then(|w| w.server_integrations.get(&connection.provider))
                     .filter(|b| b.enabled && b.channel_id == connection.channel_id);
+                if connection.player_url.is_some() && server_provider.is_none() {
+                    return Err(
+                        "forbidden: only server providers can publish a broadcast player".into(),
+                    );
+                }
                 if let Some(provider) = server_provider {
                     if provider != connection.provider
                         || !server_binding.is_some_and(|b| b.account_id == connection.account_id)
@@ -395,6 +400,7 @@ pub fn refresh(
                 id,
                 acheflow_extension_api::integration::Channel {
                     stream_id: c.stream_id.clone(),
+                    player_url: c.player_url.clone(),
                     id: c.channel_id.clone(),
                     extension_id: id.clone(),
                     label: c
@@ -467,6 +473,7 @@ mod tests {
             let manifest:acheflow_control::extensions::GuestManifest=serde_json::from_value(json!({"id":id,"name":id,"api_version":2,"module":"fixture.wasm","execution_side":"client","capabilities":["channel","chat","audience","delivery","poll","donation","interaction"],"services":[],"subscriptions":["chat.send"]})).unwrap();
             let connection = Connection {
                 channel_label: None,
+                player_url: None,
                 stream_id: None,
                 id: "local".into(),
                 provider: id.into(),

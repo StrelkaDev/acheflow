@@ -377,7 +377,7 @@ fn active_broadcast(id: &str, chat: &str) -> Value {
 fn successive_broadcasts_keep_one_permission_channel_and_replace_the_stream() {
     let mut guest = YouTube::default();
     guest.handle(auto_input("start", 1000));
-    for (video, chat, now) in [("video-a", "chat-a", 1001), ("video-b", "chat-b", 32000)] {
+    for (video, chat, now) in [("video-one01", "chat-a", 1001), ("video-two02", "chat-b", 32000)] {
         let effects = guest.handle(broadcast_response(vec![active_broadcast(video, chat)], now));
         let channel = effects
             .iter()
@@ -385,6 +385,10 @@ fn successive_broadcasts_keep_one_permission_channel_and_replace_the_stream() {
             .unwrap();
         assert_eq!(channel["channel"]["id"], "stable-channel");
         assert_eq!(channel["channel"]["stream_id"], video);
+        assert_eq!(
+            channel["channel"]["player_url"],
+            format!("https://www.youtube.com/embed/{video}")
+        );
         assert!(
             effects
                 .iter()

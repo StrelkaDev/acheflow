@@ -337,6 +337,14 @@ pub fn validate_effect(host: &ControlHost, origin: &str, effect: &Value) -> Resu
         return Err("forbidden: extension capability is not granted".into());
     }
     if kind == "channel"
+        && !effect["channel"]["player_url"].is_null()
+        && !effect["channel"]["player_url"]
+            .as_str()
+            .is_some_and(|url| extension.manifest.allows_player_url(url))
+    {
+        return Err("invalid or undeclared broadcast player URL".into());
+    }
+    if kind == "channel"
         && let Some(capabilities) = effect["channel"]["capabilities"].as_array()
     {
         for capability in capabilities {

@@ -708,7 +708,7 @@ pub(crate) fn Canvas(
                     event.prevent_default();event.stop_propagation();
                     begin_drag(event,mounted,dragging,selection,DragStart::new(scene_id,&layer,layer_bounds(&layer,metrics.peek().get(index).copied()),&base,DragKind::Move));
                 }},
-                div {class:"layer-label",span {{p.sources.iter().find(|s|s.id==layer.source_id).map(|s|s.name.clone()).unwrap_or_else(||tr("Missing source").into())}}small {if state.as_ref().and_then(|s|s.sources.iter().find(|s|s.id==layer.source_id)).is_some_and(|s|s.connected){{tr("RTMP connected")}}else{{tr("Waiting for RTMP")}}}}
+                div {class:"layer-label",span {{p.sources.iter().find(|s|s.id==layer.source_id).map(|s|s.name.clone()).unwrap_or_else(||tr("Missing source").into())}}small {if state.as_ref().and_then(|s|s.sources.iter().find(|s|s.id==layer.source_id)).is_some_and(|s|s.connected){{tr("Connected")}}else{{tr("Waiting for input")}}}}
                 if editable && selection()==Some(layer.id) {for corner in Corner::ALL {
                     {let source_aspect=source_aspect(&p,state.as_ref(),layer.source_id); rsx! {
                     button {class:format!("resize-handle {}",corner.class()),"aria-label":tr(corner.label()),title:tr(corner.label()),

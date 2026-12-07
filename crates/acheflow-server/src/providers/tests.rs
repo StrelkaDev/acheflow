@@ -23,7 +23,7 @@ fn fixture() -> (Arc<ControlHost>, Workspace) {
     inner.provider_catalog.get_mut().unwrap().installed.clear();
     inner.providers.set_server("fixture-server").unwrap();
     for id in ["alpha", "beta"] {
-        let manifest=serde_json::from_value(serde_json::json!({"id":id,"name":id,"api_version":2,"module":"fixture.wasm","execution_side":"client","services":[],"capabilities":["channel","chat","delivery","status"],"settings":[{"id":"server_fixture","label":"Fixture"},{"id":"server_auth_lost","label":"Expired"}],"subscriptions":["chat.send"]})).unwrap();
+        let manifest=serde_json::from_value(serde_json::json!({"id":id,"name":id,"api_version":2,"module":"fixture.wasm","execution_side":"client","services":[],"chat_presentation":{"icon_path":"M0 0Z","player_origin":format!("https://{id}.example.invalid")},"capabilities":["channel","chat","delivery","status"],"settings":[{"id":"server_fixture","label":"Fixture"},{"id":"server_auth_lost","label":"Expired"}],"subscriptions":["chat.send"]})).unwrap();
         inner.provider_catalog.get_mut().unwrap().installed.insert(
             id.into(),
             acheflow_client::catalog::Installed {
@@ -86,6 +86,18 @@ async fn two_real_wasm_providers_collect_once_and_send_from_server_without_a_cli
     *host.runtime.workspace.write().unwrap() = Some(workspace.clone());
     host.providers.reconcile(&host).await;
     ready(&host).await;
+    let snapshot = host.snapshot(0, 20);
+    assert_eq!(
+        snapshot
+            .channels
+            .iter()
+            .filter_map(|channel| channel.player_url.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            "https://alpha.example.invalid/live",
+            "https://beta.example.invalid/live"
+        ]
+    );
     let actors: Vec<_> = host
         .providers
         .running

@@ -113,6 +113,7 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
                             generation: next,
                             connection: Connection {
                                 channel_label: None,
+                                player_url: None,
                                 stream_id: None,
                                 id: "pending".into(),
                                 provider: id.clone(),
@@ -326,6 +327,7 @@ pub(super) async fn run(
                         .collect();
                     let mut connection = Connection {
                         channel_label: None,
+                        player_url: None,
                         stream_id: None,
                         id: current.id.clone(),
                         provider: id.into(),

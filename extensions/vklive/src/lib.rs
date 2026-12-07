@@ -284,7 +284,13 @@ impl VkLive {
                         } else {
                             data["stream"]["id"].as_str().unwrap_or_default().into()
                         };
-                        out.push(json!({"type":"channel","channel":{"id":self.channel,"label":format!("VK Video Live / {}",data["channel"]["nick"].as_str().unwrap_or(&self.channel)),"capabilities":([guest_sdk::authorization::enabled(&input["config"],"read_chat").then_some("chat.read"),guest_sdk::authorization::enabled(&input["config"],"read_audience").then_some("audience.read"),(self.send_allowed && !self.stream.is_empty() && guest_sdk::authorization::enabled(&input["config"],"send_chat")).then_some("chat.send")].into_iter().flatten().collect::<Vec<_>>())}}));
+                        let player = (!offline
+                            && !self.channel.is_empty()
+                            && self.channel.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+                            }))
+                        .then(|| format!("https://live.vkvideo.ru/app/embed/{}", self.channel));
+                        out.push(json!({"type":"channel","channel":{"id":self.channel,"player_url":player,"label":format!("VK Video Live / {}",data["channel"]["nick"].as_str().unwrap_or(&self.channel)),"capabilities":([guest_sdk::authorization::enabled(&input["config"],"read_chat").then_some("chat.read"),guest_sdk::authorization::enabled(&input["config"],"read_audience").then_some("audience.read"),(self.send_allowed && !self.stream.is_empty() && guest_sdk::authorization::enabled(&input["config"],"send_chat")).then_some("chat.send")].into_iter().flatten().collect::<Vec<_>>())}}));
                         if guest_sdk::authorization::enabled(&input["config"], "read_audience") {
                             out.push(json!({"type":"audience","sample":{"platform":"vklive","channel_id":self.channel,"stream_id":data["stream"]["id"],"observed_at_ms":now,"concurrent":if offline{json!(0)}else{data["stream"]["counters"]["viewers"].clone()},"offline":offline,"unique":null}}));
                         }
@@ -450,6 +456,8 @@ mod tests {
                 .iter()
                 .any(|e| e["type"] == "audience" && e["sample"]["concurrent"] == 17)
         );
+        assert!(effects.iter().any(|effect| effect["channel"]["player_url"]
+            == "https://live.vkvideo.ru/app/embed/streamer"));
         let message = json!({"type":"http_result","id":"chat","status":200,"now_ms":1000,"payload":{"data":{"chat_messages":[{"id":123,"created_at":42,"author":{"id":7,"nick":"Moderator","is_moderator":true},"parts":[{"text":{"content":"Hello "}},{"smile":{"name":":smile:"}},{"mention":{"nick":"Streamer"}}]}]}}});
         let effects = guest.handle(message.clone());
         let chat = effects.iter().find(|e| e["type"] == "chat").unwrap();

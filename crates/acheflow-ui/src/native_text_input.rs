@@ -428,7 +428,7 @@ fn editor_rect(field: &Field, rect: Rect) -> Rect {
     }
 }
 
-fn frame_in(view: &NSView, rect: Rect) -> NSRect {
+pub(super) fn frame_in(view: &NSView, rect: Rect) -> NSRect {
     let bounds = view.bounds();
     let y = if view.isFlipped() {
         rect.y

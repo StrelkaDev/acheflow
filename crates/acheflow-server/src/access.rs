@@ -339,7 +339,8 @@ async fn authorize(
             principal.allows(P::ChatSend)
         }
         (&Method::GET, path)
-            if path == "/api/relay/preview" || path.starts_with("/api/relay/preview/") =>
+            if matches!(path, "/api/relay/analytics" | "/api/relay/preview")
+                || path.starts_with("/api/relay/preview/") =>
         {
             principal.allows(P::StudioView)
         }

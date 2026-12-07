@@ -33,6 +33,8 @@ pub struct Connection {
     /// Display metadata from the guest, never used for authorization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_url: Option<String>,
     /// Current broadcast, never part of the saved permission identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_id: Option<String>,

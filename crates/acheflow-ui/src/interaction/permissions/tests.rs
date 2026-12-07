@@ -47,6 +47,7 @@ fn snapshot() -> ControlSnapshot {
                 extension_id: provider.into(),
                 id: "channel".into(),
                 stream_id: Some("broadcast-a".into()),
+                player_url: None,
                 label: "Studio channel".into(),
                 capabilities: vec!["chat.read".into(), "audience.read".into()],
                 constraints: Default::default(),
@@ -59,6 +60,7 @@ fn snapshot() -> ControlSnapshot {
                 expires_at_ms: u64::MAX,
                 connections: vec![Connection {
                     channel_label: None,
+                    player_url: None,
                     stream_id: Some("broadcast-a".into()),
                     id: "connection-a".into(),
                     provider: provider.into(),

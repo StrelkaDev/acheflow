@@ -8,6 +8,7 @@ fn capabilities(values: &[Capability]) -> BTreeSet<Capability> {
 fn connection(provider: &str) -> Connection {
     Connection {
         channel_label: None,
+        player_url: None,
         stream_id: None,
         id: "connection".into(),
         provider: provider.into(),

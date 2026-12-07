@@ -31,6 +31,7 @@ fn app() -> Element {
                 } else {
                     vec![acheflow_extension_api::integration::Channel {
                         stream_id: None,
+                        player_url: None,
                         extension_id: "vklive".into(),
                         id: "channel".into(),
                         label: "Read-only channel".into(),
@@ -299,6 +300,7 @@ async fn chat_targets_keep_one_explicit_recipient_and_never_redirect_after_disco
     let mut client = harness.client.get().unwrap();
     let channel = |extension: &str, label: &str, send| Channel {
         stream_id: None,
+        player_url: None,
         extension_id: extension.into(),
         id: "channel".into(),
         label: label.into(),
@@ -345,6 +347,11 @@ async fn chat_targets_keep_one_explicit_recipient_and_never_redirect_after_disco
             .contains("Example broadcast")
     );
     assert!(!exists(&doc, ".chat-targets button[disabled]"));
+    assert!(exists(
+        &doc,
+        ".chat-targets button[aria-label] svg.chat-icon"
+    ));
+    assert!(exists(&doc, ".chat-targets button .chat-target-label"));
     activate(&mut doc, ".chat-targets button[aria-label^='Twitch']");
     activate(&mut doc, ".chat-targets button[aria-label^='YouTube']");
     assert!(exists(
@@ -397,6 +404,7 @@ async fn a_single_channel_arriving_after_startup_is_selected_for_an_empty_draft(
     client.state.write().as_mut().unwrap().channels =
         vec![acheflow_extension_api::integration::Channel {
             stream_id: None,
+            player_url: None,
             extension_id: "twitch".into(),
             id: "channel".into(),
             label: "Shared channel".into(),

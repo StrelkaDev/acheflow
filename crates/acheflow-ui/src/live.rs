@@ -1038,7 +1038,7 @@ fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
         if relay_active {
             p {class:"form-help",role:"status",{tr("Relay is active. Stop it in Relay to start Live.")}}
         }
-        div {class:"page-heading",div {h1 {{tr("Studio")}}p {{tr("Compose both formats and publish to your RTMP and SRT destinations.")}}}
+        div {class:"page-heading",div {h1 {{tr("Studio")}}p {{tr("Compose and publish both formats to your configured destinations.")}}}
             div {class:"row",
                 if running && can_control_media {
                     button {class:"stop-button",disabled:controls_disabled,onclick:move |_|client.command(Action::Stop),if publishing {{tr("Stop live")}}else{{tr("Stop program preview")}}}
@@ -1648,26 +1648,19 @@ fn StudioPreview(
         || format!("{url}{mode_query}"),
         |profile| format!("{url}&output={}{mode_query}", profile.index),
     );
-    let mut choices = vec![tr("Scene canvas").to_owned()];
-    choices.extend(
-        profiles
-            .iter()
-            .map(|profile| format!("{} · {}", profile.index + 1, profile.name)),
-    );
-    let indices: Vec<_> = profiles.iter().map(|profile| profile.index).collect();
-    let selected_label = active.map_or_else(
-        || choices[0].clone(),
-        |profile| format!("{} · {}", profile.index + 1, profile.name),
-    );
+    let mut options = vec![(String::new(), tr("Scene canvas").to_owned())];
+    options.extend(profiles.iter().map(|profile| {
+        (
+            profile.index.to_string(),
+            format!("{} · {}", profile.index + 1, profile.name),
+        )
+    }));
     rsx! {
-        if !profiles.is_empty() {
+        if visible { crate::platform_preview::PreviewSource {
+        options, local_value:active.map(|profile|profile.index.to_string()).unwrap_or_default(),
+        onlocal:move |key:String| selected.set(key.parse().ok()),
+        if let Some(profile)=active {
             div {class:"padded",
-                crate::extension_panel::PanelSelect {label:tr("Preview profile"),value:selected_label,options:choices.clone(),onselect:move |label:String|{
-                    if let Some(choice)=choices.iter().position(|choice| choice == &label) {
-                        selected.set(choice.checked_sub(1).and_then(|choice|indices.get(choice)).copied());
-                    }
-                }}
-                if let Some(profile)=active {
                     p {class:"form-help",
                         {trf("{0} · {1} × {2} · {3} FPS · {4} · {5} {6} kbps", &[&profile.protocol.label(), &profile.resolution.width, &profile.resolution.height, &profile.fps, &profile.codec, &profile.bitrate_mode.label(), &profile.bitrate_kbps])}
                     }
@@ -1684,13 +1677,13 @@ fn StudioPreview(
                     } else if u64::from(profile.resolution.width) * u64::from(profile.resolution.height) > 3840 * 2160 {
                         p {class:"form-help",{tr("The preview is scaled down to fit the 4K pixel budget.")}}
                     }
-                }
             }
         }
         div {class:"canvas-wrap",div {
             class:if orientation==Orientation::Vertical{"live-preview-frame portrait"}else{"live-preview-frame"},
             style:format!("aspect-ratio: {} / {};",size.width,size.height),
-            if visible {VideoPreview {url,max_fps:Some(render_fps),encoded:show_encoded}}
+            VideoPreview {url,max_fps:Some(render_fps),encoded:show_encoded}
+        }}
         }}
     }
 }
@@ -2071,7 +2064,7 @@ fn SceneInputStatus(project: Signal<Workspace>, orientation: Orientation) -> Ele
     rsx! {div {class:"scene-input-status",
         if inputs.is_empty() {span {{tr("No sources in the selected scene")}}}
         for (name,connected,visual) in inputs {span {class:if connected {"input-connected"}else{"input-waiting"},
-            if visual {{trf("{0}: overlay", &[&name])}}else if connected {{trf("{0}: receiving", &[&name])}}else{{trf("{0}: waiting for RTMP · no video", &[&name])}}
+            if visual {{trf("{0}: overlay", &[&name])}}else if connected {{trf("{0}: receiving", &[&name])}}else{{trf("{0}: waiting for input · no video", &[&name])}}
         }}
     }}
 }

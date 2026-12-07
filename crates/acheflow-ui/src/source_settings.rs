@@ -214,6 +214,12 @@ pub(crate) fn StudioSourcePreview(project: Signal<Workspace>) -> Element {
     if sources.is_empty() {
         return rsx! {};
     }
+    let mut options = vec![(String::new(), tr("Choose source").to_owned())];
+    options.extend(
+        sources
+            .iter()
+            .map(|source| (source.id.to_string(), source.name.clone())),
+    );
     rsx! {
         section {class:"panel studio-source-preview",
             div {class:"panel-heading", h2 {{tr("Source preview")}}
@@ -224,20 +230,9 @@ pub(crate) fn StudioSourcePreview(project: Signal<Workspace>) -> Element {
                 }, if open() {{tr("Close source preview")}} else {{tr("Choose source")}}}
             }
             if open() {
-                div {class:"row padded studio-source-options",role:"group","aria-label":tr("Sources to preview"),
-                    for source in sources {
-                        {
-                            let id = source.id;
-                            let chosen = selected() == Some(id);
-                            rsx! {
-                                crate::server_settings::ActionButton {key:"{id}",class:if chosen {"selected"} else {""},pressed:Some(chosen),
-                                    onclick:move |_|selected.set((!chosen).then_some(id)),
-                                    "{source.name}"
-                                }
-                            }
-                        }
-                    }
-                }
+                crate::platform_preview::PreviewSource {
+                options, local_value:source.map(|source|source.id.to_string()).unwrap_or_default(),
+                onlocal:move |key:String| selected.set(key.parse().ok()),
                 if let Some(source) = source {
                     div {key:"{source.id}",
                         div {class:"row padded", OpenSourcePreview {source_id:source.id}}
@@ -247,6 +242,7 @@ pub(crate) fn StudioSourcePreview(project: Signal<Workspace>) -> Element {
                             inspector:true
                         }
                     }
+                }
                 }
             }
         }

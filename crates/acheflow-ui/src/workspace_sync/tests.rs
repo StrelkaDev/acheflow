@@ -657,6 +657,7 @@ async fn integration_status_recovers_without_erasing_command_errors() {
                     channels: vec![acheflow_extension_api::integration::Channel {
                         id: "fixture-channel".into(),
                         stream_id: None,
+                        player_url: None,
                         extension_id: "fixture".into(),
                         label: "Fixture".into(),
                         capabilities: vec![],

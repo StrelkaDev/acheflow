@@ -407,6 +407,7 @@ async fn worker(
             generation,
             connection: Connection {
                 channel_label: None,
+                player_url: None,
                 stream_id: None,
                 id: format!("binding-{generation}"),
                 provider: provider.clone(),

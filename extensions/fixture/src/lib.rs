@@ -71,7 +71,7 @@ impl Fixture {
         }
         match input["type"].as_str().unwrap_or_default() {
             "start" if input["config"]["server_fixture"] == "true" => vec![
-                json!({"type":"channel","channel":{"id":"channel","label":origin,"capabilities":["chat.read","chat.send"]}}),
+                json!({"type":"channel","channel":{"id":"channel","label":origin,"player_url":format!("https://{origin}.example.invalid/live"),"capabilities":["chat.read","chat.send"]}}),
             ],
             "start" if input["config"]["studio_fixture"] == "true" => vec![
                 json!({"type":"channel","channel":{"id":"channel","label":origin,"capabilities":["chat.read"]}}),

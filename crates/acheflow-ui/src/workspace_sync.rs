@@ -447,11 +447,11 @@ pub(crate) fn Notice() -> Element {
         || try_consume_context::<crate::live_client::LiveClient>()
             .is_some_and(|live| (live.busy)());
     rsx! {if conflict {
-        div {class:"panel-note workspace-sync-note",role:"alert",span {{tr("This workspace changed on the server. Your local draft is preserved.")}}
+        div {class:"workspace-sync-note workspace-sync-warning",role:"alert",span {strong {{tr("Client and server workspaces are out of sync")}} span {{tr("This workspace changed on the server. Your local draft is preserved.")}}}
             button {disabled:busy,onclick:move |_|sync.resolve(true),{tr("Use server workspace")}}
             button {disabled:busy,onclick:move |_|sync.resolve(false),{tr("Keep local edits")}}
         }
-    }else if let Some(error)=(sync.error)(){div {class:"panel-note workspace-sync-note",role:"status",{trf("Workspace sync: {0}", &[&error])}}}
+    }else if let Some(error)=(sync.error)(){div {class:"workspace-sync-note workspace-sync-warning",role:"status",{trf("Workspace sync: {0}", &[&error])}}}
     else if !(sync.following)(){div {class:"panel-note workspace-sync-note",span {{tr("Editing a local draft. The server workspace continues running.")}}button {disabled:busy,onclick:move |_|sync.following.set(true),{tr("Follow server workspace")}}}}}
 }
 

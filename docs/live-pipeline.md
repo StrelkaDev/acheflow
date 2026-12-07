@@ -60,6 +60,15 @@ workspace chat. Preview uses the original compressed video by default, with a
 delay that depends on the source's keyframe interval. The browser decodes codecs
 it supports. The desktop client uses its local FFmpeg to decode the preview.
 
+Use **Preview source** to switch between local media and an active platform
+broadcast published by a server extension. The selector is available in Relay
+Preview and in Studio's source and program previews. YouTube and VK Video Live
+players embed in the browser and macOS app. The player panel also provides a
+link to open the player in a browser.
+
+**Relay / Analytics** shows audience metrics, counts of forwarding, waiting
+and retrying routes, and the number of outputs configured on active routes.
+
 **Reduce preview quality** requests a lower-bitrate H.264 preview. The server
 uses a single CPU encoding worker when CPU and memory telemetry show headroom.
 With insufficient headroom, the player falls back to original video if bandwidth

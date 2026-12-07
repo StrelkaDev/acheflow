@@ -21,13 +21,20 @@ use reqwest::Method;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelayTab {
     Settings,
+    Analytics,
     Preview,
     Chat,
     Interactive,
 }
 
 impl RelayTab {
-    const ALL: [Self; 4] = [Self::Settings, Self::Preview, Self::Chat, Self::Interactive];
+    const ALL: [Self; 5] = [
+        Self::Settings,
+        Self::Preview,
+        Self::Analytics,
+        Self::Chat,
+        Self::Interactive,
+    ];
 
     pub(crate) fn visible(self) -> Self {
         if self.allowed() {
@@ -43,7 +50,9 @@ impl RelayTab {
     fn allowed(self) -> bool {
         match self {
             Self::Settings => server_access::section_allowed(&[Permission::RelayManage]),
-            Self::Preview => server_access::section_allowed(&[Permission::StudioView]),
+            Self::Preview | Self::Analytics => {
+                server_access::section_allowed(&[Permission::StudioView])
+            }
             Self::Chat => crate::live::section_allowed("Chat"),
             Self::Interactive => crate::live::section_allowed("Interactive"),
         }
@@ -52,6 +61,7 @@ impl RelayTab {
     fn label(self) -> &'static str {
         match self {
             Self::Settings => "Settings",
+            Self::Analytics => "Analytics",
             Self::Preview => "Preview",
             Self::Chat => "Chat",
             Self::Interactive => "Interactive",
@@ -90,6 +100,7 @@ pub(crate) fn Relay(
                                     match section {
                                         RelayTab::Settings => rsx! {RelaySettings {project,visible:selected}},
                                         RelayTab::Preview => rsx! {if selected {monitor::Monitor {project}}},
+                                        RelayTab::Analytics => rsx! {if selected {RelayAnalytics {project}}},
                                         RelayTab::Chat => rsx! {crate::live::StandaloneChat {running:chat_docked}},
                                         RelayTab::Interactive => rsx! {crate::interaction::InteractivePage {key:"{project.read().id}",relay_mode:true}},
                                     }
@@ -100,6 +111,67 @@ pub(crate) fn Relay(
                 }
             }
         }
+    }
+}
+
+#[component]
+fn RelayAnalytics(project: Signal<Workspace>) -> Element {
+    let endpoint = crate::media::server_url(&project.read(), "/api/relay/analytics");
+    let identity = server_access::identity();
+    rsx! {
+        crate::interaction::Audience {}
+        div {class:"page-heading",div {
+            h1 {{tr("Analytics")}}
+            p {{tr("Relay route statistics")}}
+        }}
+        match endpoint {
+            Ok(endpoint) => rsx! {RouteMetrics {key:"{endpoint}:{identity:?}", endpoint}},
+            Err(error) => rsx! {p {role:"alert",{tr_text(&error)}}},
+        }
+    }
+}
+
+#[component]
+fn RouteMetrics(endpoint: String) -> Element {
+    use acheflow_media_api::relay::RelayAnalytics;
+
+    let mut result = use_signal(|| None);
+    use_future(move || {
+        let endpoint = endpoint.clone();
+        async move {
+            let mut failures = 0u8;
+            loop {
+                let response = server_access::get::<RelayAnalytics>(&endpoint).await;
+                failures = if response.is_ok() {
+                    0
+                } else {
+                    failures.saturating_add(1)
+                };
+                if result.peek().as_ref() != Some(&response) {
+                    result.set(Some(response));
+                }
+                crate::scene_preview::pause(crate::live_client::polling_delay(
+                    true, failures, 1500,
+                ))
+                .await;
+            }
+        }
+    });
+    match &*result.read() {
+        Some(Ok(totals)) => rsx! {
+            div {class:"stats",
+                for (label, value) in [
+                    ("Forwarding routes", totals.forwarding),
+                    ("Waiting for source", totals.waiting),
+                    ("Retrying", totals.retrying),
+                    ("Configured outputs", totals.outputs),
+                ] {
+                    div {class:"stat",span {class:"stat-label",{tr(label)}}strong {"{value}"}}
+                }
+            }
+        },
+        Some(Err(message)) => rsx! {p {role:"alert",{tr_text(message)}}},
+        None => rsx! {p {role:"status",{tr("Loading Relay analytics…")}}},
     }
 }
 
@@ -518,7 +590,7 @@ fn OutputEditor(
                 if removable {ActionButton {disabled:busy,onclick:onremove,{tr("Remove output")}}}
             }
             label {class:"field",span {{tr("Destination URL")}}
-                input {r#type:"password",autocomplete:"off",spellcheck:"false",maxlength:4096,placeholder:"rtmps://server/app/stream-key",
+                input {r#type:"password",autocomplete:"off",spellcheck:"false",maxlength:4096,placeholder:tr("Enter the destination URL"),
                     value:destination(),disabled:busy,oninput:move|event|destination.set(event.value())}
             }
             button {r#type:"button",class:"relay-transcode-toggle",role:"checkbox",
@@ -765,7 +837,7 @@ mod tests {
             .await
             .unwrap();
             if input == "rtmp" {
-                activate(&mut doc, "button[aria-label='Relay input']");
+                activate(&mut doc, "button[aria-label='Preview source']");
                 activate(&mut doc, "button[role=option]:last-child");
             } else if !quality {
                 activate(&mut doc, "button[role=checkbox]");

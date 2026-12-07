@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.1.15 — 2026-12-07
+
+- Relay has an Analytics tab with audience data and live counts for forwarding,
+  waiting and retrying routes and configured outputs.
+- Source and destination labels cover all supported types.
+- Workspace sync conflicts display a warning banner above the editor.
+- The chat composer shows platform icons when choosing where to send a message.
+- Live and Relay previews can switch to supported YouTube and VK Video Live
+  broadcasts in the browser and macOS app.
+
 ## 0.1.14 — 2026-12-07
 
 - Server chat settings accept Twitch logins and numeric channel IDs, and

@@ -18,6 +18,7 @@ fn runtime(id: &str, channel: &str) -> ProviderRuntime {
             generation: 1,
             connection: Connection {
                 channel_label: None,
+                player_url: None,
                 stream_id: None,
                 id: "local".into(),
                 provider: id.into(),

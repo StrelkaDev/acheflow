@@ -66,27 +66,25 @@ fn MonitorSources(endpoint: String) -> Element {
         }
     });
     let selection = selected();
-    let names = routes
+    let mut options = routes
         .read()
         .iter()
         .copied()
-        .map(source_label)
+        .map(|source| (source_key(source), source_label(source)))
         .collect::<Vec<_>>();
-    let selected_name = selection.map(source_label);
+    if options.is_empty() {
+        options.push((String::new(), tr("Relay input").to_owned()));
+    }
     rsx! {
         div {class:"relay-monitor",
             section {class:"panel relay-monitor-preview",
                 div {class:"panel-heading",h2 {{tr("Preview")}}}
                 div {class:"padded",
-                    if let Some(name) = selected_name {
-                        crate::extension_panel::PanelSelect {
-                            label:tr("Relay input").to_owned(),value:name,options:names,
-                            onselect:move |name:String| {
-                                let source = routes.peek().iter().copied().find(|source| source_label(*source) == name);
-                                selected.set(source);
-                            },
-                        }
-                    }
+                    crate::platform_preview::PreviewSource {
+                    options, local_value:selection.map(source_key).unwrap_or_default(),
+                    onlocal:move |key:String| {
+                        selected.set(routes.peek().iter().copied().find(|source|source_key(*source)==key));
+                    },
                     button {r#type:"button",class:"relay-transcode-toggle",role:"checkbox",
                         disabled:selection.is_none(),"aria-checked":reduced().to_string(),
                         onclick:move |_|reduced.toggle(),
@@ -108,6 +106,7 @@ fn MonitorSources(endpoint: String) -> Element {
                         rsx! {PlaybackView {key:"{url}:{reduced()}", url, reduced:reduced()}}}
                     } else {
                         p {role:"status",{tr("No active Relay inputs.")}}
+                    }
                     }
                 }
             }

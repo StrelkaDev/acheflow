@@ -31,6 +31,7 @@ fn fixture() -> (Directory, Arc<Access>, Router, String) {
                 expires_at_ms: u64::MAX,
                 connections: vec![acheflow_extension_api::client_execution::Connection {
                     channel_label: None,
+                    player_url: None,
                     stream_id: None,
                     id: "binding".into(),
                     provider: "fixture".into(),
@@ -293,6 +294,7 @@ async fn relay_server_settings_logs_and_device_administration_are_independent() 
     let surfaces = [
         ("/api/relay", P::RelayManage),
         ("/api/relay/preview", P::StudioView),
+        ("/api/relay/analytics", P::StudioView),
         ("/api/server/settings", P::ServerConfigure),
         ("/api/server/settings/egress", P::ServerConfigure),
         ("/api/server/logs", P::ServerLogsRead),

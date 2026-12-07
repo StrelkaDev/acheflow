@@ -30,6 +30,7 @@ mod native_credentials;
 mod native_text_input;
 #[cfg(target_os = "macos")]
 pub mod native_window;
+mod platform_preview;
 mod project;
 mod relay;
 mod scene_canvas;

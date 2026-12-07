@@ -207,6 +207,14 @@ broadcast withdraws the previous connection and creates a new generation. Chat,
 audience and deletion effects retain the stable channel ID; audience `stream_id`
 identifies the broadcast. This contract applies equally to all providers.
 
+The server part of a provider can declare `chat_presentation.player_origin`,
+a public HTTPS origin for its embedded player. Its live `channel` event may
+include a public `player_url` at that exact origin. The URL must contain no
+credentials, access tokens or ingest secrets. The host checks the origin and
+surfaces the URL only for the active channel. Omit the URL when the broadcast
+goes offline. Channel resets, extension shutdown and workspace changes remove
+the matching preview option. This metadata grants no transport capability.
+
 `prepare_action { channel_id, stream_id }` resolves a device action for that exact
 channel and, when present, broadcast. The guest must verify the selected broadcast
 belongs to that channel. The server's fresh action permission also pins the current

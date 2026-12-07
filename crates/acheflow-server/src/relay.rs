@@ -108,6 +108,7 @@ impl Relay {
 pub(crate) fn routes(runtime: RuntimeState) -> Router {
     Router::new()
         .route("/api/relay", get(status).post(start).delete(stop))
+        .route("/api/relay/analytics", get(analytics))
         .route("/api/relay/{input}/{port}", delete(stop_route))
         .route("/api/relay/preview", get(preview_routes))
         .route("/api/relay/preview/{input}/{port}", get(preview_segment))
@@ -118,6 +119,25 @@ pub(crate) fn routes(runtime: RuntimeState) -> Router {
 async fn status(State(runtime): State<RuntimeState>) -> Json<RelayStatus> {
     let sessions = runtime.relay.sessions.lock().await;
     Json(runtime.relay.status(&sessions))
+}
+
+async fn analytics(
+    State(runtime): State<RuntimeState>,
+) -> Json<acheflow_media_api::relay::RelayAnalytics> {
+    let sessions = runtime.relay.sessions.lock().await;
+    let mut totals = acheflow_media_api::relay::RelayAnalytics::default();
+    for session in sessions
+        .iter()
+        .filter(|session| !session.task.is_finished())
+    {
+        totals.outputs += session.route.outputs.len();
+        match *session.phase.borrow() {
+            RelayPhase::Forwarding => totals.forwarding += 1,
+            RelayPhase::WaitingForSource => totals.waiting += 1,
+            RelayPhase::Retrying => totals.retrying += 1,
+        }
+    }
+    Json(totals)
 }
 
 async fn preview_routes(

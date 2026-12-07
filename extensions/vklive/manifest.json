@@ -287,6 +287,7 @@
         ]
       },
       "chat_presentation": {
+        "player_origin": "https://live.vkvideo.ru",
         "server_channel": {"kind": "authorized", "allow_override": true},
         "server_channel_hint": "Enter the part of the VK Video Live channel address after the last slash.",
         "icon_path": "M3 3h18v18H3Zm5 4v10l9-5Z",

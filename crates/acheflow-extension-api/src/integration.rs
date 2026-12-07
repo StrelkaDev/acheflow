@@ -134,6 +134,8 @@ impl ServerChannel {
 #[serde(deny_unknown_fields)]
 pub struct ChatPresentation {
     pub icon_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_origin: Option<String>,
     #[serde(default, skip_serializing_if = "ServerChannel::is_manual")]
     pub server_channel: ServerChannel,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -152,6 +154,9 @@ impl ChatPresentation {
             || [&self.help, &self.server_channel_hint]
                 .into_iter()
                 .any(|text| text.len() > 1024 || text.chars().any(char::is_control))
+            || self.player_origin.as_ref().is_some_and(|origin| {
+                player_url(origin).is_none_or(|url| url.origin().ascii_serialization() != *origin)
+            })
         {
             return Err("invalid chat presentation".into());
         }
@@ -159,6 +164,16 @@ impl ChatPresentation {
     }
 }
 impl GuestManifest {
+    pub fn allows_player_url(&self, value: &str) -> bool {
+        let Some(url) = player_url(value) else {
+            return false;
+        };
+        self.chat_presentation
+            .as_ref()
+            .and_then(|chat| chat.player_origin.as_deref())
+            == Some(url.origin().ascii_serialization().as_str())
+    }
+
     pub fn target_channel_lookup(&self) -> Option<TargetChannelLookup> {
         let value = self.authentication.as_ref()?.get("target_channel")?;
         serde_json::from_value(value.clone()).ok()
@@ -430,6 +445,9 @@ pub struct Channel {
     /// Temporary broadcast context; `id` remains the stable permission target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_id: Option<String>,
+    /// Public HTTPS embed URL, validated against the publishing part's declared origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_url: Option<String>,
     #[serde(default)]
     pub extension_id: String,
     pub label: String,
@@ -437,6 +455,22 @@ pub struct Channel {
     #[serde(default)]
     pub constraints: std::collections::BTreeMap<String, u64>,
 }
+pub fn player_url(value: &str) -> Option<url::Url> {
+    if value.len() > 2048 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(value).ok()?;
+    let domain = url.domain()?;
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && domain.contains('.')
+        && !domain.ends_with(".localhost")
+        && !domain.ends_with(".local"))
+    .then_some(url)
+}
+
 impl Channel {
     pub fn key(&self) -> String {
         format!("{}:{}", self.extension_id, self.id)
@@ -526,6 +560,7 @@ mod chat_presentation_tests {
     fn accepts_inert_paths_and_rejects_markup_urls_and_oversized_help() {
         let mut presentation = ChatPresentation {
             icon_path: "M2 3h20v14H2Z".into(),
+            player_origin: None,
             help: "Selected live broadcast".into(),
             server_channel: Default::default(),
             server_channel_hint: String::new(),

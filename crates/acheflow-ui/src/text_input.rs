@@ -356,6 +356,26 @@ fn rect(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
     Some(box_rect)
 }
 
+// Keep platform players inside the visible Blitz layout, including scroll clipping
+// and menus that can cover a platform player without removing its placeholder.
+pub(crate) fn overlay_rect(handle: &NodeHandle) -> Option<Rect> {
+    let doc = handle.try_doc()?;
+    let id = handle.node_id();
+    let bounds = rect(&doc, id)?;
+    let inset = 2.;
+    let right = bounds.x + bounds.width - inset;
+    let bottom = bounds.y + bounds.height - inset;
+    [bounds.x + inset, right]
+        .into_iter()
+        .flat_map(|x| [bounds.y + inset, bottom].map(|y| (x, y)))
+        .all(|(x, y)| {
+            doc.element_from_point(x as f32, y as f32)
+                .and_then(|hit| doc.nearest_non_anonymous_ancestor(hit))
+                == Some(id)
+        })
+        .then_some(bounds)
+}
+
 fn field(doc: &BaseDocument, id: NodeId) -> Option<Field> {
     let id = doc.nearest_non_anonymous_ancestor(id)?;
     let target = Target {

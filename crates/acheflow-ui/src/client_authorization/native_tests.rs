@@ -710,6 +710,7 @@ async fn native_live_loop_publishes_real_guest_events_and_unregisters_when_cance
                 generation: 1,
                 connection: Connection {
                     channel_label: None,
+                    player_url: None,
                     stream_id: None,
                     id: "pending".into(),
                     provider: provider.into(),

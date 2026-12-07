@@ -335,6 +335,9 @@ impl ControlHost {
                 .and_then(Value::as_object_mut)
                 .ok_or("invalid normalized event payload")?;
             object.insert("extension_id".into(), json!(origin));
+            if client_authorized && key == "channel" {
+                object.remove("player_url");
+            }
         }
         if !client_authorized {
             crate::integration_host::validate_effect(self, origin, &effect)?;
@@ -954,6 +957,7 @@ pub(crate) mod tests {
                         generation: 1,
                         connections: vec![Connection {
                             channel_label: None,
+                            player_url: None,
                             stream_id: None,
                             id: "connection".into(),
                             provider: "fixture".into(),

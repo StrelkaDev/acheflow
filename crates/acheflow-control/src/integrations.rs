@@ -164,6 +164,7 @@ mod tests {
                     origin,
                     Channel {
                         stream_id: None,
+                        player_url: None,
                         id: "channel".into(),
                         extension_id: "forged".into(),
                         label: origin.into(),

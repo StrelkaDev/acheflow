@@ -345,7 +345,14 @@ async fn studio_source_preview_switches_between_camera_and_microphone_and_stops_
     const TOGGLE: &str = ".studio-source-preview .panel-heading button";
     click(&mut doc, TOGGLE);
     assert!(requests.lock().unwrap().is_empty());
-    click(&mut doc, ".studio-source-options button:first-of-type");
+    click(
+        &mut doc,
+        ".studio-source-preview button[aria-haspopup=listbox]",
+    );
+    click(
+        &mut doc,
+        ".studio-source-preview button[role=option]:nth-child(2)",
+    );
     let count = |kind, id| {
         requests
             .lock()
@@ -359,7 +366,14 @@ async fn studio_source_preview_switches_between_camera_and_microphone_and_stops_
     })
     .await;
 
-    click(&mut doc, ".studio-source-options button:nth-of-type(2)");
+    click(
+        &mut doc,
+        ".studio-source-preview button[aria-haspopup=listbox]",
+    );
+    click(
+        &mut doc,
+        ".studio-source-preview button[role=option]:nth-child(3)",
+    );
     until(&mut doc, |doc| {
         count("lease", microphone) > 0
             && doc

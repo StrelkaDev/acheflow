@@ -127,6 +127,14 @@ pub struct RelayStatus {
     pub srt_bind: std::net::IpAddr,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayAnalytics {
+    pub forwarding: usize,
+    pub waiting: usize,
+    pub retrying: usize,
+    pub outputs: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelayRoute {
     pub input: RelayInput,

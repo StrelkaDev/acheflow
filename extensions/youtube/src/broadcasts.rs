@@ -156,7 +156,9 @@ impl YouTube {
             .into_iter()
             .flatten()
             .collect();
-            out.push(json!({"type":"channel","channel":{"id":self.channel,"stream_id":self.video,"label":format!("YouTube / {}",video["snippet"]["title"].as_str().unwrap_or(&self.video)),"capabilities":capabilities,"constraints":{"chat.max_chars":200}}}));
+            let player = (self.video.len() == 11 && acheflow_channel_id(&self.video))
+                .then(|| format!("https://www.youtube.com/embed/{}", self.video));
+            out.push(json!({"type":"channel","channel":{"id":self.channel,"stream_id":self.video,"player_url":player,"label":format!("YouTube / {}",video["snippet"]["title"].as_str().unwrap_or(&self.video)),"capabilities":capabilities,"constraints":{"chat.max_chars":200}}}));
             if !enabled("read_chat") {
                 out.push(status("connected", None));
             } else if changed {

@@ -243,13 +243,13 @@ fn DashboardShell(
                                 if tab=="Overview"{
                                     div {class:"page-heading",div {h1 {{tr("Overview")}}p {{tr("Your broadcast workspace, in one place.")}}}span {class:"badge",{tr(media_mode)}}}
                                     div {class:"stats",
-                                        Stat {title:tr("EXPECTED INPUTS"),value:project.read().sources.len().to_string(),detail:tr("RTMP sources")}
+                                        Stat {title:tr("EXPECTED INPUTS"),value:project.read().sources.len().to_string(),detail:tr("Configured sources")}
                                         Stat {title:tr("SCENES"),value:project.read().scenes.len().to_string(),detail:tr("Horizontal + vertical")}
                                         Stat {title:tr("RESTREAM OUTPUTS"),value:(project.read().horizontal.outputs.len()+project.read().vertical.outputs.len()).to_string(),detail:tr("Configured destinations")}
                                         Stat {title:tr("SESSION"),value:tr(media_mode),detail:tr("Media worker state"),status:true}
                                     }
                                     if current_page=="Overview" {crate::live::ServerLoadPanel {}}
-                                    if manage_workspace {section {class:"panel",div {class:"panel-heading",h2 {{tr("Prepare your broadcast")}}}div {class:"padded",h3 {{tr("Sources → Scenes → Studio")}}p {{tr("Register expected RTMP inputs in Live / Sources. Build compositions in Live / Scenes, set separate output profiles in Settings and monitor both formats in Studio.")}}p {{tr("FFmpeg ingests authorized RTMP sources and renders scenes. Manage the live session in Studio.")}}}}}
+                                    if manage_workspace {section {class:"panel",div {class:"panel-heading",h2 {{tr("Prepare your broadcast")}}}div {class:"padded",h3 {{tr("Sources → Scenes → Studio")}}p {{tr("Add sources in Live / Sources. Build compositions in Live / Scenes, configure output profiles in Settings and monitor both formats in Studio.")}}p {{tr("Manage the live session in Studio.")}}}}}
                                 }
 
                                 if tab=="Extensions"{
@@ -446,7 +446,7 @@ mod tests {
                     }
                     div {class:"workspace", main {class:"content",
                         div {class:"stats",
-                            Stat {title:tr("EXPECTED INPUTS"),value:"1",detail:tr("RTMP sources")}
+                            Stat {title:tr("EXPECTED INPUTS"),value:"1",detail:tr("Configured sources")}
                             Stat {title:tr("SESSION"),value:tr("Relay"),detail:tr("Media worker state"),status:true}
                         }
                         section {class:"panel",
