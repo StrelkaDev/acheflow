@@ -85,6 +85,7 @@ fn ServerCard(source: String) -> Element {
         "needs_authorization" => "Sign-in required",
         "storage_unavailable" => "Credential storage unavailable",
         "not_authorized" => "Channel permission required",
+        "channel_mismatch" => "Reconnect to select the account channel",
         "reconnecting" => "Reconnecting",
         "failed" => "Unavailable",
         "stopped" if current.is_some() => "Stopped",
@@ -254,21 +255,123 @@ fn ServerAuthorization(
     });
     let mut change_account = use_signal(|| false);
     let bound = project.read().server_integrations.contains_key(&id);
-    let needs_sign_in = provider_state(original, &id).as_deref() == Some("needs_authorization");
+    let needs_sign_in = matches!(
+        provider_state(original, &id).as_deref(),
+        Some("needs_authorization" | "channel_mismatch")
+    );
+    let channel_setting = manifest.server_channel();
+    let channel_setting_id = channel_setting.setting_id();
     let authorize = server_access::allows(P::ExtensionsRun) && (!bound || change_account());
     rsx! {div{class:"server-authorization",
         div{class:"extension-settings-group",h3{{tr("Server features")}}
-            div{class:"extension-functions",for setting in manifest.settings.iter().filter(|s|!s.secret&&s.toggle).cloned(){crate::interaction::ExtensionSetting{extension:id.clone(),setting,local:true}}}
-            div{class:"extension-fields",for setting in manifest.settings.iter().filter(|s|!s.secret&&!s.toggle&&!manifest.application_setup.as_ref().is_some_and(|setup|setup.settings.contains(&s.id))).cloned(){crate::interaction::ExtensionSetting{extension:id.clone(),setting,local:true}}}
+            div{class:"extension-functions",for setting in manifest.settings.iter().filter(|s|!s.secret&&!s.hidden&&s.toggle).cloned(){crate::interaction::ExtensionSetting{extension:id.clone(),setting,local:true}}}
+            div{class:"extension-fields",for setting in manifest.settings.iter().filter(|s|!s.secret&&!s.hidden&&!s.toggle&&!s.live_options&&Some(s.id.as_str())!=channel_setting_id&&!manifest.application_setup.as_ref().is_some_and(|setup|setup.settings.contains(&s.id))).cloned(){crate::interaction::ExtensionSetting{extension:id.clone(),setting,local:true}}}
         }
-        if authorize {ClientAuthorization{id,name,server:true}}
-        else{
-            server_account::ServerAccount{id:id.clone(),offer_authorization:false}
-            if server_access::allows(P::ExtensionsRun){ActionButton{
-                class:if needs_sign_in {"primary"}else{"access-text-button"},onclick:move |_|change_account.set(true),
-                if needs_sign_in {{tr("Reconnect server account")}}else{{tr("Change server account")}}
+        if authorize {ClientAuthorization{id,name,server:true,on_server_saved:move |_|change_account.set(false)}}
+        else {
+            section {class:"server-setup-step server-setup-sign-in",
+                h3 {{tr("1. Bot account")}}
+                if let Some(binding) = project.read().server_integrations.get(&id) {
+                    p {class:"form-help",{trf("Signed in as {0}", &[&binding.account_id])}}
+                }
+                if server_access::allows(P::ExtensionsRun){ActionButton{
+                    class:if needs_sign_in {"primary"}else{"access-text-button"},onclick:move |_|change_account.set(true),
+                    if needs_sign_in {{tr("Reconnect server account")}}else{{tr("Change server account")}}
+                }}
+                else{p{class:"form-help",{tr("Execution permission is required to authorize an account or start/stop collection.")}}}
+            }
+            server_account::ServerAccount{id:id.clone(),offer_authorization:false,live_settings:rsx! {
+                for setting in manifest.settings.iter().filter(|setting| setting.live_options && !setting.hidden && !setting.secret).cloned() {
+                    LiveSettingSelector {key:"{setting.id}",provider:id.clone(),setting}
+                }
             }}
-            else{p{class:"form-help",{tr("Execution permission is required to authorize an account or start/stop collection.")}}}
         }
     }}
+}
+
+#[component]
+fn LiveSettingSelector(
+    provider: String,
+    setting: acheflow_extension_api::integration::Setting,
+) -> Element {
+    let client = use_context::<ControlClient>();
+    let mut project = client.project;
+    let (active, options) = {
+        let state = client.state.read();
+        let state = state
+            .as_ref()
+            .filter(|state| state.workspace_id.as_deref() == Some(project.read().id.as_str()));
+        (
+            state
+                .and_then(|state| {
+                    state
+                        .channels
+                        .iter()
+                        .find(|channel| channel.extension_id == provider)
+                })
+                .filter(|channel| channel.stream_id.is_some())
+                .map(|channel| channel.label.clone()),
+            state
+                .and_then(|state| {
+                    state
+                        .server_providers
+                        .iter()
+                        .find(|status| status.provider == provider)
+                })
+                .and_then(|status| status.setting_options.get(&setting.id))
+                .cloned()
+                .unwrap_or_default(),
+        )
+    };
+    let current = project
+        .read()
+        .client_extensions
+        .get(&provider)
+        .and_then(|settings| settings.config.get(&setting.id))
+        .cloned()
+        .unwrap_or_default();
+    let automatic = tr("Automatic").to_owned();
+    let mut options = options
+        .into_iter()
+        .map(|option| {
+            let label = if option.label.is_empty() {
+                option.value.clone()
+            } else {
+                format!("{} · {}", option.label, option.value)
+            };
+            (label, option.value)
+        })
+        .collect::<Vec<_>>();
+    options.insert(0, (automatic.clone(), String::new()));
+    let value = options
+        .iter()
+        .find(|(_, value)| value == &current)
+        .map_or_else(|| current.clone(), |(label, _)| label.clone());
+    let titles = options
+        .iter()
+        .map(|(label, _)| label.clone())
+        .collect::<Vec<_>>();
+    let key = setting.id.clone();
+    let extension = provider.clone();
+    rsx! {
+        div {class:"extension-settings-group",
+            crate::extension_panel::PanelSelect {label:tr_text(&setting.label),value,options:titles,
+                onselect:move |label:String| {
+                    if let Some((_, value)) = options.iter().find(|(option, _)| option == &label) {
+                        project.write().client_extensions.entry(extension.clone()).or_default().config.insert(key.clone(),value.clone());
+                    }
+                }}
+            label {class:"field",span {{tr("Enter an ID manually (optional)")}}
+                input {r#type:"text",maxlength:setting.max_length,value:current,
+                    oninput:move |event| {
+                        project.write().client_extensions.entry(provider.clone()).or_default()
+                            .config.insert(setting.id.clone(),event.value().trim().to_owned());
+                    }}
+            }
+            p {class:"form-help",{tr_text(&setting.help)}}
+            if let Some(active) = active {
+                p {class:"form-help",{trf("Currently following: {0}", &[&active])}}
+            }
+        }
+    }
 }

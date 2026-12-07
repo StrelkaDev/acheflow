@@ -1466,6 +1466,7 @@ async fn server_integrations_report_host_status_without_exposing_account_identif
             name: "Shared provider".into(),
             state: "running".into(),
             server_owned: true,
+            setting_options: Default::default(),
             account_id: Some("private-account-fixture".into()),
             channel_id: Some("channel".into()),
             generation: 2,

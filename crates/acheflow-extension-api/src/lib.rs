@@ -41,6 +41,17 @@ impl TryFrom<PanelDocument> for ExtensionPanel {
                     return false;
                 };
                 *remaining = next;
+                if let PanelWidget::SettingOptions { id, options } = widget
+                    && (!integration::valid_id(id, 64)
+                        || options.len() > 50
+                        || options.iter().any(|option| {
+                            !integration::valid_id(&option.value, 128)
+                                || option.label.len() > 512
+                                || option.label.chars().any(char::is_control)
+                        }))
+                {
+                    return false;
+                }
                 if let PanelWidget::CopyText { value, .. } = widget
                     && value.len() > 8192
                 {
@@ -75,6 +86,13 @@ impl TryFrom<PanelDocument> for ExtensionPanel {
             widgets: document.widgets,
         })
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingOption {
+    pub value: String,
+    pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -122,6 +140,10 @@ pub enum PanelWidget {
     Link {
         label: String,
         url: String,
+    },
+    SettingOptions {
+        id: String,
+        options: Vec<SettingOption>,
     },
     Select {
         id: String,

@@ -256,7 +256,6 @@ fn DashboardShell(
                                     crate::interaction::ExtensionsPage {}
                                 }
                                 if tab=="Settings"{GeneralSettings {effects,project,catalog,storage_status,visible:current_page=="Settings"}}
-                                footer {class:"content-footer",span {{tr("ACHEFLOW / STREAM CONTROL")}}}
                             }
                         }
                     }

@@ -394,6 +394,67 @@ fn successive_broadcasts_keep_one_permission_channel_and_replace_the_stream() {
 }
 
 #[test]
+fn server_follows_the_authorized_channel_across_broadcasts() {
+    let mut guest = YouTube::default();
+    let mut start = input("start", 1000);
+    start["execution_host"] = json!("server");
+    start["channel_id"] = json!("stable-channel");
+    start["storage"]["channel_id"] = json!("stable-channel");
+    let effects = guest.handle(start);
+    assert!(effects.iter().any(|effect| effect["query"]["broadcastStatus"] == "active"));
+    let mut other = active_broadcast("other", "other-chat");
+    other["snippet"]["channelId"] = json!("another-channel");
+    let older = active_broadcast("first", "first-chat");
+    let mut newer = active_broadcast("second", "second-chat");
+    newer["snippet"]["actualStartTime"] = json!("2026-01-01T10:00:00Z");
+    let mut response = broadcast_response(vec![other, older.clone(), newer], 1001);
+    response["execution_host"] = json!("server");
+    let effects = guest.handle(response);
+    assert!(effects.iter().any(|effect| effect["channel"]["stream_id"] == "second"));
+    let mut response = broadcast_response(vec![older], 2000);
+    response["execution_host"] = json!("server");
+    let effects = guest.handle(response);
+    assert!(effects.iter().any(|effect| {
+        effect["channel"]["id"] == "stable-channel" && effect["channel"]["stream_id"] == "first"
+    }));
+}
+
+#[test]
+fn external_channel_prefers_the_requested_live_video_and_ignores_a_foreign_one() {
+    let mut guest = YouTube::default();
+    let mut start = input("start", 1000);
+    start["execution_host"] = json!("server");
+    start["channel_id"] = json!("stable-channel");
+    start["storage"]["channel_id"] = json!("bot-own-channel");
+    start["config"]["video_id"] = json!("preferred");
+    let effects = guest.handle(start);
+    let search = effects.iter().find(|effect| effect["id"] == "video_search").unwrap();
+    assert_eq!(search["query"]["channelId"], "stable-channel");
+    assert_eq!(search["query"]["eventType"], "live");
+    let details = guest.handle(json!({
+        "type":"http_result","id":"video_search","status":200,"now_ms":1001,
+        "execution_host":"server","payload":{"items":[{"id":{"videoId":"automatic"}}]}
+    }));
+    assert!(details.iter().any(|effect| effect["query"]["id"] == "automatic,preferred"));
+
+    let live = |id, channel, chat| json!({
+        "id":id,"snippet":{"channelId":channel,"title":id},
+        "liveStreamingDetails":{"activeLiveChatId":chat}
+    });
+    let automatic = live("automatic", "stable-channel", "chat-a");
+    let preferred = live("preferred", "stable-channel", "chat-b");
+    for (video, expected) in [(preferred, "preferred"), (live("preferred", "other-channel", "chat-b"), "automatic")] {
+        let mut response = broadcast_response(vec![automatic.clone(), video], 1002);
+        response["execution_host"] = json!("server");
+        let effects = guest.handle(response);
+        assert!(effects.iter().any(|effect| effect["channel"]["stream_id"] == expected));
+        assert!(effects.iter().any(|effect| effect["panel"]["widgets"].as_array().is_some_and(|widgets| {
+            widgets.iter().any(|widget| widget["id"] == "video_id")
+        })));
+    }
+}
+
+#[test]
 fn broadcast_without_a_verified_channel_id_cannot_create_a_permission_target() {
     let mut guest = YouTube::default();
     guest.handle(auto_input("start", 1000));

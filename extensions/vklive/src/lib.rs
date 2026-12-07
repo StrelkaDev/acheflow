@@ -189,8 +189,10 @@ impl VkLive {
         let mut out = vec![];
         match input["type"].as_str().unwrap_or_default() {
             "start" => {
-                self.channel = input["config"]["channel"]
+                self.channel = input["channel_id"]
                     .as_str()
+                    .filter(|_| input["execution_host"] == "server")
+                    .or_else(|| input["config"]["channel"].as_str())
                     .unwrap_or_default()
                     .trim()
                     .into();

@@ -1,5 +1,18 @@
 # Release notes
 
+## 0.1.13 — 2026-12-07
+
+- Server chat setup separates bot sign-in and channel selection, with Russian
+  translations and channel format hints for Twitch, VK Video Live, and YouTube.
+- Server chat follows the bot's channel by default. A separate target can be
+  saved or cleared without replacing the bot's credentials.
+- Twitch subscriptions use the authorized bot's identity when reading another
+  channel. VK Video Live discovers the bot's channel through authorization.
+- YouTube follows active broadcasts on the selected channel and remembers a
+  preferred broadcast. If it is unavailable, the server follows another active
+  broadcast on that channel.
+- Removed the branding footer from the dashboard.
+
 ## 0.1.12 — 2026-12-07
 
 - Provider credentials now persist on Linux and Windows. Saved server accounts

@@ -25,6 +25,69 @@ fn start(guest: &mut Guest, id: &str) -> Vec<Value> {
 }
 
 #[test]
+fn twitch_subscribes_to_the_target_with_the_bot_identity() {
+    let mut guest = load("twitch");
+    let config = json!({"client_id":"test-app","read_chat":"true","read_audience":"true","send_chat":"false","manage_polls":"false"});
+    let context = json!({"execution_host":"server","config":config,"channel_id":"456"});
+    let call = |guest: &mut Guest, mut event: Value| {
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(context.as_object().unwrap().clone());
+        guest.call(event).unwrap()
+    };
+    call(
+        &mut guest,
+        json!({"type":"start","secrets":["access_token"]}),
+    );
+    let effects = call(
+        &mut guest,
+        json!({"type":"http_result","id":"validate","status":200,"payload":{"client_id":"test-app","login":"bot","user_id":"123","scopes":["user:read:chat"]}}),
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| effect["channel"]["id"] == "456")
+    );
+    let effects = call(
+        &mut guest,
+        json!({"type":"websocket","payload":{"metadata":{"message_type":"session_welcome"},"payload":{"session":{"id":"session"}}}}),
+    );
+    let conditions: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| effect["body"].get("condition"))
+        .collect();
+    assert_eq!(conditions.len(), 3);
+    for condition in conditions {
+        assert_eq!(
+            condition,
+            &json!({"broadcaster_user_id":"456","user_id":"123"})
+        );
+    }
+    let effects = call(&mut guest, json!({"type":"tick"}));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| effect["id"] == "viewers" && effect["query"]["user_id"] == "456")
+    );
+}
+
+#[test]
+fn vklive_uses_the_server_target_instead_of_the_legacy_config_slug() {
+    let mut guest = load("vklive");
+    let effects = guest
+        .call(json!({
+            "type":"start","execution_host":"server","channel_id":"target-channel",
+            "config":{"channel":"old-channel"},"secrets":["access_token"]
+        }))
+        .unwrap();
+    assert!(
+        effects.iter().any(|effect| effect["id"] == "channel"
+            && effect["query"]["channel_url"] == "target-channel")
+    );
+}
+
+#[test]
 fn youtube_rest_recovery_receives_a_full_page_in_real_wasm_and_rejects_late_results() {
     let mut guest = load("youtube");
     start(&mut guest, "youtube");

@@ -30,6 +30,7 @@ struct Entry {
     generation: u64,
     state: &'static str,
     registration: Option<ClientRegistration>,
+    setting_options: BTreeMap<String, Vec<acheflow_extension_api::SettingOption>>,
 }
 struct Running {
     spec: Spec,
@@ -96,6 +97,44 @@ impl Manager {
             entry.registration = registration;
         }
     }
+    fn set_setting_options(
+        &self,
+        provider: &str,
+        actor: &str,
+        panel: acheflow_extension_api::ExtensionPanel,
+        manifest: &acheflow_extension_api::integration::GuestManifest,
+    ) {
+        let options: BTreeMap<_, _> = panel
+            .widgets
+            .into_iter()
+            .filter_map(|widget| {
+                let acheflow_extension_api::PanelWidget::SettingOptions { id, options } = widget
+                else {
+                    return None;
+                };
+                manifest
+                    .settings
+                    .iter()
+                    .any(|setting| {
+                        setting.id == id
+                            && setting.live_options
+                            && !setting.secret
+                            && !setting.toggle
+                    })
+                    .then_some((id, options))
+            })
+            .collect();
+        if let Some(entry) = self
+            .states
+            .lock()
+            .unwrap()
+            .get_mut(provider)
+            .filter(|entry| entry.actor == actor)
+        {
+            entry.setting_options = options;
+        }
+    }
+
     pub fn snapshot(
         &self,
         catalog: &ClientCatalog,
@@ -131,6 +170,7 @@ impl Manager {
                         .into(),
                     generation: entry.map(|e| e.generation).unwrap_or(0),
                     server_owned: binding.is_some_and(|b| b.enabled),
+                    setting_options: entry.map(|e| e.setting_options.clone()).unwrap_or_default(),
                     account_id: binding.map(|b| b.account_id.clone()),
                     channel_id: binding.map(|b| b.channel_id.clone()),
                 }
@@ -263,6 +303,7 @@ impl Manager {
                     generation: 0,
                     state: "starting",
                     registration: None,
+                    setting_options: Default::default(),
                 },
             );
             retire_external(host, &workspace.id, &provider, &spec.binding.channel_id);
@@ -374,11 +415,14 @@ async fn worker(
                 capabilities: BTreeSet::new(),
             },
         };
+        let selection = manifest.server_channel();
+        let mut config = spec.binding.config.clone();
+        selection.apply_setting(&spec.binding.channel_id, &mut config);
         let Ok(mut runtime) = ProviderRuntime::new_for_host(
             manifest.clone(),
             &module,
             identity,
-            spec.binding.config.clone(),
+            config,
             acheflow_extension_api::parts::ExecutionHost::Server,
         ) else {
             mark("failed", generation);
@@ -418,6 +462,7 @@ async fn worker(
             Some(Err(error)) if error == "account_storage_unavailable" => {
                 Some("storage_unavailable")
             }
+            Some(Err(error)) if error == "provider_channel_mismatch" => Some("channel_mismatch"),
             Some(Err(error)) if error == "provider_needs_authorization" => {
                 Some("needs_authorization")
             }

@@ -97,6 +97,7 @@ pub(crate) fn ClientAuthorization(
     id: String,
     name: String,
     #[props(default = false)] server: bool,
+    #[props(default)] on_server_saved: Callback<()>,
 ) -> Element {
     let client = use_context::<crate::control_client::ControlClient>();
     let catalog = use_context::<Rc<ClientCatalog>>();
@@ -204,7 +205,16 @@ pub(crate) fn ClientAuthorization(
         }
     });
     use_ticks(id.clone(), signals);
-    rsx! {div{class:"client-authorization",
+    let mut show_sign_in = use_signal(|| false);
+    let authorized = server
+        .then(|| {
+            sessions
+                .read()
+                .get(&session_key(&identity(), &id))
+                .and_then(|session| session.credential_revision().map(|_| session.account_id()))
+        })
+        .flatten();
+    let sign_in = rsx! {
         {#[cfg(not(target_arch="wasm32"))] {
             if installed.manifest.authentication.as_ref().is_some_and(|auth|auth["native_callback"].is_string()) {
                 rsx! {p{class:"form-help",role:"note",{trf("Callbacks return through {0}. That host’s page can read the response in the browser. Acheflow’s page does not save tokens; you trust the code served by that host. Change Callback proxy URL in Settings to use your own host.", &[&proxy_label])}}}
@@ -231,8 +241,36 @@ pub(crate) fn ClientAuthorization(
             h3{{tr_text(&panel.title)}}
             for widget in panel.widgets.clone(){{render_widget(widget,id.clone(),signals,action)}}
         }
-        p{class:"form-help extension-storage-note",if server{{tr("This authorization is for the server account. It is kept temporarily here until you explicitly save it to the trusted server.")}}else if cfg!(target_arch="wasm32"){{tr("Your account stays in this browser session. Messages are sent directly from this device.")}}else{{tr("Your account is stored in this device’s workspace credential container. Messages are sent directly from this device.")}}}
-        if server {server_account::ServerAccount {id:id.clone(),on_saved:{let id=id.clone();move |_|{let mut sessions=sessions;sessions.write().remove(&session_key(&identity(),&id));restart+=1;}}}}
+    };
+    rsx! {div{class:"client-authorization",
+        if server {
+            section {class:"server-setup-step server-setup-sign-in",
+                h3 {{tr("1. Bot account")}}
+                if let Some(account) = authorized.as_ref() {
+                    p {class:"form-help", {trf("Signed in as {0}", &[account])}}
+                    crate::server_settings::ActionButton {
+                        class:"access-text-button", expanded:Some(show_sign_in()),
+                        onclick:move |_|show_sign_in.toggle(),
+                        if show_sign_in() {{tr("Hide sign-in settings")}} else {{tr("Show sign-in settings")}}
+                    }
+                } else {
+                    p {class:"form-help", {tr("Sign in to the account the server will use to read chat.")}}
+                }
+                if authorized.is_none() || show_sign_in() {{sign_in}}
+            }
+        } else {{sign_in}}
+        if server {
+            server_account::ServerAccount {id:id.clone(),on_saved:{
+                let id=id.clone();
+                move |_|{
+                    let mut sessions=sessions;
+                    sessions.write().remove(&session_key(&identity(),&id));
+                    on_server_saved.call(());
+                }
+            }}
+        }
+        if !server {p{class:"form-help extension-storage-note",if cfg!(target_arch="wasm32"){{tr("Your account stays in this browser session. Messages are sent directly from this device.")}}else{{tr("Your account is stored in this device’s workspace credential container. Messages are sent directly from this device.")}}}}
+
         if busy(){p{role:"status",{trf("Waiting for {0}…", &[&name])}}if task.read().is_some(){button{onclick:move|_|{if let Some(task)=task.take(){task.cancel();}busy.set(false);restart+=1;error.set("Operation cancelled.".into());},{tr("Cancel")}}}}
         if !error().is_empty(){p{class:"field-error",role:"alert",{tr_text(error())}}}
     }}
@@ -642,7 +680,18 @@ fn render_widget(
         busy, mut drafts, ..
     } = signals;
     match widget {
-        PanelWidget::Label { text } => rsx! {p{class:"form-help",{tr_text(&text)}}},
+        PanelWidget::Label { text } => {
+            let label = if let Some(scopes) = text.strip_prefix("Requested permissions: ")
+                && scopes != "no privileged scopes."
+            {
+                trf("Requested permissions: {0}", &[&scopes])
+            } else if let Some(account) = text.strip_prefix("Authorized locally as ") {
+                trf("Authorized locally as {0}", &[&account])
+            } else {
+                tr_text(&text)
+            };
+            rsx! {p{class:"form-help","{label}"}}
+        }
         PanelWidget::Button {
             id,
             label,

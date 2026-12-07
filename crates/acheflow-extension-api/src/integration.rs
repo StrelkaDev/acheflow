@@ -15,6 +15,10 @@ pub struct Setting {
     pub secret: bool,
     #[serde(default)]
     pub toggle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_options: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<String>,
 }
@@ -27,6 +31,8 @@ impl Default for Setting {
             max_length: setting_limit(),
             secret: false,
             toggle: false,
+            hidden: false,
+            live_options: false,
             default_value: None,
         }
     }
@@ -85,11 +91,53 @@ pub struct GuestManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwarding: Vec<crate::forwarding::ForwardAction>,
 }
+/// How a provider selects the channel for a shared server connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ServerChannel {
+    #[default]
+    Manual,
+    Authorized {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_override: bool,
+    },
+    Setting {
+        id: String,
+    },
+}
+
+impl ServerChannel {
+    pub fn setting_id(&self) -> Option<&str> {
+        match self {
+            Self::Setting { id } => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn apply_setting(
+        &self,
+        channel: &str,
+        config: &mut std::collections::BTreeMap<String, String>,
+    ) {
+        if let Some(id) = self.setting_id() {
+            config.insert(id.to_owned(), channel.to_owned());
+        }
+    }
+
+    fn is_manual(&self) -> bool {
+        matches!(self, Self::Manual)
+    }
+}
+
 /// Bounded, inert presentation metadata; SVG markup and external assets are forbidden.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatPresentation {
     pub icon_path: String,
+    #[serde(default, skip_serializing_if = "ServerChannel::is_manual")]
+    pub server_channel: ServerChannel,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_channel_hint: String,
     #[serde(default)]
     pub help: String,
 }
@@ -101,8 +149,9 @@ impl ChatPresentation {
                 .icon_path
                 .bytes()
                 .all(|b| b.is_ascii_digit() || b"MmLlHhVvCcSsQqTtAaZz.,-+ ".contains(&b))
-            || self.help.len() > 1024
-            || self.help.chars().any(char::is_control)
+            || [&self.help, &self.server_channel_hint]
+                .into_iter()
+                .any(|text| text.len() > 1024 || text.chars().any(char::is_control))
         {
             return Err("invalid chat presentation".into());
         }
@@ -110,6 +159,13 @@ impl ChatPresentation {
     }
 }
 impl GuestManifest {
+    pub fn server_channel(&self) -> ServerChannel {
+        self.chat_presentation
+            .as_ref()
+            .map(|chat| chat.server_channel.clone())
+            .unwrap_or_default()
+    }
+
     pub fn settings_config(
         &self,
         overrides: &std::collections::BTreeMap<String, String>,
@@ -148,6 +204,14 @@ impl GuestManifest {
         }
         if let Some(chat) = &self.chat_presentation {
             chat.validate()?;
+            if let Some(id) = chat.server_channel.setting_id()
+                && !self
+                    .settings
+                    .iter()
+                    .any(|setting| setting.id == id && !setting.secret && !setting.toggle)
+            {
+                return Err("server channel must reference a public text setting".into());
+            }
         }
         if self.api_version != crate::API_VERSION {
             return Err("unsupported extension API version".into());
@@ -429,6 +493,8 @@ mod chat_presentation_tests {
         let mut presentation = ChatPresentation {
             icon_path: "M2 3h20v14H2Z".into(),
             help: "Selected live broadcast".into(),
+            server_channel: Default::default(),
+            server_channel_hint: String::new(),
         };
         assert!(presentation.validate().is_ok());
         for invalid in [

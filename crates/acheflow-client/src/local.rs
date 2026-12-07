@@ -186,6 +186,12 @@ impl LocalSession {
             .unwrap_or("local-account")
             .to_owned()
     }
+    pub fn server_channel_id(&self) -> Option<&str> {
+        self.state.storage["channel_id"]
+            .as_str()
+            .filter(|id| acheflow_extension_api::integration::valid_id(id, 128))
+    }
+
     /// Presence only; local form rendering never receives credential values.
     /// Fork credentials into an action-only instance on this device. Never bind
     /// the fork to a vault, register a collector, or send its state to a server.
@@ -434,6 +440,7 @@ impl LocalSession {
         }
         Ok(AccountCredentials {
             account_id: account.into(),
+            channel_id: self.server_channel_id().map(str::to_owned),
             secrets: self.state.secrets.clone(),
         })
     }
@@ -458,6 +465,7 @@ impl LocalSession {
 /// No Debug/Serialize: exported only by an explicit trusted-server connection.
 pub struct AccountCredentials {
     pub account_id: String,
+    pub channel_id: Option<String>,
     pub secrets: BTreeMap<String, String>,
 }
 

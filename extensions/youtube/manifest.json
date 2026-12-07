@@ -198,8 +198,9 @@
         },
         {
           "id": "video_id",
-          "label": "Video ID override (optional)",
-          "help": "Leave empty to follow your active broadcasts automatically. If several are live, choose one below. Enter a video ID only to pin a specific broadcast.",
+          "live_options": true,
+          "label": "Preferred live broadcast",
+          "help": "Choose a live broadcast or enter its video ID. If it is unavailable, the server follows an active broadcast on the selected channel.",
           "max_length": 128
         },
         {
@@ -282,7 +283,16 @@
           "scope_path": "/scope",
           "client_path": "/aud",
           "expires_path": "/expires_in",
-          "account_path": "/sub"
+          "account_path": "/sub",
+          "channel": {
+            "path": "/items/0/id",
+            "optional": true,
+            "request": {
+              "url": "https://www.googleapis.com/youtube/v3/channels",
+              "headers": {"Authorization": {"secret": "access_token", "prefix": "Bearer "}},
+              "query": {"part": "id", "mine": true}
+            }
+          }
         },
         "scope_implies": {
           "https://www.googleapis.com/auth/youtube.readonly": [
@@ -338,6 +348,8 @@
         ]
       },
       "chat_presentation": {
+        "server_channel": {"kind": "authorized", "allow_override": true},
+        "server_channel_hint": "Enter the YouTube channel ID that starts with UC.",
         "icon_path": "M22 7c0-2-1-3-3-3H5C3 4 2 5 2 7v10c0 2 1 3 3 3h14c2 0 3-1 3-3ZM10 8l6 4-6 4Z",
         "help": "Chat for the selected live broadcast. Sending uses the authorized channel and is subject to live chat permissions and restrictions."
       },

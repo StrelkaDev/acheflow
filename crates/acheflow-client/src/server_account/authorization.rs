@@ -9,10 +9,14 @@ pub struct AuthorizedAccount {
     pub(super) state: LocalState,
     pub(super) account: String,
     provider: String,
+    channel: Option<String>,
 }
 impl AuthorizedAccount {
     pub fn account_id(&self) -> &str {
         &self.account
+    }
+    pub fn channel_id(&self) -> Option<&str> {
+        self.channel.as_deref()
     }
     pub fn save(
         &self,
@@ -77,6 +81,7 @@ async fn authorize_with(
             return Ok(AuthorizedAccount {
                 provider,
                 account: credentials.account_id,
+                channel: credentials.channel_id,
                 state: session.take_server_state(),
             });
         };
@@ -107,22 +112,26 @@ mod tests {
     fn payload(id: &str) -> Value {
         if id == "youtube" {
             json!({"aud":"application","sub":"verified-user","scope":"https://www.googleapis.com/auth/youtube.readonly","expires_in":3600})
+        } else if id == "twitch" {
+            json!({"client_id":"application","login":"caster","user_id":"123456","scopes":["user:read:chat","channel:manage:polls"],"expires_in":3600})
         } else {
-            json!({"data":{"user":{"id":123,"nick":"Untrusted display name"}}})
+            json!({"data":{"user":{"id":123,"nick":"Untrusted display name"},"channel":{"url":"verified-slug"}}})
         }
     }
     fn config() -> BTreeMap<String, String> {
         BTreeMap::from([
             ("client_id".into(), "application".into()),
             ("send_chat".into(), "false".into()),
+            ("manage_polls".into(), "false".into()),
         ])
     }
     #[tokio::test]
-    async fn two_real_wasm_providers_verify_identity_without_starting_collectors() {
+    async fn real_wasm_providers_verify_identity_and_resolve_automatic_channels_without_collectors()
+    {
         let catalog = crate::catalog::ClientCatalog::discover_server_at(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions"),
         );
-        for id in ["youtube", "vklive"] {
+        for id in ["youtube", "twitch", "vklive"] {
             let installed = &catalog.installed[id];
             let response = payload(id);
             let mut requests = 0;
@@ -133,25 +142,28 @@ mod tests {
                 BTreeMap::from([("access_token".into(), "synthetic-token".into())]),
                 |_session, effect| {
                     requests += 1;
-                    assert_eq!(effect["id"], "auth:validate");
                     assert_eq!(effect["type"], "http");
-                    let response = response.clone();
-                    Box::pin(async move {
-                        json!({"id":"auth:validate","status":200,"payload":response})
-                    })
+                    let input = match effect["id"].as_str() {
+                        Some("auth:validate") => json!({"id":"auth:validate","status":200,"payload":response}),
+                        Some("auth:channel") if id == "youtube" => {
+                            assert_eq!(effect["query"]["mine"], true);
+                            json!({"id":"auth:channel","status":200,"payload":{"items":[{"id":"UCverified"}]}})
+                        }
+                        _ => panic!("unexpected authorization effect"),
+                    };
+                    Box::pin(async move { input })
                 },
             )
             .await
             .unwrap();
-            assert_eq!(requests, 1);
-            assert_eq!(
-                account.account_id(),
-                if id == "youtube" {
-                    "verified-user"
-                } else {
-                    "123"
-                }
-            );
+            assert_eq!(requests, if id == "youtube" { 2 } else { 1 });
+            let expected = match id {
+                "youtube" => ("verified-user", Some("UCverified")),
+                "twitch" => ("caster", Some("123456")),
+                _ => ("123", Some("verified-slug")),
+            };
+            assert_eq!(account.account_id(), expected.0);
+            assert_eq!(account.channel_id(), expected.1);
             assert!(account.state.secrets.contains_key("access_token"));
             assert!(
                 account

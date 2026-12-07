@@ -9,6 +9,13 @@ fn acheflow_channel_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
+fn live_chat_id(video: &Value) -> &str {
+    video["liveStreamingDetails"]["activeLiveChatId"]
+        .as_str()
+        .or(video["snippet"]["liveChatId"].as_str())
+        .unwrap_or_default()
+}
+
 impl YouTube {
     pub(super) fn broadcast_panel(&self) -> Value {
         let mut widgets =
@@ -16,6 +23,13 @@ impl YouTube {
         if self.broadcasts.len() > 1 && self.configured_video.is_empty() {
             widgets.push(json!({"type":"select","id":"select_broadcast","label":"Live broadcast","value":self.video,"options":self.broadcasts.iter().filter_map(|v|v["id"].as_str()).collect::<Vec<_>>()}));
         }
+        let options: Vec<_> = self.broadcasts.iter().filter_map(|video| {
+            let id = video["id"].as_str()?;
+            let label: String = video["snippet"]["title"].as_str().unwrap_or(id)
+                .chars().filter(|ch| !ch.is_control()).take(120).collect();
+            Some(json!({"value":id,"label":label}))
+        }).collect();
+        widgets.push(json!({"type":"setting_options","id":"video_id","options":options}));
         if !self.video.is_empty() {
             widgets.push(json!({"type":"copy_text","label":"Current video ID","value":self.video}));
             if let Some(title) = self
@@ -55,17 +69,30 @@ impl YouTube {
             .flatten()
             .take(50)
             .filter(|v| {
-                v["id"]
+                (self.target_channel.is_empty() || v["snippet"]["channelId"] == self.target_channel)
+                    && (input["execution_host"] != "server"
+                        || (!live_chat_id(v).is_empty()
+                            && v["liveStreamingDetails"]["actualEndTime"].is_null()))
+                    && v["id"]
                     .as_str()
-                    .is_some_and(|id| !id.is_empty() && id.len() <= 128)
+                    .is_some_and(acheflow_channel_id)
             })
             .cloned()
             .collect();
         let selected = self
             .broadcasts
             .iter()
-            .find(|v| v["id"] == self.video)
+            .find(|v| v["id"] == self.preferred_video)
+            .or_else(|| self.broadcasts.iter().find(|v| v["id"] == self.video))
             .or_else(|| (self.broadcasts.len() == 1).then(|| &self.broadcasts[0]))
+            .or_else(|| {
+                (input["execution_host"] == "server" && self.configured_video.is_empty())
+                    .then(|| self.broadcasts.iter().max_by_key(|video| {
+                        (video["liveStreamingDetails"]["actualStartTime"].as_str()
+                            .or_else(|| video["snippet"]["actualStartTime"].as_str()), video["id"].as_str())
+                    }))
+                    .flatten()
+            })
             .cloned();
         if let Some(video) = selected {
             self.select_broadcast(&video, input, now, out);
@@ -102,10 +129,7 @@ impl YouTube {
             ));
             return;
         }
-        let chat = video["liveStreamingDetails"]["activeLiveChatId"]
-            .as_str()
-            .or(video["snippet"]["liveChatId"].as_str())
-            .unwrap_or_default();
+        let chat = live_chat_id(video);
         let offline = video["liveStreamingDetails"]["actualEndTime"].is_string();
         let changed = id != self.video || channel != self.channel || chat != self.chat || offline;
         if changed {

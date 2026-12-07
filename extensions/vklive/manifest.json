@@ -171,6 +171,7 @@
         },
         {
           "id": "channel",
+          "hidden": true,
           "label": "Channel",
           "help": "Channel slug from live.vkvideo.ru, without the URL.",
           "max_length": 128
@@ -246,7 +247,8 @@
             }
           },
           "scope_path": null,
-          "account_path": "/data/user/id"
+          "account_path": "/data/user/id",
+          "channel": {"path": "/data/channel/url", "optional": true}
         }
       },
       "forwarding": [
@@ -285,6 +287,8 @@
         ]
       },
       "chat_presentation": {
+        "server_channel": {"kind": "authorized", "allow_override": true},
+        "server_channel_hint": "Enter the part of the VK Video Live channel address after the last slash.",
         "icon_path": "M3 3h18v18H3Zm5 4v10l9-5Z",
         "help": "Live stream chat. Sending requires an active stream and chat:message:send permission; reconnect after enabling Send chat."
       },

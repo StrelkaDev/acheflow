@@ -39,6 +39,7 @@ fn fixture() -> (Arc<ControlHost>, Workspace) {
                 application: "fixture".into(),
                 account_id: "bot".into(),
                 channel_id: "channel".into(),
+                authorized_channel_id: None,
                 config: BTreeMap::from([("server_fixture".into(), "true".into())]),
             },
         );

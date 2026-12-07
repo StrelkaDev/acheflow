@@ -87,6 +87,7 @@ fn render_widget(
         PanelWidget::TextInput { id, label, value } => {
             rsx! {label{class:"field",span{{tr_text(&label)}}input{value:"{value}",maxlength:8192,disabled:action_disabled,onchange:move |e|client.command(ControlAction::ExtensionEvent{id:extension.clone(),action_id:id.clone(),value:e.value(),config:None})}}}
         }
+        PanelWidget::SettingOptions { .. } => rsx! {},
         PanelWidget::Select {
             id,
             label,

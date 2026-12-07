@@ -87,6 +87,7 @@ fn pending(access: &Access, workspace: &Workspace, slot: &str) -> PendingAccount
             application: slot.into(),
             account_id: "verified-bot".into(),
             channel_id: "channel".into(),
+            authorized_channel_id: None,
             config: BTreeMap::from([("server_authorization_fixture".into(), "true".into())]),
         },
     }
@@ -396,6 +397,67 @@ async fn http_requires_management_trust_and_matching_verified_account_without_ec
 }
 
 #[tokio::test]
+async fn changing_the_monitored_channel_keeps_the_bot_and_credential_slot() {
+    let (_dir, access, owner, workspace) = fixture();
+    let store = Memory::default();
+    let mut proposed = pending(&access, &workspace, "saved-bot");
+    proposed.binding.enabled = false;
+    proposed.binding.authorized_channel_id = Some("channel".into());
+    let original = complete(&access, &owner, proposed, authorized().await, &store)
+        .await
+        .unwrap()
+        .0;
+    let updated = configure(
+        State(access.clone()),
+        Extension(Principal(owner.0.clone())),
+        Path("alpha".into()),
+        Json(ConfigureServerIntegration {
+            workspace_id: workspace.id.clone(),
+            expected_revision: original.revision,
+            enabled: false,
+            channel_id: Some("another-channel".into()),
+            config: original.binding.config.clone(),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(updated.binding.channel_id, "another-channel");
+    assert_eq!(updated.binding.account_id, original.binding.account_id);
+    assert_eq!(updated.binding.application, original.binding.application);
+    assert_eq!(
+        *store.slots.lock().unwrap(),
+        BTreeSet::from(["saved-bot".into()])
+    );
+    assert_eq!(
+        access
+            .host
+            .runtime
+            .saved_state()
+            .1
+            .unwrap()
+            .server_integrations["alpha"],
+        updated.binding
+    );
+    let restored = configure(
+        State(access),
+        Extension(owner),
+        Path("alpha".into()),
+        Json(ConfigureServerIntegration {
+            workspace_id: workspace.id,
+            expected_revision: updated.revision,
+            enabled: false,
+            channel_id: Some(String::new()),
+            config: updated.binding.config.clone(),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(restored.binding, original.binding);
+}
+
+#[tokio::test]
 async fn config_only_role_reads_and_saves_public_settings_without_scene_media_or_execution_grants()
 {
     use axum::{
@@ -460,6 +522,14 @@ async fn config_only_role_reads_and_saves_public_settings_without_scene_media_or
     assert_eq!(settings.binding.unwrap().account_id, "verified-bot");
     assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-token"));
     let update = serde_json::json!({"workspace_id":workspace.id,"expected_revision":settings.revision,"enabled":false,"config":{"server_authorization_fixture":"false"}});
+    let mut retarget = update.clone();
+    retarget["channel_id"] = serde_json::json!("another-channel");
+    assert_eq!(
+        call("PUT", "/api/access/server-accounts/alpha", retarget)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         call("PUT", "/api/access/server-accounts/alpha", update.clone())
             .await

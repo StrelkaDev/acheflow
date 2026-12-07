@@ -6,6 +6,7 @@ mod application_setup;
 
 #[derive(Default)]
 pub struct Authorization {
+    channel_pending: bool,
     state: String,
     redirect_uri: String,
     pending: bool,
@@ -64,6 +65,12 @@ fn account(payload: &Value, validation: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| value.as_u64().filter(|id| *id > 0).map(|id| id.to_string()))
+}
+fn authorization_channel<'a>(payload: &'a Value, channel: &Value) -> Option<&'a str> {
+    payload.pointer(channel["path"].as_str()?)?.as_str().filter(|value| {
+        !value.is_empty() && value.len() <= 128
+            && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+    })
 }
 fn query(url: &str, fields: Vec<(&str, String)>) -> String {
     format!(
@@ -178,6 +185,7 @@ impl Authorization {
         effect
     }
     fn fail(&mut self, message: &str) {
+        self.channel_pending = false;
         self.authorized = false;
         self.pending = false;
         self.redirect_uri.clear();
@@ -246,6 +254,7 @@ impl Authorization {
         }
         match kind {
             "local_start" => {
+                self.channel_pending = false;
                 self.pending = false;
                 self.authorized = false;
                 self.error.clear();
@@ -266,6 +275,7 @@ impl Authorization {
                 }
             }
             "local_server_authorize" => {
+                self.channel_pending = false;
                 self.error.clear();
                 output.push(json!({"type":"secret_begin"}));
                 output.push(self.validate(&manifest, input));
@@ -475,6 +485,14 @@ impl Authorization {
             self.fail(&request_failure(input));
         } else if input["id"] == "auth:token" || input["id"] == "auth:refresh" {
             output.extend(self.token_result(manifest, input, &input["payload"], now));
+        } else if input["id"] == "auth:channel" && std::mem::take(&mut self.channel_pending) {
+            let channel = &auth["validation"]["channel"];
+            let resolved = authorization_channel(&input["payload"], channel);
+            if resolved.is_some() || channel["optional"] == true {
+                self.commit(manifest, input, resolved, output);
+            } else {
+                self.fail("The platform did not return the authorized channel.");
+            }
         } else if input["id"] == "auth:validate" {
             let payload = &input["payload"];
             let validation = &auth["validation"];
@@ -509,17 +527,41 @@ impl Authorization {
                     self.fail("The platform did not confirm a valid token lifetime.");
                     return;
                 }
-                self.authorized = true;
-                self.pending = false;
-                self.error.clear();
-                output.push(json!({"type":"secret_commit","keep":["access_token","refresh_token","client_secret"]}));
                 self.account = account(payload, validation).unwrap_or_default();
                 if let Some(seconds) = lifetime {
                     self.expires = now.saturating_add(seconds.min(31_536_000) * 1000);
                 }
-                output.push(json!({"type":"storage","value":{"expires":self.expires,"scopes":scopes(manifest,&input["config"]),"account":self.account}}));
+                let channel = &validation["channel"];
+                if !channel.is_null() && input["execution_host"] == "server" {
+                    if let Some(request) = channel["request"].as_object() {
+                        let mut effect = Value::Object(request.clone());
+                        effect["type"] = json!("http");
+                        effect["id"] = json!("auth:channel");
+                        self.channel_pending = true;
+                        output.push(effect);
+                    } else if let Some(value) = authorization_channel(payload, channel) {
+                        self.commit(manifest, input, Some(value), output);
+                    } else if channel["optional"] == true {
+                        self.commit(manifest, input, None, output);
+                    } else {
+                        self.fail("The platform did not return the authorized channel.");
+                    }
+                } else {
+                    self.commit(manifest, input, None, output);
+                }
             }
         }
+    }
+    fn commit(&mut self, manifest: &Value, input: &Value, channel: Option<&str>, output: &mut Vec<Value>) {
+        self.authorized = true;
+        self.pending = false;
+        self.error.clear();
+        output.push(json!({"type":"secret_commit","keep":["access_token","refresh_token","client_secret"]}));
+        let mut storage = json!({"expires":self.expires,"scopes":scopes(manifest,&input["config"]),"account":self.account});
+        if let Some(channel) = channel {
+            storage["channel_id"] = json!(channel);
+        }
+        output.push(json!({"type":"storage","value":storage}));
     }
     fn token_result(
         &mut self,

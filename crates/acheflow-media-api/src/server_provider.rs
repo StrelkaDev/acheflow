@@ -8,6 +8,8 @@ pub struct ServerIntegration {
     pub application: String,
     pub account_id: String,
     pub channel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_channel_id: Option<String>,
     #[serde(default)]
     pub config: BTreeMap<String, String>,
 }
@@ -21,6 +23,8 @@ pub struct ServerProviderStatus {
     pub generation: u64,
     #[serde(default)]
     pub server_owned: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setting_options: BTreeMap<String, Vec<acheflow_extension_api::SettingOption>>,
 }
 
 // Intentionally no Debug: credentials are submitted only to an explicitly trusted server.
@@ -53,6 +57,9 @@ pub struct ConfigureServerIntegration {
     pub workspace_id: String,
     pub expected_revision: u64,
     pub enabled: bool,
+    /// Omit to keep the current target. An empty value selects the verified account's channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
     pub config: BTreeMap<String, String>,
 }
 

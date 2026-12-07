@@ -213,13 +213,29 @@ the local instance and discard browser credentials. Late results cannot restore 
 ## Connect a trusted server account
 
 Open the shared workspace, then **Extensions → Server → Configure**. Select the
-needed read functions and sign in to the server's own account. Application setup
+needed read functions and sign in to the account the server will use as its bot. Application setup
 and OAuth remain extension-owned; native callbacks terminate on the authorizing
-device, while browser flows use that page's origin. Select the exact shared channel
-ID, review the trust notice and explicitly save the authorization to the server.
+device, while browser flows use that page's origin. After sign-in, the card
+shows the server connection form. Twitch, VK Video Live, and YouTube follow
+the signed-in account's channel by default. To monitor another channel, enter
+its numeric Twitch channel ID, VK Video Live slug, or YouTube channel ID
+(starting with `UC`). Enter a target if the bot account has no channel.
+
+Confirm trust and select **Connect account to server** to start collection.
 The trusted server can access its stored access/refresh tokens and application
-secrets required for renewal. Use trusted HTTPS for remote servers; loopback HTTP
-is allowed for development. Your Client account remains separate.
+secrets required for renewal. Use trusted HTTPS for remote servers. Your Client
+account remains separate.
+
+On YouTube, optionally select an active broadcast or enter its video ID under
+**Preferred live broadcast**. The server follows one chat from the selected
+channel. If the preferred broadcast is unavailable, the server keeps following
+its current active broadcast or selects the most recently started one it found.
+Changes to the monitored channel can be saved using the same bot credentials.
+Clear the optional target and save to return to the bot's channel. Existing
+connections keep their saved target. Reconnect once if the server still needs
+to verify the bot's own channel.
+Automatic discovery of public broadcasts on another channel runs at most once
+every 15 minutes. Chat access depends on the bot account's YouTube permissions.
 
 The server revalidates identity and current rights through its installed guest,
 then saves a fresh isolated slot. Validation is bounded to thirty seconds, eight

@@ -411,6 +411,7 @@ async fn trusted_https_devices_share_read_only_collectors_with_independent_roles
                 application: "fixture".into(),
                 account_id: "bot".into(),
                 channel_id: "channel".into(),
+                authorized_channel_id: None,
                 config: [("server_fixture".into(), "true".into())].into(),
             },
         );

@@ -9,6 +9,7 @@ pub struct Twitch {
     client_id: String,
     user: String,
     action_channel: Option<String>,
+    monitored_channel: Option<String>,
     login: String,
     authed: bool,
     expires: u64,
@@ -35,6 +36,10 @@ fn status(state: &str, error: Option<&str>, account: &str) -> Value {
     json!({"type":"status","state":state,"error":error,"account":account})
 }
 impl Twitch {
+    fn channel(&self) -> &str {
+        self.action_channel.as_deref().or(self.monitored_channel.as_deref()).unwrap_or(&self.user)
+    }
+
     fn panel(&self) -> Value {
         let mut widgets = vec![
             json!({"type":"button","id":"connect","label":if self.authed {"Reconnect account"}else{"Connect account"}}),
@@ -128,6 +133,14 @@ impl Twitch {
         let mut out = vec![];
         match input["type"].as_str().unwrap_or_default() {
             "start" => {
+                self.monitored_channel = input["channel_id"].as_str()
+                    .filter(|channel| input["execution_host"] == "server" && !channel.is_empty())
+                    .map(str::to_owned);
+                if self.monitored_channel.as_ref().is_some_and(|channel| {
+                    channel.len() > 128 || !channel.bytes().all(|byte| byte.is_ascii_digit())
+                }) {
+                    return vec![status("failed", Some("Enter the numeric Twitch channel ID."), "")];
+                }
                 self.expires = input["storage"]["expires"].as_u64().unwrap_or(0);
                 if input["secrets"]
                     .as_array()
@@ -228,7 +241,9 @@ impl Twitch {
                     out.push(json!({"type":"storage","value":{"expires":self.expires}}));
                     let was_authed = self.authed;
                     self.authed = true;
-                    out.push(json!({"type":"channel","channel":{"id":self.action_channel.as_deref().unwrap_or(&self.user),"label":format!("Twitch / {}",self.login),"capabilities":([read_chat.then_some("chat.read"),read_audience.then_some("audience.read"),send_chat.then_some("chat.send"),manage_polls.then_some("poll.create")].into_iter().flatten().collect::<Vec<_>>()),"constraints":{"chat.max_chars":500,"poll.max_options":5,"poll.min_duration_seconds":15,"poll.max_duration_seconds":1800,"poll.max_question_chars":45,"poll.max_option_chars":25}}}));
+                    let channel = self.channel();
+                    let label = if channel == self.user { &self.login } else { channel };
+                    out.push(json!({"type":"channel","channel":{"id":channel,"label":format!("Twitch / {}",label),"capabilities":([read_chat.then_some("chat.read"),read_audience.then_some("audience.read"),send_chat.then_some("chat.send"),(manage_polls && channel == self.user).then_some("poll.create")].into_iter().flatten().collect::<Vec<_>>()),"constraints":{"chat.max_chars":500,"poll.max_options":5,"poll.min_duration_seconds":15,"poll.max_duration_seconds":1800,"poll.max_question_chars":45,"poll.max_option_chars":25}}}));
                     out.push(self.panel());
                     if !was_authed && read_chat {
                         self.next_socket = 0;
@@ -239,7 +254,7 @@ impl Twitch {
                 } else if id == "viewers" {
                     if code == 200 {
                         let stream = &value["data"][0];
-                        out.push(json!({"type":"audience","sample":{"platform":"twitch","channel_id":self.user,"stream_id":stream["id"],"observed_at_ms":now,"concurrent":stream["viewer_count"],"offline":stream.is_null(),"unique":null}}));
+                        out.push(json!({"type":"audience","sample":{"platform":"twitch","channel_id":self.channel(),"stream_id":stream["id"],"observed_at_ms":now,"concurrent":stream["viewer_count"],"offline":stream.is_null(),"unique":null}}));
                     } else if matches!(code, 401 | 403) {
                         return self.error("The account authorization is no longer valid.");
                     }
@@ -331,7 +346,7 @@ impl Twitch {
                 match payload["metadata"]["message_type"].as_str().unwrap_or_default() {
                     "session_welcome"=>{
                         self.heartbeat=payload["payload"]["session"]["keepalive_timeout_seconds"].as_u64().unwrap_or(60).clamp(5,300)*1000;self.next_socket=0;
-                        if !self.resuming {for (index,kind) in ["channel.chat.message","channel.chat.message_delete","channel.chat.clear"].into_iter().enumerate(){out.push(self.http(&format!("subscribe:{index}"),"POST","eventsub/subscriptions",json!({"type":kind,"version":"1","condition":{"broadcaster_user_id":self.user,"user_id":self.user},"transport":{"method":"websocket","session_id":payload["payload"]["session"]["id"]}})));}}
+                        if !self.resuming {for (index,kind) in ["channel.chat.message","channel.chat.message_delete","channel.chat.clear"].into_iter().enumerate(){out.push(self.http(&format!("subscribe:{index}"),"POST","eventsub/subscriptions",json!({"type":kind,"version":"1","condition":{"broadcaster_user_id":self.channel(),"user_id":self.user},"transport":{"method":"websocket","session_id":payload["payload"]["session"]["id"]}})));}}
                         self.resuming=false;out.push(status("running",None,&self.login));
                     }
                     "session_reconnect"=>{self.resuming=true;out.push(json!({"type":"websocket","url":payload["payload"]["session"]["reconnect_url"]}));}
@@ -359,7 +374,7 @@ impl Twitch {
                     self.pending.insert(id.clone(),json!({"kind":"send","request_id":input["request_id"],"channel_id":channel}));
                     out.push(self.http(&id,"POST","chat/messages",json!({"broadcaster_id":channel,"sender_id":self.user,"message":input["text"]})));
                 } else if matches!(name, "poll.create" | "poll.close") {
-                    if !manage_polls {
+                    if !manage_polls || self.channel() != self.user {
                         return vec![self.poll_update(
                             input["poll_id"].as_u64().unwrap_or(0),
                             channel,
@@ -442,7 +457,7 @@ impl Twitch {
                     if read_audience && now >= self.next_viewers {
                         self.next_viewers = now + 30000;
                         let mut effect = self.http("viewers", "GET", "streams", Value::Null);
-                        effect["query"] = json!({"user_id":self.user});
+                        effect["query"] = json!({"user_id":self.channel()});
                         out.push(effect);
                     }
                     if read_chat && self.next_socket > 0 && now >= self.next_socket {

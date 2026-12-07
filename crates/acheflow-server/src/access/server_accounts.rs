@@ -30,7 +30,7 @@ pub(super) async fn connect(
     State(access): State<Arc<Access>>,
     Extension(principal): Extension<Principal>,
     Path(provider): Path<String>,
-    Json(request): Json<ConnectServerAccount>,
+    Json(mut request): Json<ConnectServerAccount>,
 ) -> Result<Json<ServerAccountConnected>, Error> {
     if !request.trust_server {
         return Err(Error(
@@ -48,6 +48,8 @@ pub(super) async fn connect(
         )?;
         (approved_provider(&access, &provider)?, workspace)
     };
+    let selection = installed.manifest.server_channel();
+    selection.apply_setting(&request.channel_id, &mut request.config);
     if request.config.len() > 32
         || request.config.iter().any(|(key, value)| {
             installed
@@ -64,26 +66,52 @@ pub(super) async fn connect(
     {
         return Err(Error(422, "Invalid account settings."));
     }
+    if !matches!(
+        selection,
+        acheflow_extension_api::integration::ServerChannel::Authorized { .. }
+    ) && !acheflow_extension_api::integration::valid_id(&request.channel_id, 128)
+    {
+        return Err(Error(422, "Invalid server channel settings."));
+    }
     let installation = provider_identity(&installed)?;
+    let verified = verify(
+        &access,
+        &installed,
+        request.config.clone(),
+        request.credentials,
+        &request.expected_account,
+    )
+    .await?;
+    let channel_id = match selection {
+        acheflow_extension_api::integration::ServerChannel::Authorized {
+            allow_override: true,
+        } if !request.channel_id.is_empty() => {
+            if !acheflow_extension_api::integration::valid_id(&request.channel_id, 128) {
+                return Err(Error(422, "Invalid server channel settings."));
+            }
+            request.channel_id
+        }
+        acheflow_extension_api::integration::ServerChannel::Authorized { .. } => verified
+            .channel_id()
+            .ok_or(Error(
+                422,
+                "The platform did not return the authorized channel.",
+            ))?
+            .to_owned(),
+        _ => request.channel_id,
+    };
     let binding = ServerIntegration {
         enabled: true,
         application: registry::random(16)?,
         account_id: request.expected_account.clone(),
-        channel_id: request.channel_id.clone(),
+        channel_id,
+        authorized_channel_id: verified.channel_id().map(str::to_owned),
         config: request.config.clone(),
     };
     prepare(&mut proposed, &provider, &binding);
     crate::live::validate(&proposed).map_err(|_| Error(422, "Invalid server channel settings."))?;
     crate::workspace_extensions::validate_public_settings(&access.host, &proposed)
         .map_err(|_| Error(422, "Invalid server provider settings."))?;
-    let verified = verify(
-        &access,
-        &installed,
-        request.config,
-        request.credentials,
-        &request.expected_account,
-    )
-    .await?;
     complete(
         &access,
         &principal,
@@ -424,19 +452,55 @@ pub(super) async fn configure(
         .server_integrations
         .get(&provider)
         .ok_or(Error(404, "Connect a server account first."))?;
-    if previous.enabled != request.enabled && !current.allows(P::ExtensionsRun) {
+    let target = request
+        .channel_id
+        .as_deref()
+        .map(|channel| {
+            if channel.is_empty() {
+                previous.authorized_channel_id.as_deref().ok_or(Error(
+                    422,
+                    "Reconnect the server account to select its authorized channel.",
+                ))
+            } else {
+                Ok(channel)
+            }
+        })
+        .transpose()?;
+    let channel_changed = target.is_some_and(|channel| channel != previous.channel_id);
+    if (previous.enabled != request.enabled || channel_changed) && !current.allows(P::ExtensionsRun)
+    {
         return Err(denied());
     }
     if request.enabled && !previous.enabled && !access.host.package_execution_allowed(&provider) {
         return Err(denied());
     }
-    let binding = workspace
-        .server_integrations
-        .get_mut(&provider)
-        .ok_or(Error(404, "Connect a server account first."))?;
+    let mut binding = previous.clone();
     // Application identity chooses a credential slot and cannot be changed by a
     // settings write. Reauthorization is required for a different application.
     let installed = access.host.provider(&provider);
+    let selection = installed
+        .as_ref()
+        .map(|provider| provider.manifest.server_channel())
+        .unwrap_or_default();
+    if channel_changed
+        && !matches!(
+            &selection,
+            acheflow_extension_api::integration::ServerChannel::Authorized {
+                allow_override: true
+            } | acheflow_extension_api::integration::ServerChannel::Setting { .. }
+                | acheflow_extension_api::integration::ServerChannel::Manual
+        )
+    {
+        return Err(Error(422, "This account determines the monitored channel."));
+    }
+    if let Some(channel) = target
+        && channel_changed
+    {
+        if !acheflow_extension_api::integration::valid_id(channel, 128) {
+            return Err(Error(422, "Invalid server channel settings."));
+        }
+        binding.channel_id = channel.to_owned();
+    }
     let setup = installed
         .as_ref()
         .and_then(|provider| provider.manifest.application_setup.as_ref());
@@ -454,7 +518,9 @@ pub(super) async fn configure(
     }
     binding.enabled = request.enabled;
     binding.config = request.config;
-    let result = binding.clone();
+    selection.apply_setting(&binding.channel_id, &mut binding.config);
+    let result = binding;
+    prepare(&mut workspace, &provider, &result);
     crate::providers::validate(&access.host, &workspace)
         .map_err(|_| Error(422, "Invalid server provider settings."))?;
     crate::live::validate(&workspace).map_err(|_| Error(422, "Invalid server settings."))?;
@@ -462,8 +528,7 @@ pub(super) async fn configure(
         .host
         .runtime
         .update_workspace(&request.workspace_id, |w| {
-            w.server_integrations
-                .insert(provider.clone(), result.clone());
+            prepare(w, &provider, &result);
             Ok(())
         })
         .map_err(|_| Error(409, "Server settings changed."))?;

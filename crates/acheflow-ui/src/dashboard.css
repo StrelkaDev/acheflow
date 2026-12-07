@@ -164,7 +164,6 @@ input, .readonly-field { background: #0f1620; border: 1px solid #354155; color: 
 .channel-icon { padding: 7px; border-radius: 6px; background: #253142; color: #acbdd4; }
 .remove { font-size: 10px; background: transparent; border-color: transparent; }
 .panel-note { border-top: 1px solid #283141; padding: 12px 24px; color: #8b98ab; font-size: 10px; }
-.content-footer { display: flex; justify-content: space-between; gap: 16px; font-size: 9px; letter-spacing: 1px; color: #78879b; }
 .extension-content { padding: 20px 24px; }
 .extension-metric { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; }
 .extension-card:not(.enabled) .panel-heading { border-bottom: 0; }
@@ -217,7 +216,6 @@ input, .readonly-field { background: #0f1620; border: 1px solid #354155; color: 
     .destination-form { flex-direction:column; padding:16px; }
     .panel-heading,.panel-note { padding:16px; }
     .preview { margin:16px; }
-    .content-footer { flex-wrap:wrap; }
 }
 @media (max-width:420px) {
     .sidebar .nav-symbol { display:none; }
@@ -722,11 +720,14 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
 .access-identity .access-invitation-ready { max-width:560px; }
 @media (max-width:650px) { .access-identity .access-connect-form { flex-direction:column; align-items:stretch; } }
 
-.server-account-connect { margin-top:20px; padding-top:20px; border-top:1px solid #303a49; }
-.server-account-connect h4 { margin:0 0 10px; font-size:14px; }
+.server-setup-step { padding:16px; border:1px solid #303a49; border-radius:8px; }
+.server-setup-step + .server-account-connect { margin-top:12px; }
+.server-setup-step h3 { margin:0 0 8px; font-size:14px; }
+.server-setup-step .form-help { margin-bottom:8px; }
 .server-account-connect .field { max-width:480px; margin:14px 0; }
 .server-account-connect .primary { margin-top:12px; }
-.server-account-current { margin-top:16px; padding-top:12px; border-top:1px solid #303a49; }
+.server-account-finish { border-color:#51637a; background:#182333; }
+.server-account-current .extension-settings-group { margin:16px 0; }
 
 .chat-sender { padding:10px 16px 0; gap:6px; color:#8c9cb1; font-size:11px; }
 .chat-sender button { padding:5px 10px; font-size:11px; }
@@ -754,8 +755,6 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
 .account-connected { border-color:#365c50; background:#172d27; color:#a4ddc5; }
 .extension-card .client-authorization { margin-top:0; border-top:0; padding-top:0; }
 .extension-card .extension-fields:not(:empty) + .extension-functions + .client-authorization { margin-top:18px; }
-.extension-card .server-account-connect { margin-top:0; padding-top:0; border-top:0; }
-.extension-card .server-account-current { margin-top:0; padding-top:0; border-top:0; }
 .extension-card .server-account-current .extension-action-row { margin-top:12px; }
 .extension-card .extension-disclosure-toggle { padding:9px 0; }
 .extension-card .extension-disclosure-content { padding:12px; border:1px solid #303a49; border-radius:8px; background:#0e1622; }

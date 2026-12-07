@@ -332,6 +332,28 @@ This validation instance cannot open a browser or publish channels/chat, launch
 subscriptions or execute commands. The host accepts only bounded panel/status and
 HTTPS validation effects and suppresses arbitrary guest/platform errors in its API
 response. A separate server runtime starts only after validation and durable save.
+A provider can declare `chat_presentation.server_channel` on its server part.
+`authorized` uses the stable channel ID returned by authorization, independently
+of the account ID and current broadcast ID. Authorization can read that ID at
+`authentication.validation.channel.path`, optionally after a declared HTTPS
+`request`. The lookup may declare `optional: true` to accept a verified account
+with no channel. With `allow_override: true`, the verified channel is the default
+and an operator may supply a separate monitored channel. Clearing that override
+restores the verified channel without replacing the credentials.
+`chat_presentation.server_channel_hint` supplies the input format shown by the
+studio when it asks for a target. `setting` names a public text setting
+populated from the single channel selection in the connection form. Providers
+without a declaration accept a manually entered channel ID. The server verifies
+the authorized channel itself and passes the saved channel ID to the guest with
+the `start` event.
+
+A guest can publish a `setting_options` panel widget with an `id` and an array
+of `{value, label}` options for a public text setting marked `live_options: true`.
+The server reports the choices only to users with configuration rights. Selecting
+an option edits that setting and the existing save flow persists the value.
+Changing the monitored channel also requires execution rights and keeps the
+existing credential slot.
+
 New server connections grant only `chat.read`; sending requires separate policy.
 See [the connection flow](extension-authorization.md#connect-a-trusted-server-account)
 for trust, migration and disconnect behavior.

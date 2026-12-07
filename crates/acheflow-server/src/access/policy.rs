@@ -51,6 +51,7 @@ impl Principal {
         if !self.allows(P::ExtensionsConfigure) {
             for provider in &mut snapshot.server_providers {
                 provider.account_id = None;
+                provider.setting_options.clear();
             }
             snapshot
                 .client_executors

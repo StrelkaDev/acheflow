@@ -482,7 +482,7 @@ fn ServerProviders() -> Element {
     rsx! {section {class:"panel server-providers",div {class:"panel-heading",div {h2 {{tr("Server integrations")}}p {class:"form-help",{tr("These channels are managed by the server, independently of this client.")}}}}
         div {class:"padded",for provider in providers {
             div {key:"{provider.provider}",class:"server-provider row",strong {"{provider.name}"}
-                span {class:"badge",match provider.state.as_str(){"running"=>"Connected","needs_authorization"=>"Account authorization required","not_authorized"=>"Channel permission required","reconnecting"=>"Reconnecting","failed"=>"Unavailable","stopped"=>"Stopped",_=>"Connecting"}}
+                span {class:"badge",match provider.state.as_str(){"running"=>"Connected","needs_authorization"=>"Account authorization required","not_authorized"=>"Channel permission required","channel_mismatch"=>"Reconnect to select the account channel","reconnecting"=>"Reconnecting","failed"=>"Unavailable","stopped"=>"Stopped",_=>"Connecting"}}
                 if let Some(channel)=provider.channel_id {span {class:"form-help",{trf("Channel: {0}", &[&channel])}}}
             }
         }}

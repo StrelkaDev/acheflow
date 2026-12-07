@@ -55,7 +55,7 @@ impl Registration<'_> {
         channel: &Value,
     ) -> Result<(), String> {
         if channel["id"].as_str() != Some(spec.binding.channel_id.as_str()) {
-            return Err("Provider channel does not match its server binding.".into());
+            return Err("provider_channel_mismatch".into());
         }
         let capabilities: BTreeSet<Capability> = channel["capabilities"]
             .as_array()
@@ -118,6 +118,23 @@ impl Registration<'_> {
                 )?,
                 Some("channel") if effect["reset"] == true => self.withdraw(),
                 Some("channel") => self.channel(runtime, spec, &effect["channel"]).await?,
+                Some("panel") => {
+                    if let Some(host) = self.bridge.host.upgrade()
+                        && let Some(provider) = host.provider(&self.bridge.provider)
+                        && let Ok(panel) = serde_json::from_value::<
+                            acheflow_extension_api::ExtensionPanel,
+                        >(effect["panel"].clone())
+                        && panel.extension_id == self.bridge.provider
+                    {
+                        host.providers.set_setting_options(
+                            &self.bridge.provider,
+                            &self.bridge.actor.id,
+                            panel,
+                            &provider.manifest,
+                        );
+                    }
+                }
+
                 _ => {}
             }
         }
@@ -138,7 +155,10 @@ pub(super) async fn run(
         active: false,
     };
     let mut output = runtime
-        .turn(json!({"type":"start"}), crate::control::now_ms())
+        .turn(
+            json!({"type":"start","channel_id":spec.binding.channel_id}),
+            crate::control::now_ms(),
+        )
         .await?;
     let mut tick = 0;
     loop {

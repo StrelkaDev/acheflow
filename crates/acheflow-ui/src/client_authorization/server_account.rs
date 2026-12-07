@@ -2,6 +2,7 @@
 use super::*;
 use crate::localization::{tr, tr_text, trf};
 use crate::{server_access, server_settings::ActionButton};
+use acheflow_extension_api::integration::ServerChannel;
 use acheflow_media_api::{
     access::Permission as P, server_provider::*, server_workspace::WorkspaceState,
 };
@@ -11,11 +12,11 @@ pub(super) fn ServerAccount(
     id: String,
     #[props(default)] on_saved: Callback<()>,
     #[props(default = true)] offer_authorization: bool,
+    #[props(default = rsx! {})] live_settings: Element,
 ) -> Element {
     let client = use_context::<crate::control_client::ControlClient>();
     let sessions = use_context::<Signal<Sessions>>();
-    let mut expanded = use_signal(|| false);
-    let mut channel = use_signal(String::new);
+    let mut channel = use_signal(|| None::<String>);
     let mut trusted = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut message = use_signal(String::new);
@@ -38,9 +39,8 @@ pub(super) fn ServerAccount(
     });
     use_effect(move || {
         let _ = scope();
-        expanded.set(false);
         trusted.set(false);
-        channel.set(String::new());
+        channel.set(None);
         message.set(String::new());
         error.set(String::new());
         busy.set(false);
@@ -49,15 +49,97 @@ pub(super) fn ServerAccount(
     let can_execute = server_access::allows(P::ExtensionsRun);
     let owner = scope();
     let key = (owner.0.clone(), owner.1.clone(), id.clone());
-    let account = sessions
-        .read()
-        .get(&key)
-        .and_then(|s| s.credential_revision().map(|_| s.account_id()));
-    let binding = client.project.read().server_integrations.get(&id).cloned();
-    let saved_channel = binding
+    let catalog = try_consume_context::<Rc<ClientCatalog>>();
+    let manifest = catalog
         .as_ref()
-        .filter(|binding| account.as_deref() == Some(binding.account_id.as_str()))
-        .map(|binding| binding.channel_id.clone());
+        .and_then(|catalog| catalog.installed.get(&id))
+        .map(|installed| &installed.manifest);
+    let selection =
+        manifest.map_or_else(ServerChannel::default, |manifest| manifest.server_channel());
+    let channel_setting = selection
+        .setting_id()
+        .and_then(|id| manifest?.settings.iter().find(|setting| setting.id == id));
+    let target_hint = manifest
+        .and_then(|manifest| manifest.chat_presentation.as_ref())
+        .map_or_else(String::new, |presentation| {
+            tr_text(&presentation.server_channel_hint)
+        });
+    let label = channel_setting.map_or_else(
+        || tr("Shared chat channel ID").to_owned(),
+        |setting| tr_text(&setting.label),
+    );
+    let help = channel_setting.map_or_else(
+        || tr("Use the exact channel ID shown by the extension.").to_owned(),
+        |setting| tr_text(&setting.help),
+    );
+    let authorized = sessions.read().get(&key).and_then(|session| {
+        session.credential_revision()?;
+        Some((
+            session.account_id(),
+            session.server_channel_id().map(str::to_owned),
+        ))
+    });
+    let binding = client.project.read().server_integrations.get(&id).cloned();
+    let default_channel = binding
+        .as_ref()
+        .filter(|binding| {
+            authorized
+                .as_ref()
+                .is_some_and(|(account, _)| account == &binding.account_id)
+        })
+        .map(|binding| binding.channel_id.clone())
+        .or_else(|| {
+            selection
+                .setting_id()
+                .and_then(|id| owner.2.get(id).cloned())
+        })
+        .unwrap_or_default();
+    let auto_channel = matches!(&selection, ServerChannel::Authorized { .. });
+    let change_monitored_channel = !matches!(
+        &selection,
+        ServerChannel::Authorized {
+            allow_override: false
+        }
+    );
+    let channel_override = matches!(
+        &selection,
+        ServerChannel::Authorized {
+            allow_override: true
+        }
+    );
+    let owned_channel = authorized
+        .as_ref()
+        .and_then(|(_, channel)| channel.as_deref())
+        .unwrap_or_default();
+    let default_channel = if channel_override && default_channel == owned_channel {
+        String::new()
+    } else {
+        default_channel
+    };
+    let selected = match &selection {
+        ServerChannel::Authorized {
+            allow_override: false,
+        } => owned_channel.to_owned(),
+        _ => channel.read().clone().unwrap_or(default_channel),
+    };
+    let has_owned_channel = !owned_channel.is_empty();
+    let current = binding.map(|binding| {
+        let override_for = |channel_id: &str| {
+            if channel_override && binding.authorized_channel_id.as_deref() == Some(channel_id) {
+                String::new()
+            } else {
+                channel_id.to_owned()
+            }
+        };
+        let saved_target = override_for(&binding.channel_id);
+        let target = channel
+            .read()
+            .clone()
+            .unwrap_or_else(|| saved_target.clone());
+        let target_change = (change_monitored_channel && target.trim() != saved_target)
+            .then(|| target.trim().to_owned());
+        (binding, target, target_change)
+    });
     let storage_unavailable = super::server_settings::provider_state(client, &id).as_deref()
         == Some("storage_unavailable");
     let channels: Vec<_> = client
@@ -74,6 +156,7 @@ pub(super) fn ServerAccount(
         .unwrap_or_default();
     let connect = {
         let id = id.clone();
+        let selected = selected.trim().to_owned();
         move |_: ()| {
             if *busy.peek() || !*trusted.peek() {
                 return;
@@ -99,7 +182,9 @@ pub(super) fn ServerAccount(
                 }
             };
             let target = crate::media::server_url(&client.project.peek(), "/api/access");
-            let selected = channel.peek().trim().to_owned();
+            let selected = selected.clone();
+            let mut config = actor.2.clone();
+            selection.apply_setting(&selected, &mut config);
             let id = id.clone();
             busy.set(true);
             error.set(String::new());
@@ -113,7 +198,7 @@ pub(super) fn ServerAccount(
                 if workspace.summary.as_ref().map(|w| &w.id) != Some(&actor.0) { return Err("Open the shared server workspace first.".into()); }
                 if *scope.peek() != actor || sessions.peek().get(&(actor.0.clone(),actor.1.clone(),id.clone())).and_then(|s|s.credential_revision()) != source { return Err("The account or server changed. Try again.".into()); }
                 server_access::decode::<ServerAccountConnected>(server_access::request(reqwest::Method::POST,&format!("{target}/server-accounts/{id}"))?
-                    .json(&ConnectServerAccount { workspace_id:actor.0.clone(),expected_revision:workspace.revision,trust_server:true,expected_account:credentials.account_id,channel_id:selected,config:actor.2.clone(),credentials:credentials.secrets })
+                    .json(&ConnectServerAccount { workspace_id:actor.0.clone(),expected_revision:workspace.revision,trust_server:true,expected_account:credentials.account_id,channel_id:selected,config,credentials:credentials.secrets })
                     .timeout(std::time::Duration::from_secs(40)).send().await.map_err(|_| "Connection could not finish. Check the server integration status before retrying.")?).await
             }.await;
                 if *scope.peek() != actor {
@@ -139,7 +224,11 @@ pub(super) fn ServerAccount(
     };
     let configure = Callback::new({
         let id = id.clone();
-        move |(enabled, saved_config): (bool, Option<BTreeMap<String, String>>)| {
+        move |(enabled, saved_config, channel_id): (
+            bool,
+            Option<BTreeMap<String, String>>,
+            Option<String>,
+        )| {
             if *busy.peek() {
                 return;
             }
@@ -167,6 +256,7 @@ pub(super) fn ServerAccount(
                             workspace_id: actor.0.clone(),
                             expected_revision: workspace.revision,
                             enabled,
+                            channel_id,
                             config: saved_config.clone().unwrap_or_else(|| actor.2.clone()),
                         })
                         .timeout(std::time::Duration::from_secs(15))
@@ -238,39 +328,77 @@ pub(super) fn ServerAccount(
         return rsx! {};
     }
     rsx! {section {class:"server-account-connect",
-        if offer_authorization {h4 {{tr("Save server authorization")}}
-        if !expanded() {
-            p {class:"form-help",{tr("Save this independently authorized account on the server to collect shared chat.")}}
-            if account.is_none() {p {class:"form-help",{tr("Sign in to the server account above, then save it here.")}}}
-            ActionButton {id:"server-account-review",class:"access-text-button",disabled:busy() || !can_execute || account.is_none(),expanded:Some(false),onclick:move |_|{
-                channel.set(saved_channel.clone().unwrap_or_default());
-                expanded.set(true);
-            },if binding.is_some() {{tr("Review renewed authorization…")}}else{{tr("Connect this account to the server…")}}}
-        }
-        if expanded() {
-        p {class:"form-help",{tr("The server will verify and store a copy of your account credentials, including refresh tokens and application secrets needed for renewal. Its administrator can access them. Only connect to a server you trust.")}}
-        if let Some(account)=account {p {class:"form-help",{trf("Selected server account: {0}", &[&account])}}
-            label {class:"field",span {{tr("Shared chat channel ID")}}input {r#type:"text",maxlength:128,value:channel(),disabled:busy(),oninput:move|e|channel.set(e.value())}}
-            if !channels.is_empty() {div {class:"row",for (value,label) in channels {ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|channel.set(value.clone()),"{label}"}}}}
-            p {class:"form-help",{tr("Use the exact channel ID shown by the extension. Only chat reading is granted to the server; sending and moderation require separate permission.")}}
-            ActionButton {id:"server-account-trust",class:if trusted(){"access-permission selected"}else{"access-permission"},pressed:Some(trusted()),disabled:busy(),onclick:move |_|trusted.set(!trusted()),span {class:"access-check",if trusted(){"✓"}}span {{tr("I trust this server to store and use this account.")}}}
-            ActionButton {id:"server-account-submit",class:"primary",disabled:busy() || !trusted() || channel.read().trim().is_empty(),onclick:connect,if busy(){{tr("Checking account…")}}else{{tr("Connect account to server")}}}
-        } else {p {class:"form-help",{tr("Sign in to the server account above, then save it here.")}}}
-        ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{expanded.set(false);trusted.set(false);},{tr("Cancel")}}
-        }
-        }
-        if let Some(binding)=binding {div {class:"server-account-current",h3{{tr("Collection")}}p {class:"form-help",{trf("{0} · Channel {1}", &[&binding.account_id, &binding.channel_id])}}
-            div{class:"extension-action-row",
-                if storage_unavailable && binding.enabled && can_execute {
-                    ActionButton {class:"primary",disabled:busy(),onclick:{
-                        let config = binding.config.clone();
-                        move |_| configure.call((true, Some(config.clone())))
-                    },{tr("Retry saved account")}}
+        if offer_authorization {
+            if authorized.is_some() {
+                section {class:"server-setup-step server-account-finish",
+                    h3 {{tr("2. Channel to monitor")}}
+                    if channel_override {
+                        label {class:"field",span {{tr(if has_owned_channel {"Other channel (optional)"} else {"Channel ID"})}}
+                            input {r#type:"text",maxlength:128,value:selected.clone(),disabled:busy(),oninput:move|event|channel.set(Some(event.value()))}
+                        }
+                        if has_owned_channel {
+                            p {class:"form-help",{tr("Leave blank to follow the bot’s channel.")}}
+                        } else {
+                            p {class:"form-help",{tr("This account has no available channel. Enter the channel the bot should follow.")}}
+                        }
+                        if !target_hint.is_empty() {p {class:"form-help","{target_hint}"}}
+                    } else if auto_channel {
+                        if selected.is_empty() {
+                            p {class:"field-error",role:"alert",{tr("The platform did not return the authorized channel.")}}
+                        } else {
+                            p {class:"form-help",{tr("The authorized channel was selected automatically.")}}
+                        }
+                    } else {
+                        label {class:"field",span {"{label}"}
+                            input {r#type:"text",maxlength:128,value:selected.clone(),disabled:busy(),oninput:move|event|channel.set(Some(event.value()))}
+                        }
+                        if !help.is_empty() {p {class:"form-help","{help}"}}
+                        if !channels.is_empty() {div {class:"row",for (value,label) in channels {
+                            ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|channel.set(Some(value.clone())),"{label}"}
+                        }}}
+                    }
+                    p {class:"form-help",{tr("The server will store the credentials needed to collect chat and renew the connection.")}}
+                    ActionButton {id:"server-account-trust",class:if trusted(){"access-permission selected"}else{"access-permission"},pressed:Some(trusted()),disabled:busy(),onclick:move |_|trusted.toggle(),span {class:"access-check",if trusted(){"✓"}}span {{tr("I trust this server to store and use this account.")}}}
+                    ActionButton {id:"server-account-submit",class:"primary",disabled:busy() || !can_execute || !trusted() || (selected.trim().is_empty() && (!channel_override || !has_owned_channel)),onclick:connect,if busy(){{tr("Checking account…")}}else{{tr("Connect account to server")}}}
                 }
-                ActionButton{class:if storage_unavailable {"access-text-button"}else{"primary"},disabled:busy(),onclick:move |_|configure.call((binding.enabled,None)),{tr("Save settings")}}
-                ActionButton{disabled:busy()||!can_execute,onclick:move |_|configure.call((!binding.enabled,None)),if binding.enabled{{tr("Stop collecting")}}else{{tr("Start collecting")}}}
-                ActionButton {class:"access-text-button",disabled:busy()||!can_execute,onclick:disconnect,{tr("Disconnect server account")}}
-            }}}
+            } else {
+                section {class:"server-setup-step",
+                    h3 {{tr("2. Channel to monitor")}}
+                    p {class:"form-help",{tr("Sign in to the bot account to choose a channel.")}}
+                }
+            }
+        }
+        if let Some((binding, target, target_change)) = current && !offer_authorization {
+            section {class:"server-setup-step server-account-current",
+                h3 {{tr("2. Channel to monitor")}}
+                if change_monitored_channel && can_execute {
+                    p {class:"form-help",{trf("Monitored channel: {0}", &[&binding.channel_id])}}
+                    label {class:"field",span {{tr(if channel_override {"Other channel (optional)"} else {"Monitored channel ID"})}}
+                        input {r#type:"text",maxlength:128,value:target,disabled:busy(),oninput:move|event|channel.set(Some(event.value()))}
+                    }
+                    if channel_override {
+                        p {class:"form-help",{tr("Leave blank to follow the bot’s channel.")}}
+                        if !target_hint.is_empty() {p {class:"form-help","{target_hint}"}}
+                    }
+                } else {
+                    p {class:"form-help",{trf("Monitored channel: {0}", &[&binding.channel_id])}}
+                }
+                {live_settings}
+                div{class:"extension-action-row",
+                    if storage_unavailable && binding.enabled && can_execute {
+                        ActionButton {class:"primary",disabled:busy(),onclick:{
+                            let config = binding.config.clone();
+                            move |_| configure.call((true, Some(config.clone()), None))
+                        },{tr("Retry saved account")}}
+                    }
+                    ActionButton {class:if storage_unavailable {"access-text-button"}else{"primary"},
+                        disabled:busy() || (!channel_override && target_change.as_ref().is_some_and(|id| id.is_empty())),
+                        onclick:move |_|configure.call((binding.enabled,None,target_change.clone())),{tr("Save settings")}}
+                    ActionButton {disabled:busy()||!can_execute,onclick:move |_|configure.call((!binding.enabled,None,None)),if binding.enabled{{tr("Stop collecting")}}else{{tr("Start collecting")}}}
+                    ActionButton {class:"access-text-button",disabled:busy()||!can_execute,onclick:disconnect,{tr("Disconnect server account")}}
+                }
+            }
+        }
         if !message.read().is_empty() {p {class:"form-help",role:"status",{tr_text(message())}}}
         if !error.read().is_empty() {p {class:"field-error",role:"alert",{tr_text(error())}}}
     }}
@@ -322,9 +450,18 @@ mod interaction_tests {
     struct Harness {
         access: Cell<Option<server_access::AccessState>>,
         bound: bool,
+        signed_out: bool,
+        russian: bool,
     }
     fn app() -> Element {
         let harness = use_context::<Rc<Harness>>();
+        let language = if harness.russian {
+            crate::localization::Language::Ru
+        } else {
+            crate::localization::Language::En
+        };
+        let language = use_memo(move || language);
+        use_context_provider(|| language);
         let project = use_signal(|| {
             let mut p = crate::project::Workspace {
                 id: "workspace".into(),
@@ -341,6 +478,7 @@ mod interaction_tests {
                     ServerIntegration {
                         account_id: "123".into(),
                         channel_id: "saved-channel".into(),
+                        authorized_channel_id: None,
                         ..Default::default()
                     },
                 );
@@ -391,10 +529,17 @@ mod interaction_tests {
             request_generation: use_signal(|| 0),
         };
         use_context_provider(|| client);
+        let catalog = use_context_provider(|| {
+            Rc::new(ClientCatalog::discover_server_at(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions"),
+            ))
+        });
         let sessions: Signal<Sessions> = use_signal(|| {
-            let catalog = acheflow_client::catalog::ClientCatalog::bundled();
+            if harness.signed_out {
+                return Sessions::new();
+            }
             let installed = &catalog.installed["vklive"];
-            let mut session = LocalSession::new(
+            let mut session = LocalSession::new_server_authorization(
                 installed.manifest.clone(),
                 &installed.module,
                 BTreeMap::new(),
@@ -411,7 +556,7 @@ mod interaction_tests {
                     1,
                 )
                 .unwrap();
-            session.step(json!({"type":"local_http","id":"auth:validate","status":200,"payload":{"data":{"user":{"id":123}}}}),&json!({"browser":false}),2).unwrap();
+            session.step(json!({"type":"local_http","id":"auth:validate","status":200,"payload":{"data":{"user":{"id":123},"channel":{"url":"bot-channel"}}}}),&json!({"browser":false}),2).unwrap();
             BTreeMap::from([(
                 (
                     "workspace".into(),
@@ -422,7 +567,11 @@ mod interaction_tests {
             )])
         });
         use_context_provider(|| sessions);
-        rsx! {ServerAccount {id:"vklive"}}
+        if harness.russian && harness.signed_out {
+            rsx! {ClientAuthorization {id:"vklive", name:"VK Video Live", server:true}}
+        } else {
+            rsx! {ServerAccount {id:"vklive"}}
+        }
     }
     fn settle(doc: &mut DioxusDocument) {
         for _ in 0..40 {
@@ -458,6 +607,68 @@ mod interaction_tests {
         settle(doc);
     }
     #[tokio::test]
+    async fn signed_out_card_shows_the_sign_in_hint_without_save_controls() {
+        let harness = Rc::new(Harness {
+            signed_out: true,
+            ..Default::default()
+        });
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(app).with_root_context(harness),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        settle(&mut doc);
+        let document = doc.inner.borrow();
+        assert!(
+            document
+                .query_selector("#server-account-submit")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            document
+                .root_element()
+                .outer_html()
+                .contains("Sign in to the bot account to choose a channel.")
+        );
+    }
+
+    #[tokio::test]
+    async fn both_setup_steps_and_the_channel_hints_render_in_russian() {
+        for signed_out in [true, false] {
+            let harness = Rc::new(Harness {
+                signed_out,
+                russian: true,
+                ..Default::default()
+            });
+            let mut doc = DioxusDocument::new(
+                VirtualDom::new(app).with_root_context(harness),
+                DocumentConfig::default(),
+            );
+            doc.initial_build();
+            settle(&mut doc);
+            let dom = doc.inner.borrow();
+            let text = dom.root_element().outer_html();
+            assert!(text.contains("2. Канал для наблюдения"));
+            if signed_out {
+                assert!(text.contains("1. Аккаунт бота"));
+                assert!(text.contains("Войдите в аккаунт бота, чтобы выбрать канал."));
+                assert!(
+                    dom.query_selector("#server-account-submit")
+                        .unwrap()
+                        .is_none()
+                );
+            } else {
+                assert!(text.contains("Оставьте поле пустым, чтобы следить за каналом бота."));
+                assert!(text.contains(
+                    "Укажите часть адреса канала VK Видео Live после последней косой черты."
+                ));
+                assert!(text.contains("Подключить аккаунт к серверу"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn reauthorization_prefills_the_existing_channel_but_still_requires_trust() {
         let harness = Rc::new(Harness {
             bound: true,
@@ -469,7 +680,6 @@ mod interaction_tests {
         );
         doc.initial_build();
         settle(&mut doc);
-        activate(&mut doc, "#server-account-review");
         let matches = |doc: &DioxusDocument, selector| {
             doc.inner
                 .borrow()
@@ -484,7 +694,7 @@ mod interaction_tests {
     }
 
     #[tokio::test]
-    async fn copying_requires_review_channel_and_explicit_trust_and_never_renders_credentials() {
+    async fn authorized_channel_is_the_default_and_still_requires_explicit_trust() {
         let harness = Rc::new(Harness::default());
         let mut doc = DioxusDocument::new(
             VirtualDom::new(app).with_root_context(harness.clone()),
@@ -495,17 +705,9 @@ mod interaction_tests {
         assert!(
             doc.inner
                 .borrow()
-                .query_selector("#server-account-submit")
-                .unwrap()
-                .is_none()
-        );
-        activate(&mut doc, "#server-account-review");
-        assert!(
-            doc.inner
-                .borrow()
                 .root_element()
                 .outer_html()
-                .contains("administrator can access")
+                .contains("2. Channel to monitor")
         );
         assert!(
             doc.inner
@@ -514,7 +716,13 @@ mod interaction_tests {
                 .unwrap()
                 .is_some()
         );
-        activate(&mut doc, ".server-account-connect .row button");
+        assert!(
+            doc.inner
+                .borrow()
+                .query_selector(".server-account-finish input[value='']")
+                .unwrap()
+                .is_some()
+        );
         assert!(
             doc.inner
                 .borrow()
