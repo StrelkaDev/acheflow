@@ -22,6 +22,13 @@ work is a Git task; do not restart implementation or a full feature workflow.
 - Load only skills applicable to the current action. Read a skill once per chat
   and reuse it; do not follow its references or adjacent skills without a concrete
   need. A Git task does not itself require a new spec, plan, ADR or runtime review.
+- Resume planned work from the relevant roadmap section and current checks. Load
+  a separate planning, specification or exploration skill only when a new
+  outcome, design decision or unfamiliar code path requires it.
+- For sustained work, use the [context budget skill](.agents/skills/context-budget/SKILL.md).
+  Review the remaining scope around 30 tool calls and close the phase around 50.
+  Use the [session token audit skill](.agents/skills/session-token-audit/SKILL.md)
+  when asked to investigate token use.
 - Use Repowise for code understanding and impact analysis. Reuse a current review;
   request additional risk/history analysis only to resolve a specific uncertainty.
 - Start with targeted searches and file sections. Summarize large logs locally;
