@@ -22,8 +22,6 @@ h2 { font-size: 15px; } h3 { font-size: 15px; }
 .sidebar-workspaces { margin: 14px 0 24px; }
 .workspace-icon, .avatar { border: 1px solid #384152; border-radius: 6px; background: #252d3b; padding: 6px 9px; font-size: 12px; }
 .sidebar-mode { margin: 0 0 12px; }
-.broadcast-mode-buttons { display:flex; gap:4px; }
-.broadcast-mode-buttons button { flex:1 1 auto; min-width:0; padding:7px 4px; font-size:11px; overflow-wrap:anywhere; }
 .sidebar-mode .form-help { margin: 5px 0 0; }
 
 nav { display: flex; flex-direction: column; gap: 6px; }
@@ -564,6 +562,9 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
 .chat-origin { color:#919cad; display:inline-flex; align-self:center; }
 .chat-compose { display:flex; flex-direction:column; gap:10px; padding:16px; border-top:1px solid #252c38; }
 .chat-compose input { flex:1; min-width:0; }
+.team-chat-compose { display:flex; flex-direction:column; align-items:start; gap:8px; margin-bottom:12px; }
+.team-chat-compose label { width:100%; }
+.team-chat-compose textarea { font:inherit; background:#0f1620; border:1px solid #354155; color:#e4eaf4; border-radius:6px; padding:11px 13px; resize:vertical; }
 .poll-result, .audience-row { padding:16px 20px; border-top:1px solid #252c38; }
 .audience-row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; }
 .audience-row p { flex-basis:100%; }
@@ -801,3 +802,5 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
 .platform-preview-frame { width:100%; height:clamp(200px, 42vh, 480px); background:#090e16; }
 .platform-preview a { display:inline-block; margin:8px 0; color:var(--accent-text); }
 .relay-monitor-preview .preview-source-picker { padding:0 0 16px; }
+
+.relay-monitor.single-preview { grid-template-columns:minmax(0, 1fr); }

@@ -42,6 +42,8 @@ pub struct ControlSnapshot {
     pub client_capabilities: Vec<acheflow_extension_api::client_execution::CapabilityGrant>,
     #[serde(default)]
     pub client_executors: Vec<acheflow_extension_api::client_execution::ExecutorStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat_senders: Vec<ChatSender>,
     #[serde(default)]
     pub extension_settings: std::collections::BTreeMap<String, crate::workspace::ExtensionSettings>,
     pub panels: Vec<acheflow_extension_api::ExtensionPanel>,
@@ -59,6 +61,37 @@ pub struct ControlSnapshot {
     pub interactions: Vec<acheflow_extension_api::integration::Interaction>,
     pub scenes: Vec<Scene>,
 }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSenderRef {
+    pub client_id: String,
+    pub generation: u64,
+    pub connection_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RemoteChatRoute>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteChatRoute {
+    pub server_id: String,
+    pub coordinator_id: String,
+    pub coordinator_epoch: String,
+    pub node_epoch: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ChatSender {
+    pub target: String,
+    pub account_id: String,
+    pub server_owned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    pub sender: ChatSenderRef,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ControlAction {
@@ -81,6 +114,11 @@ pub enum ControlAction {
     },
     SendChat {
         targets: Vec<String>,
+        text: String,
+    },
+    SendChatAs {
+        target: String,
+        sender: ChatSenderRef,
         text: String,
     },
     CreatePoll {

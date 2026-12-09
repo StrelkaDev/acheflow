@@ -23,6 +23,8 @@ pub enum Permission {
     ServerConfigure,
     ServerLogsRead,
     ServerChatSend,
+    TeamChatRead,
+    TeamChatSend,
 }
 impl Permission {
     pub const AUDIO_MONITORING: [Self; 2] = [Self::StudioView, Self::AudioMonitor];
@@ -46,7 +48,7 @@ impl Permission {
         Self::ExtensionsRun,
     ];
 
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::StudioView,
         Self::InteractiveView,
         Self::ChatRead,
@@ -65,6 +67,8 @@ impl Permission {
         Self::ServerConfigure,
         Self::ServerLogsRead,
         Self::ServerChatSend,
+        Self::TeamChatRead,
+        Self::TeamChatSend,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -86,6 +90,8 @@ impl Permission {
             Self::ServerConfigure => "Configure server",
             Self::ServerLogsRead => "Read server logs",
             Self::ServerChatSend => "Send chat as the server",
+            Self::TeamChatRead => "Read team chat",
+            Self::TeamChatSend => "Send team chat",
         }
     }
 }

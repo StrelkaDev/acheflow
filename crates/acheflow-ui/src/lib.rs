@@ -22,6 +22,7 @@ mod media;
 mod microphone_sources;
 #[cfg(target_arch = "wasm32")]
 mod mobile_input;
+mod moderation;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_activation;
 #[cfg(not(target_arch = "wasm32"))]

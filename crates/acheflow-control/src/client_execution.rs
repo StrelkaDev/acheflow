@@ -36,7 +36,7 @@ struct Pending {
 }
 #[derive(Default)]
 pub struct ExecutionRegistry {
-    policies: BTreeMap<String, Vec<CapabilityGrant>>,
+    policies: BTreeMap<String, ChannelPolicies>,
     clients: BTreeMap<(String, String), Registration>,
     instructions: BTreeMap<(String, String), Pending>,
     next_lease: u64,
@@ -69,14 +69,41 @@ pub fn channel_policy(
     )
 }
 
+#[derive(Default)]
+struct ChannelPolicies {
+    local: Vec<CapabilityGrant>,
+    shared: Option<Vec<CapabilityGrant>>,
+}
+
+pub fn effective_channel_policy(
+    local: &[CapabilityGrant],
+    shared: Option<&[CapabilityGrant]>,
+    provider: &str,
+    account_id: &str,
+    channel_id: &str,
+) -> Option<BTreeSet<Capability>> {
+    let local = channel_policy(local, provider, account_id, channel_id);
+    let Some(shared) = shared else { return local; };
+    let mut allowed = channel_policy(shared, provider, account_id, channel_id).unwrap_or_default();
+    if let Some(local) = local {
+        allowed.retain(|capability| local.contains(capability));
+    }
+    Some(allowed)
+}
+
 fn granted(
     connection: &Connection,
-    policy: &[CapabilityGrant],
+    policy: &ChannelPolicies,
     server_owned: bool,
 ) -> Option<Connection> {
     let mut result = connection.clone();
-    match channel_policy(
-        policy,
+    if !server_owned && channel_policy(
+        &policy.local, &connection.provider, &connection.account_id, &connection.channel_id,
+    ).is_none() {
+        return None;
+    }
+    match effective_channel_policy(
+        &policy.local, policy.shared.as_deref(),
         &connection.provider,
         &connection.account_id,
         &connection.channel_id,
@@ -84,10 +111,17 @@ fn granted(
         Some(allowed) => result
             .capabilities
             .retain(|capability| allowed.contains(capability)),
-        None if !server_owned => return None,
         None => {}
     }
     (!result.capabilities.is_empty()).then_some(result)
+}
+fn conflicts(left: &Connection, right: &Connection) -> bool {
+    left.provider == right.provider
+        && left.channel_id == right.channel_id
+        && (left.account_id == right.account_id
+            || [Capability::ChatRead, Capability::AudienceRead].iter().any(|capability| {
+                left.capabilities.contains(capability) && right.capabilities.contains(capability)
+            }))
 }
 fn valid_action(action: &ClientAction) -> bool {
     match action {
@@ -152,23 +186,36 @@ impl ExecutionRegistry {
         policy: Vec<CapabilityGrant>,
         now: u64,
     ) -> Result<(), String> {
-        if !identity(workspace)
-            || policy.len() > 64
-            || policy.iter().any(|p| {
-                !valid_provider_id(&p.provider)
-                    || !identity(&p.account_id)
-                    || !identity(&p.channel_id)
+        self.set_channel_policies(workspace, policy, None, now)
+    }
+
+    pub fn set_channel_policies(
+        &mut self,
+        workspace: &str,
+        local: Vec<CapabilityGrant>,
+        shared: Option<Vec<CapabilityGrant>>,
+        now: u64,
+    ) -> Result<(), String> {
+        let valid = |grants: &[CapabilityGrant]| {
+            grants.len() <= 64 && grants.iter().all(|grant| {
+                valid_provider_id(&grant.provider)
+                    && identity(&grant.account_id)
+                    && identity(&grant.channel_id)
             })
-        {
+        };
+        if !identity(workspace) || !valid(&local) || shared.as_deref().is_some_and(|grants| !valid(grants)) {
             return Err("invalid_argument: capability policy".into());
         }
+        let policy = ChannelPolicies { local, shared };
         if !self.policies.contains_key(workspace) && self.policies.len() >= MAX_WORKSPACES {
             return Err("unavailable: workspace policy limit".into());
         }
         for ((owner, _), registration) in &mut self.clients {
             if owner == workspace {
+                // A policy refresh may revoke capabilities. Newly allowed work
+                // needs a new generation checked against the current collector.
                 registration.status.connections = registration
-                    .requested
+                    .status
                     .connections
                     .iter()
                     .filter_map(|c| granted(c, &policy, registration.server_owned))
@@ -238,11 +285,8 @@ impl ExecutionRegistry {
         {
             return Err("unavailable: active client registration limit".into());
         }
-        let policy = self
-            .policies
-            .get(workspace)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let default = ChannelPolicies::default();
+        let policy = self.policies.get(workspace).unwrap_or(&default);
         let connections: Vec<_> = request
             .connections
             .iter()
@@ -251,10 +295,10 @@ impl ExecutionRegistry {
         if connections.is_empty() {
             return Err("forbidden: no authorized client capabilities".into());
         }
-        let mut channels = BTreeSet::new();
         if connections
             .iter()
-            .any(|c| !channels.insert((&c.provider, &c.channel_id)))
+            .enumerate()
+            .any(|(index, connection)| connections[..index].iter().any(|old| conflicts(old, connection)))
             || self.clients.iter().any(|((owner, other), r)| {
                 owner == workspace
                     && other != actor
@@ -262,7 +306,7 @@ impl ExecutionRegistry {
                     && r.status.connections.iter().any(|old| {
                         connections
                             .iter()
-                            .any(|c| c.provider == old.provider && c.channel_id == old.channel_id)
+                            .any(|c| conflicts(old, c))
                     })
             })
         {
@@ -493,6 +537,19 @@ impl ExecutionRegistry {
         receipt: ExecutionReceipt,
         now: u64,
     ) -> Result<(), String> {
+        self.report_with(workspace, actor, generation, receipt, now, |_, _| Ok(()))
+    }
+
+    /// Accept the receipt only after the caller has recorded the validated result.
+    pub fn report_with(
+        &mut self,
+        workspace: &str,
+        actor: &str,
+        generation: u64,
+        receipt: ExecutionReceipt,
+        now: u64,
+        record: impl FnOnce(&Instruction, &ExecutionReceipt) -> Result<(), String>,
+    ) -> Result<(), String> {
         self.maintain(now);
         self.current(workspace, actor, generation)?;
         if receipt
@@ -522,6 +579,7 @@ impl ExecutionRegistry {
         if pending.instruction.state != InstructionState::InFlight {
             return Err("conflict: instruction no longer accepts results".into());
         }
+        record(&pending.instruction, &receipt)?;
         pending.instruction.state = receipt.outcome.into();
         pending.instruction.external_id = receipt.external_id.clone();
         pending.receipt = Some(receipt);

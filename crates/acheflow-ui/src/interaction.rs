@@ -100,16 +100,22 @@ fn date(ms: u64) -> String {
 struct ChatDraft {
     text: Signal<String>,
     targets: Signal<Vec<String>>,
+    sender: Signal<String>,
+    queued: Signal<bool>,
     personal_pending: Signal<Option<personal_chat::PendingSend>>,
 }
 
 pub fn use_chat_draft(project: Signal<crate::project::Workspace>) {
     let mut text = use_signal(String::new);
     let mut targets = use_signal(Vec::new);
+    let mut sender = use_signal(String::new);
+    let mut queued = use_signal(|| false);
     let mut personal_pending = use_signal(|| None);
     use_context_provider(|| ChatDraft {
         text,
         targets,
+        sender,
+        queued,
         personal_pending,
     });
     let access = try_consume_context::<crate::server_access::AccessState>();
@@ -130,6 +136,8 @@ pub fn use_chat_draft(project: Signal<crate::project::Workspace>) {
         let _ = identity();
         text.set(String::new());
         targets.set(Vec::new());
+        sender.set(String::new());
+        queued.set(false);
         personal_pending.set(None);
     });
 }
@@ -178,7 +186,7 @@ pub fn ChatPanel() -> Element {
         .clone()
         .filter(|s| s.workspace_id.as_deref() == Some(client.project.read().id.as_str()))
         .unwrap_or_default();
-    let channels = state
+    let mut channels = state
         .channels
         .iter()
         .filter(|c| {
@@ -188,9 +196,26 @@ pub fn ChatPanel() -> Element {
         })
         .cloned()
         .collect::<Vec<_>>();
+    let mut remote_only = Vec::new();
+    for sender in state.chat_senders.iter().filter(|sender| sender.sender.route.is_some()) {
+        if !channels.iter().any(|channel| channel.key() == sender.target)
+            && let Some((provider, channel)) = sender.target.split_once(':')
+        {
+            channels.push(acheflow_extension_api::integration::Channel {
+                stream_id: None,
+                player_url: None,
+                extension_id: provider.into(),
+                id: channel.into(),
+                label: sender.channel_label.clone().unwrap_or_else(|| sender.target.clone()),
+                capabilities: vec!["chat.send".into()],
+                constraints: Default::default(),
+            });
+            remote_only.push(sender.target.clone());
+        }
+    }
     rsx! {
         section{class:"panel chat-panel",
-            div{class:"panel-heading",h2{{tr("Chat")}}if channels.is_empty(){span{class:"form-help",{tr("No connected channel")}}}}
+            div{class:"panel-heading",h2{{tr("Chat")}}if channels.is_empty() && state.chat.entries.is_empty(){span{class:"form-help",{tr("No connected channel")}}}}
             Notice{}
             if crate::server_access::section_allowed(&[P::ChatRead]) {div{class:"chat-history",role:"log","aria-label":tr("Chat messages"),
                 if state.chat.entries.is_empty(){p{class:"form-help",{tr("Messages will appear when a connected channel receives chat.")}}}
@@ -215,7 +240,7 @@ pub fn ChatPanel() -> Element {
                     }
                 }
             }}
-            if crate::server_access::section_allowed(&[P::ChatSend]) {personal_chat::Composer{channels,text}}
+            if crate::server_access::section_allowed(&[P::ChatSend, P::ServerChatSend]) {personal_chat::Composer{channels,text,senders:state.chat_senders,remote_only}}
         }
     }
 }
@@ -230,7 +255,7 @@ fn delivery_symbol(state: &str) -> &'static str {
 }
 
 #[component]
-pub fn InteractivePage(#[props(default)] relay_mode: bool) -> Element {
+pub fn InteractivePage(#[props(default)] relay_mode: bool, #[props(default)] read_only: bool) -> Element {
     let client = use_context::<ControlClient>();
     let mut channel = use_signal(String::new);
     let mut question = use_signal(String::new);
@@ -253,11 +278,11 @@ pub fn InteractivePage(#[props(default)] relay_mode: bool) -> Element {
         String::new()
     };
     let poll_target = target.clone();
-    let can_manage = crate::server_access::section_allowed(&[P::InteractiveManage]);
+    let can_manage = !read_only && crate::server_access::section_allowed(&[P::InteractiveManage]);
     let can_edit_rules = can_manage && crate::server_access::section_allowed(&[P::ScenesManage]);
     rsx! {
         div{class:"page-heading",div{h1{{tr("Interactive")}}p{if relay_mode {{tr("Polls and viewer activity from connected channels.")}}else{{tr("Polls and viewer interactions with your scenes.")}}}}}
-        Notice{}
+        if !read_only {Notice{}}
         if can_manage {div{class:"interaction-channel",
             crate::live::Choice{label:tr("Channel"),value:target.clone(),choices:std::iter::once("All channels".to_owned()).chain(channels.iter().map(|key|state.channels.iter().find(|c|c.key()==*key).map(|c|c.label.clone()).unwrap_or_else(||key.clone()))).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(channels.iter().cloned()).collect::<Vec<_>>()),change:move |id|channel.set(id)}
             if channels.is_empty(){p{class:"form-help",if relay_mode {{tr("Connect a channel in Extensions to start polls.")}}else{{tr("Connect a channel in Extensions to start polls and configure commands.")}}}}
@@ -282,6 +307,15 @@ pub fn InteractivePage(#[props(default)] relay_mode: bool) -> Element {
                 }
             } else if can_edit_rules {
                 CommandEditor{channel:state.channels.iter().find(|c|c.capabilities.iter().any(|s|s=="chat.send")).map(|c|c.key()).unwrap_or_default()}
+            } else if read_only && !state.interactions.is_empty() {
+                section {class:"panel",
+                    div {class:"panel-heading",h2 {{tr("Interactions")}}}
+                    div {class:"padded",
+                        for interaction in &state.interactions {
+                            p {key:"{interaction.id}","{interaction.label}"}
+                        }
+                    }
+                }
             }
             section{class:"panel",div{class:"panel-heading",h2{{tr("Donations")}}}div{class:"padded",if state.donations.is_empty(){p{class:"form-help",{tr("Incoming donations appear here.")}}}for donation in state.donations.iter().rev(){div{class:"row",strong{"{donation.display_name}"}span{"{money(donation.amount_minor,donation.decimal_places)} {donation.currency}"}span{"{donation.message}"}}}}}
         }
@@ -658,7 +692,7 @@ fn ClientIntegrationCard(id: String, name: String) -> Element {
     }
 }
 
-fn money(amount: u64, places: u8) -> String {
+pub(crate) fn money(amount: u64, places: u8) -> String {
     let scale = 10u64.pow(u32::from(places.min(6)));
     if places == 0 {
         amount.to_string()

@@ -6,6 +6,7 @@ use acheflow_client::direct_action::PlatformHttp;
 use acheflow_extension_api::{client_execution::ExecutionOutcome, integration::Channel};
 use acheflow_media_api::{
     access::Permission as P,
+    control::{ChatSender, ControlAction, ControlRequest},
     direct_action::{AuthorizeDirectAction, DirectActionPermission},
 };
 #[derive(Clone, PartialEq)]
@@ -35,14 +36,25 @@ fn actor(
         }),
     )
 }
+fn sender_key(sender: &ChatSender) -> String {
+    serde_json::to_string(&sender.sender).expect("chat sender identity is serializable")
+}
+
 #[component]
-pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Element {
+pub(super) fn Composer(
+    channels: Vec<Channel>,
+    senders: Vec<ChatSender>,
+    mut text: Signal<String>,
+    #[props(default)] remote_only: Vec<String>,
+) -> Element {
     let client = use_context::<ControlClient>();
     let access = try_consume_context::<server_access::AccessState>();
     let catalog = use_context::<Rc<ClientCatalog>>();
     let sessions = use_context::<Signal<Sessions>>();
     let ChatDraft {
         mut targets,
+        sender: mut selected_sender,
+        mut queued,
         personal_pending: mut pending,
         ..
     } = use_context::<ChatDraft>();
@@ -60,6 +72,56 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
     }));
     let choice = targets.read().first().cloned().unwrap_or_default();
     let channel = channels.iter().find(|c| c.key() == choice).cloned();
+    let can_send_personally = server_access::allows(P::ChatSend) && !remote_only.contains(&choice);
+    let can_use_executors = server_access::allows(P::ServerChatSend);
+    let mut sender_options = Vec::new();
+    if can_send_personally {
+        sender_options.push(("personal".to_owned(), tr("This device").to_owned()));
+    }
+    let selected = selected_sender();
+    let selected = if selected.is_empty() && can_send_personally {
+        "personal".to_owned()
+    } else {
+        selected
+    };
+    let personal = selected == "personal";
+    let mut executor = None;
+    for sender in senders
+        .iter()
+        .filter(|sender| can_use_executors && sender.target == choice)
+    {
+        let key = sender_key(sender);
+        if key == selected {
+            executor = Some(sender.clone());
+        }
+        let host = tr(if sender.server_owned {
+            "Server account"
+        } else {
+            "Client executor"
+        });
+        let label = if sender.sender.route.is_some() {
+            let server = sender
+                .server_name
+                .as_deref()
+                .unwrap_or_else(|| tr("Coordinator"));
+            format!("{} · {host} · {server}", sender.account_id)
+        } else {
+            format!("{} · {host}", sender.account_id)
+        };
+        sender_options.push((key, label));
+    }
+    let missing_sender = !selected.is_empty() && !personal && executor.is_none();
+    let show_sender_picker =
+        can_use_executors && (!senders.is_empty() || missing_sender || !can_send_personally);
+    if !can_send_personally {
+        sender_options.insert(0, (String::new(), tr("Choose a sender").to_owned()));
+    }
+    if missing_sender {
+        sender_options.push((
+            selected.clone(),
+            tr("Selected sender unavailable").to_owned(),
+        ));
+    }
     let owner = actor(client, access);
     let account = channel.as_ref().and_then(|channel| {
         sessions
@@ -80,10 +142,12 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
             .get(&c.extension_id)
             .is_some_and(|i| i.manifest.allows_action("chat.send"))
     });
-    let can_send = server_access::allows(P::ChatSend)
-        && capable
-        && account.is_some()
-        && pending.read().is_none();
+    let can_send = pending.read().is_none()
+        && if personal {
+            can_send_personally && capable && account.is_some()
+        } else {
+            can_use_executors && executor.is_some() && !(client.busy)()
+        };
     let running = pending.read().as_ref().is_some_and(|p| p.running);
     let sender = account
         .as_ref()
@@ -91,7 +155,21 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
         .unwrap_or_else(|| "Not connected on this device".into());
     let send_catalog = catalog.clone();
     rsx! {div{class:"chat-compose personal-chat-compose",
-        div{class:"chat-sender row",span{{tr("Send from this device:")}}strong{"{sender}"}}
+        if show_sender_picker {
+            crate::extension_panel::KeyedPanelSelect {
+                label:tr("Sender").to_owned(), value:selected, options:sender_options,
+                disabled_options:if missing_sender {vec![selected_sender()]} else {vec![]},
+                onselect:move |value:String| {
+                    if !running {
+                        selected_sender.set(value);
+                        queued.set(false);
+                    }
+                },
+            }
+        }
+        if personal || !show_sender_picker && can_send_personally {
+            div{class:"chat-sender row",span{{tr("Send from this device:")}}strong{"{sender}"}}
+        }
         div{class:"chat-targets",role:"group","aria-label":tr("Send message to"),
             for channel in &channels {
                 {
@@ -103,7 +181,7 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
                         key:"{key}",
                         class:if selected {"chat-target selected"} else {"chat-target"},
                         pressed:selected, aria_label:label.clone(), disabled:running,
-                        onclick:move |_|targets.set(vec![key.clone()]),
+                        onclick:move |_|{targets.set(vec![key.clone()]);queued.set(false);},
                         ChatIcon {path}
                         span {class:"chat-target-label","aria-hidden":"true","{label}"}
                     }}
@@ -111,11 +189,19 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
             }
         }
         if channel.is_none() && !choice.is_empty(){p{class:"field-error",{tr("The selected channel disconnected. Choose a connected channel; the draft will not be redirected automatically.")}}}
-        if account.is_none(){p{class:"form-help",{tr("Connect your account in Extensions → Client on this device. The server account is independent.")}}}
-        if !server_access::allows(P::ChatSend){p{class:"form-help",{tr("This device has read-only chat access.")}}}
-        div{class:"chat-compose-input",input{"aria-label":tr("Message"),placeholder:tr("Write a message…"),disabled:!can_send,maxlength:8192,value:"{text}",oninput:move|e|text.set(e.value())}
+        if personal && account.is_none(){p{class:"form-help",{tr("Connect your account in Extensions → Client on this device. The server account is independent.")}}}
+        if missing_sender {p{class:"field-error",{tr("The selected sender is unavailable. Choose a sender to continue.")}}}
+        if !server_access::allows(P::ChatSend) && !can_use_executors {p{class:"form-help",{tr("This device has read-only chat access.")}}}
+        if queued() {p{class:"form-help",role:"status",{tr("Message queued for the selected sender.")}}}
+        div{class:"chat-compose-input",input{"aria-label":tr("Message"),placeholder:tr("Write a message…"),disabled:!can_send,maxlength:8192,value:"{text}",oninput:move|e|{text.set(e.value());queued.set(false);}}
             ActionButton{id:"personal-chat-send",class:"primary",disabled:!can_send||text().trim().is_empty(),onclick:move|_|{
-                if pending.peek().is_some()||!server_access::allows(P::ChatSend){return;}
+                if pending.peek().is_some(){return;}
+                if let Some(executor) = &executor {
+                    queued.set(false);
+                    queue_as(client, access, executor.clone(), text, pending, queued);
+                    return;
+                }
+                if !personal || !server_access::allows(P::ChatSend){return;}
                 let Some(channel)=channel.clone() else{return;};let Some((account,revision))=account.clone() else{return;};
                 let Some(installed)=send_catalog.installed.get(&channel.extension_id) else{return;};
                 let current=actor(client,access);let key=(current.0.clone(),current.1.clone(),channel.extension_id.clone());
@@ -145,7 +231,7 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
         }
         if let Some(last)=pending(){
             p{class:if last.error.is_some(){"field-error"}else{"form-help"},role:"status",
-                if last.running{{tr("Checking this device's account and sending…")}}
+                if last.running{{tr(if personal {"Checking this device's account and sending…"} else {"Submitting to the selected sender…"})}}
                 else if last.outcome==ExecutionOutcome::Unknown{{tr("Delivery is uncertain. Check the platform before sending again; this request will not be repeated.")}}
                 else if let Some(ref message)=last.error{{tr_text(message)}}
                 else{{tr("Not sent. Check this account's platform permissions and reconnect if necessary.")}}
@@ -153,6 +239,114 @@ pub(super) fn Composer(channels: Vec<Channel>, mut text: Signal<String>) -> Elem
             ActionButton{id:"personal-chat-new",disabled:last.running,onclick:move|_|pending.set(None),{tr("New message")}}
         }
     }}
+}
+fn queue_as(
+    client: ControlClient,
+    access: Option<server_access::AccessState>,
+    sender: ChatSender,
+    mut text: Signal<String>,
+    mut pending: Signal<Option<PendingSend>>,
+    mut queued: Signal<bool>,
+) {
+    if !server_access::allows(P::ServerChatSend) || pending.peek().is_some() || *client.busy.peek()
+    {
+        return;
+    }
+    let current = actor(client, access);
+    let workspace = client.project.peek().clone();
+    let Some(revision) = client
+        .state
+        .peek()
+        .as_ref()
+        .filter(|state| {
+            state.workspace_id.as_deref() == Some(workspace.id.as_str())
+                && state.chat_senders.contains(&sender)
+        })
+        .map(|state| state.revision)
+    else {
+        return;
+    };
+    let request_id = format!(
+        "{}:{}",
+        crate::control_client::timestamp(),
+        crate::project::new_token()
+    );
+    let send = PendingSend {
+        id: request_id.clone(),
+        channel: sender.target.clone(),
+        account: sender.account_id,
+        text: text.peek().clone(),
+        running: true,
+        outcome: ExecutionOutcome::Unknown,
+        error: None,
+    };
+    let request = ControlRequest {
+        workspace_id: workspace.id.clone(),
+        request_id,
+        expected_revision: revision,
+        action: ControlAction::SendChatAs {
+            target: sender.target,
+            sender: sender.sender,
+            text: send.text.clone(),
+        },
+    };
+    pending.set(Some(send.clone()));
+    dioxus_core::spawn_forever(async move {
+        let result = submit_registered(&workspace, &request).await;
+        if actor(client, access) != current
+            || !pending.peek().as_ref().is_some_and(|p| p.id == send.id)
+        {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                text.set(String::new());
+                pending.set(None);
+                queued.set(true);
+            }
+            Err((outcome, error)) => {
+                pending.set(Some(PendingSend {
+                    running: false,
+                    outcome,
+                    error: Some(error),
+                    ..send
+                }));
+            }
+        }
+    });
+}
+
+async fn submit_registered(
+    workspace: &crate::project::Workspace,
+    request: &ControlRequest,
+) -> Result<(), (ExecutionOutcome, String)> {
+    let rejected = |message| (ExecutionOutcome::Rejected, message);
+    let uncertain = || {
+        (
+            ExecutionOutcome::Unknown,
+            "Could not confirm submission to the selected sender.".into(),
+        )
+    };
+    let endpoint =
+        crate::media::server_url(workspace, "/api/control/commands").map_err(rejected)?;
+    let response = server_access::request(reqwest::Method::POST, &endpoint)
+        .map_err(rejected)?
+        .json(request)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| uncertain())?;
+    if response.status().is_success() {
+        return Ok(());
+    }
+    if !response.status().is_client_error() {
+        return Err(uncertain());
+    }
+    let message = server_access::decode::<serde_json::Value>(response)
+        .await
+        .err()
+        .unwrap_or_else(|| "Interaction command failed".into());
+    Err(rejected(message))
 }
 async fn authorize(
     client: ControlClient,

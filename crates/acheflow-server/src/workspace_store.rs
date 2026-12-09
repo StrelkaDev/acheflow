@@ -89,7 +89,7 @@ impl Store {
         atomic_write(&self.path, &bytes)
     }
 }
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut random = [0; 16];
     openssl::rand::rand_bytes(&mut random).map_err(|_| "Cannot create workspace save.")?;
     let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();

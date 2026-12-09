@@ -36,6 +36,211 @@ fn permissions(values: &[P]) -> BTreeSet<P> {
 }
 
 #[test]
+fn joined_server_restores_saved_coordinator_and_roster() {
+    use acheflow_media_api::server_membership::{
+        ServerConnectionState, ServerMember, ServerRole, ServerRoster,
+    };
+
+    let (dir, registry, owner) = setup();
+    let endpoint = "https://coordinator.example/studio".to_owned();
+    let link = registry
+        .prepare_upstream(&owner, endpoint.clone(), NOW)
+        .unwrap();
+    assert!(
+        registry
+            .invite_server(&owner, ServerRole::Live, NOW)
+            .is_err()
+    );
+    let roster = ServerRoster {
+        quorum_keys: Default::default(),
+        quorum_agreement_keys: Default::default(),
+        network_id: None,
+        anchors: Default::default(),
+        coordinator_id: "aa".repeat(16),
+        revision: 1,
+        members: vec![ServerMember {
+            id: registry.server_id(),
+            name: "Live server".into(),
+            role: ServerRole::Live,
+        }],
+    };
+    registry.accept_upstream_roster(roster.clone()).unwrap();
+    let mut explicit = roster.clone();
+    explicit.network_id = Some(roster.coordinator_id.clone());
+    registry.accept_upstream_roster(explicit).unwrap();
+    let mut foreign = roster.clone();
+    foreign.network_id = Some("bb".repeat(16));
+    foreign.revision += 1;
+    assert!(registry.accept_upstream_roster(foreign).is_err());
+    let mut changed_coordinator = roster.clone();
+    changed_coordinator.network_id = Some(roster.network_id().to_owned());
+    changed_coordinator.coordinator_id = "cc".repeat(16);
+    changed_coordinator.revision += 1;
+    assert!(registry.accept_upstream_roster(changed_coordinator).is_err());
+    drop(registry);
+
+    let registry = Registry::open(dir.path()).unwrap();
+    let restored = registry.upstream().unwrap();
+    assert_eq!(restored.token, link.token);
+    assert_eq!(restored.endpoint, endpoint);
+    let status = registry.server_connection(&owner, NOW, false).unwrap();
+    assert_eq!(status.state, ServerConnectionState::Unreachable);
+    assert_eq!(status.roster, Some(roster));
+    registry.mark_upstream_revoked().unwrap();
+    drop(registry);
+
+    let registry = Registry::open(dir.path()).unwrap();
+    let status = registry.server_connection(&owner, NOW, false).unwrap();
+    assert_eq!(status.state, ServerConnectionState::Revoked);
+    assert!(status.roster.is_none());
+}
+
+#[test]
+fn legacy_directory_pins_its_existing_network_id_on_reopen() {
+    use acheflow_media_api::server_membership::{ServerJoinRequest, ServerRole};
+
+    let (dir, registry, owner) = setup();
+    let existing_id = registry.server_id();
+    let invitation = registry.invite_server(&owner, ServerRole::Live, NOW).unwrap();
+    let member = registry.join_server(
+        ServerJoinRequest {
+            code: invitation.code,
+            server_id: "34".repeat(16),
+            name: "Live".into(),
+        },
+        None,
+        NOW,
+    ).unwrap();
+    assert_eq!(member.roster.network_id(), existing_id);
+    assert_eq!(member.roster.network_id, None);
+    drop(registry);
+
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
+    legacy["server_membership"].as_object_mut().unwrap().remove("network_id");
+    std::fs::write(dir.path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    let reopened = Registry::open(dir.path()).unwrap();
+    let recovered: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
+    assert_eq!(recovered["server_membership"]["network_id"], existing_id);
+    let roster = reopened.peer_roster(&member.token, 2).unwrap().0;
+    assert_eq!(roster, member.roster);
+    assert_eq!(roster.network_id(), existing_id);
+}
+
+#[test]
+fn signed_network_directory_pins_the_coordinator_key_across_restarts() {
+    use acheflow_media_api::server_membership::{PeerSnapshot, ServerJoinRequest, ServerRole};
+    use tokio::time::Instant;
+
+    let (coordinator_dir, coordinator, coordinator_owner) = setup();
+    let (member_dir, member, member_owner) = setup();
+    let link = member
+        .prepare_upstream(&member_owner, "https://coordinator.invalid".into(), NOW)
+        .unwrap();
+    let invite = coordinator
+        .invite_server(&coordinator_owner, ServerRole::Live, NOW)
+        .unwrap();
+    let joined = coordinator.join_server(
+        ServerJoinRequest {code:invite.code,server_id:member.server_id(),name:"Live".into()},
+        Some(&link.token), NOW,
+    ).unwrap();
+    let snapshot = |coordinator: &Registry| {
+        let (roster, workspace_voters, authority) = coordinator.peer_roster(&link.token, 2).unwrap();
+        PeerSnapshot {
+            roster,
+            saved_project: None,
+            executor_rules: None,
+            message_support: Vec::new(),
+            workspace_voters,
+            directory_authority: Some(authority),
+        }
+    };
+    member.accept_upstream_roster(joined.roster).unwrap();
+    let original = snapshot(&coordinator);
+    let public_key = original.directory_authority.as_ref().unwrap().public_key;
+    member.accept_upstream_snapshot(original, Instant::now()).unwrap();
+    let mut tampered = snapshot(&coordinator);
+    tampered.roster.revision += 1;
+    tampered.roster.members[0].role = ServerRole::Relay;
+    assert!(member.accept_upstream_snapshot(tampered, Instant::now()).is_err());
+    let mut unsigned = snapshot(&coordinator);
+    unsigned.directory_authority = None;
+    assert!(member.accept_upstream_snapshot(unsigned, Instant::now()).is_err());
+
+    drop(member);
+    drop(coordinator);
+    let member = Registry::open(member_dir.path()).unwrap();
+    let coordinator = Registry::open(coordinator_dir.path()).unwrap();
+    let restored = snapshot(&coordinator);
+    assert_eq!(restored.directory_authority.as_ref().unwrap().public_key, public_key);
+    member.accept_upstream_snapshot(restored, Instant::now()).unwrap();
+
+    // Replacing the coordinator's durable key changes the signature authority
+    // even if its TLS endpoint and roster remain the same.
+    drop(coordinator);
+    let mut disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(coordinator_dir.path()).unwrap()).unwrap();
+    disk["server_membership"].as_object_mut().unwrap().remove("directory_signing_key");
+    std::fs::write(coordinator_dir.path(), serde_json::to_vec(&disk).unwrap()).unwrap();
+    let coordinator = Registry::open(coordinator_dir.path()).unwrap();
+    let changed = snapshot(&coordinator);
+    assert_ne!(changed.directory_authority.as_ref().unwrap().public_key, public_key);
+    assert!(member.accept_upstream_snapshot(changed, Instant::now()).is_err());
+}
+
+#[test]
+fn server_membership_survives_restart_without_storing_bearer_secrets() {
+    use acheflow_media_api::server_membership::{ServerJoinRequest, ServerRole};
+
+    let (dir, registry, owner) = setup();
+    let expired = registry
+        .invite_server(&owner, ServerRole::Live, NOW)
+        .unwrap();
+    let id = "33".repeat(16);
+    let join = |code: String| ServerJoinRequest {
+        code,
+        server_id: id.clone(),
+        name: "Local live".into(),
+    };
+    assert_eq!(
+        registry
+            .join_server(join(expired.code), None, expired.expires_at_ms)
+            .err()
+            .unwrap()
+            .status(),
+        401
+    );
+    let invite = registry
+        .invite_server(&owner, ServerRole::Live, NOW)
+        .unwrap();
+    let stored = std::fs::read_to_string(dir.path()).unwrap();
+    assert!(!stored.contains(&invite.code));
+    drop(registry);
+
+    let registry = Registry::open(dir.path()).unwrap();
+    let peer = registry.join_server(join(invite.code), None, NOW).unwrap();
+    assert!(
+        !std::fs::read_to_string(dir.path())
+            .unwrap()
+            .contains(&peer.token)
+    );
+    drop(registry);
+
+    let registry = Registry::open(dir.path()).unwrap();
+    assert_eq!(registry.peer_roster(&peer.token, 2).unwrap().0, peer.roster);
+    registry.revoke_server(&owner, &id, NOW).unwrap();
+    drop(registry);
+
+    let registry = Registry::open(dir.path()).unwrap();
+    assert_eq!(registry.peer_roster(&peer.token, 2).unwrap_err().status(), 401);
+    let roster = registry.server_roster(&owner, NOW).unwrap();
+    assert_eq!(roster.revision, 2);
+    assert!(roster.members.is_empty());
+}
+
+#[test]
 fn invitations_are_one_use_scoped_and_device_sessions_survive_restart() {
     let (dir, registry, owner) = setup();
     let invitation = registry

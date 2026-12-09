@@ -5,7 +5,7 @@ use acheflow_client::{
     runtime::{Identity, ProviderRuntime},
     server_account::ServerAccount,
 };
-use acheflow_control::client_execution::channel_policy;
+use acheflow_control::client_execution::effective_channel_policy;
 use acheflow_extension_api::client_execution::*;
 use acheflow_media_api::{
     server_provider::{ServerIntegration, ServerProviderStatus},
@@ -18,6 +18,7 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 mod reactor;
+mod chat_assignment;
 #[derive(Clone, PartialEq)]
 struct Spec {
     workspace: String,
@@ -47,10 +48,15 @@ impl Drop for Running {
 #[derive(Default)]
 pub struct Manager {
     server: Mutex<Option<String>>,
+    access: Mutex<Option<Weak<crate::access::Access>>>,
     running: AsyncMutex<BTreeMap<String, Running>>,
     states: Mutex<BTreeMap<String, Entry>>,
 }
 impl Manager {
+    pub(crate) fn attach_access(&self, access: Weak<crate::access::Access>) {
+        *self.access.lock().unwrap() = Some(access);
+    }
+
     pub fn set_server(&self, id: &str) -> Result<(), String> {
         let mut server = self.server.lock().unwrap();
         if server.as_deref().is_some_and(|old| old != id) {
@@ -243,17 +249,19 @@ impl Manager {
             .iter()
             .filter(|(_, b)| b.enabled)
             .map(|(id, b)| {
+                let policy = effective_channel_policy(
+                    &workspace.client_capabilities,
+                    workspace.executor_rules.grants(),
+                    id,
+                    &b.account_id,
+                    &b.channel_id,
+                );
                 (
                     id.clone(),
                     Spec {
                         workspace: workspace.id.clone(),
                         binding: b.clone(),
-                        policy: channel_policy(
-                            &workspace.client_capabilities,
-                            id,
-                            &b.account_id,
-                            &b.channel_id,
-                        ),
+                        policy,
                     },
                 )
             })
@@ -306,7 +314,6 @@ impl Manager {
                     setting_options: Default::default(),
                 },
             );
-            retire_external(host, &workspace.id, &provider, &spec.binding.channel_id);
             if spec
                 .policy
                 .as_ref()
@@ -315,6 +322,7 @@ impl Manager {
                 self.mark(&provider, &actor, "not_authorized", 0);
                 continue;
             }
+            retire_external(host, &workspace.id, &provider, &spec.binding.channel_id, &spec.binding.account_id);
             let Some(server) = self.server.lock().unwrap().clone() else {
                 self.mark(&provider, &actor, "needs_authorization", 0);
                 continue;
@@ -352,14 +360,18 @@ fn withdraw(host: &ControlHost, workspace: &str, actor: &str) {
         let _ = registry.unregister(workspace, actor, status.generation, now);
     }
 }
-fn retire_external(host: &ControlHost, workspace: &str, provider: &str, channel: &str) {
+fn retire_external(host: &ControlHost, workspace: &str, provider: &str, channel: &str, account: &str) {
     let mut registry = host.client_execution.lock().unwrap();
     let now = crate::control::now_ms();
     for status in registry.connections(workspace, now) {
         if status
             .connections
             .iter()
-            .any(|c| c.provider == provider && c.channel_id == channel)
+            .any(|c| c.provider == provider && c.channel_id == channel && (
+                c.account_id == account || c.capabilities.iter().any(|capability| matches!(
+                    capability, Capability::ChatRead | Capability::AudienceRead,
+                ))
+            ))
         {
             let _ = registry.unregister(workspace, &status.client_id, status.generation, now);
         }
@@ -436,6 +448,37 @@ async fn worker(
             mark("needs_authorization", generation);
             return;
         }
+        let Some(current_host) = host.upgrade() else { return };
+        let access = current_host.providers.access.lock().unwrap().clone();
+        drop(current_host);
+        let assignment = if let Some(access) = access {
+            let request = acheflow_media_api::server_membership::ChatCollectorRequest {
+                provider: provider.clone(),
+                channel_id: spec.binding.channel_id.clone(),
+                worker_id: actor.clone(),
+                generation: None,
+            };
+            loop {
+                let try_claim = chat_assignment::acquire(&access, &request);
+                let lease = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    lease = try_claim => lease,
+                };
+                if let Some(lease) = lease {
+                    mark("connecting", generation);
+                    break Some(lease);
+                }
+                mark("waiting_for_assignment", generation);
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(chat_assignment::RETRY) => {}
+                }
+            }
+        } else {
+            None
+        };
         let bridge = reactor::Bridge {
             host: host.clone(),
             provider: provider.clone(),
@@ -444,8 +487,15 @@ async fn worker(
                 workspace_id: spec.workspace.clone(),
                 token: String::new(),
             },
+            assignment: assignment.clone(),
         };
-        let result = tokio::select! {biased; _=cancel.cancelled()=>None,result=reactor::run(&bridge,&mut runtime,&spec,&mut account)=>Some(result),result=reactor::heartbeat(&bridge,std::time::Duration::from_secs(5))=>Some(result)};
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            result = chat_assignment::maintain(assignment) => Some(result),
+            result = reactor::run(&bridge, &mut runtime, &spec, &mut account) => Some(result),
+            result = reactor::heartbeat(&bridge, std::time::Duration::from_secs(5)) => Some(result),
+        };
         generation = runtime.identity().generation.saturating_add(1);
         drop(runtime);
         drop(account);
@@ -519,4 +569,4 @@ pub(crate) fn validate(host: &ControlHost, workspace: &Workspace) -> Result<(), 
     Ok(())
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

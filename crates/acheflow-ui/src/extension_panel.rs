@@ -25,6 +25,7 @@ pub(crate) fn KeyedPanelSelect(
     value: String,
     options: Vec<(String, String)>,
     onselect: Callback<String>,
+    #[props(default)] disabled_options: Vec<String>,
 ) -> Element {
     let mut open = use_signal(|| false);
     let selected_label = options.iter().find(|(key, _)| *key == value).map_or_else(
@@ -50,15 +51,16 @@ pub(crate) fn KeyedPanelSelect(
             "{selected_label}"span{" ▾"}
         }
         if open(){div{class:"extension-select-options",role:"listbox","aria-label":label.clone(),
-            for (key, option) in options {button{role:"option","aria-selected":(key==value).to_string(),
-                onclick:{let key=key.clone();move|_|{open.set(false);onselect.call(key.clone());}},
+            for (key, option) in options {
+            {let disabled=disabled_options.contains(&key); rsx! {button{role:"option",disabled,"aria-selected":(key==value).to_string(),
+                onclick:{let key=key.clone();move|_|{if !disabled {open.set(false);onselect.call(key.clone());}}},
                 onkeydown:move|event|{
-                    if event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into()){
+                    if !disabled && (event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into())){
                         event.prevent_default();open.set(false);onselect.call(key.clone());
                     }else if event.key()==Key::Named(NamedKey::Escape){open.set(false);}
                 },
                 "{option}"
-            }}
+            }}}}
         }}
     }}
 }

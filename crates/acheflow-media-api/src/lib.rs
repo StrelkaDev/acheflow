@@ -1,4 +1,9 @@
+pub mod anchor;
 pub mod access;
+pub mod project_events;
+pub mod remote_chat;
+pub mod peer_messages;
+pub mod server_membership;
 pub mod appearance;
 pub mod audio;
 pub mod control;

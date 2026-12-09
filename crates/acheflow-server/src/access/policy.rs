@@ -25,7 +25,7 @@ impl Principal {
     pub fn command(&self, action: &ControlAction) -> bool {
         match action {
             ControlAction::SetCallbackProxy { .. } => self.allows(P::ExtensionsConfigure),
-            ControlAction::SendChat { .. } => self.allows(P::ServerChatSend),
+            ControlAction::SendChat { .. } | ControlAction::SendChatAs { .. } => self.allows(P::ServerChatSend),
             ControlAction::SetScene { .. } => self.allows(P::ScenesManage),
             ControlAction::CreatePoll { .. } | ControlAction::ClosePoll { .. } => {
                 self.allows(P::InteractiveManage)
@@ -48,6 +48,9 @@ impl Principal {
         }
     }
     pub fn snapshot(&self, mut snapshot: ControlSnapshot) -> ControlSnapshot {
+        if !self.allows(P::ServerChatSend) {
+            snapshot.chat_senders.clear();
+        }
         if !self.allows(P::ExtensionsConfigure) {
             for provider in &mut snapshot.server_providers {
                 provider.account_id = None;

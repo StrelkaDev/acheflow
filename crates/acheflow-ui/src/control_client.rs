@@ -29,9 +29,8 @@ pub(crate) fn state_visible() -> bool {
     ])
 }
 
-pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
-    crate::client_authorization::provide_accounts(project);
-    let mut client = ControlClient {
+pub(crate) fn use_control_state(project: Signal<Workspace>) -> ControlClient {
+    let client = ControlClient {
         project,
         state: use_signal(|| None),
         error: use_signal(|| None),
@@ -42,6 +41,12 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
         request_generation: use_signal(|| 0),
     };
     use_context_provider(|| client);
+    client
+}
+
+pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
+    crate::client_authorization::provide_accounts(project);
+    let mut client = use_control_state(project);
     let identity = use_memo(move || {
         let p = project.read();
         (
@@ -425,7 +430,7 @@ fn merge_remote_spatial(
     conflict
 }
 
-fn timestamp() -> u64 {
+pub(crate) fn timestamp() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         std::time::SystemTime::now()

@@ -326,6 +326,8 @@ pub struct Workspace {
         deserialize_with = "load_channel_permissions"
     )]
     pub client_capabilities: Vec<acheflow_extension_api::client_execution::CapabilityGrant>,
+    #[serde(default, skip_serializing_if = "crate::server_workspace::SharedExecutorRules::is_local")]
+    pub executor_rules: crate::server_workspace::SharedExecutorRules,
     pub horizontal: Stream,
     pub vertical: Stream,
     pub sources: Vec<Source>,
@@ -385,6 +387,7 @@ impl Default for Workspace {
             client_extensions: Default::default(),
             server_integrations: Default::default(),
             client_capabilities: Default::default(),
+            executor_rules: Default::default(),
             horizontal: Stream {
                 base: Resolution {
                     width: 1920,
@@ -682,6 +685,7 @@ impl Workspace {
     pub fn validate(&self) -> Result<(), String> {
         self.validate_audio()?;
         self.validate_extensions()?;
+        self.executor_rules.validate()?;
         if !self.server_url.is_empty() {
             normalize_server_url(&self.server_url)?;
         }

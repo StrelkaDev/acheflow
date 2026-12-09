@@ -30,6 +30,8 @@ supported features in user guides.
 | Execution durability | Persist/reconcile intents across crashes without automatically repeating uncertain external writes |
 | Browser execution | Qualify direct personal actions under browser OAuth/CORS/transport restrictions; shared chat is read from the server, without a browser collector |
 | Interactive integrations | Complete provider poll instruction routing and additional bridge event types; unsupported operations must stay unavailable |
+| Multi-server operation | Pair servers, synchronize membership, route team chat and interaction, then add dynamic voting and leader election |
+| Project event history | Retain and reconcile chat, donations, interactions, and operational events across hosts |
 | Installation and links | Coordinate shared-scheme handler/fallback rollout, Developer ID/notarization, signed HTTPS association and target-platform activation tests |
 | Platform coverage | Validate Linux desktop packaging/registration and implement Windows native URI activation |
 | Media qualification | Measure sustained A/V timing/drift, improve recovery and qualify encoder/device combinations under real workloads |
@@ -377,6 +379,271 @@ Dependencies: SHARED-09, SHARED-11 and SHARED-12.
 - [ ] Evolve the hosted web client into an entry point for selecting remote
   servers. Proxying server traffic or traversing NAT is a separate future feature.
 
+## Multi-server operation
+
+The first deployment has one voting coordinator on the moderation server, a
+local live server and an optional relay server. Live, Relay and Moderation are
+selected through the existing mode dropdown. A server's operating mode, voting
+membership and current leadership are independent. Workspace administrators
+manage membership and can request leadership transfer. Clients connect as
+authorized endpoints and can execute assigned interaction commands.
+
+### First deployment
+
+- [x] **Coordinator-side pairing.** Add a Servers panel alongside Devices with
+  role selection, one-use invitations and revocation. The coordinator accepts a
+  server invitation through the join API and issues a dedicated credential.
+  Verify that a revoked server loses roster access and that device invitations
+  cannot be used to join as servers.
+- [x] **Join from the participating server.** Let a server owner accept an
+  invitation with the local server identity and persist the coordinator
+  credential privately. Recover a successful join when its HTTP reply is lost.
+- [x] **Synchronize the roster.** Persist versioned membership and refresh
+  additions, role changes and removals from the coordinator. Track reachability
+  separately and retain the saved list during a temporary outage. Verify that
+  the member catches up after reconnection and discards its roster on revocation.
+- [x] **Submit membership changes from a connected server.** Use explicit
+  coordinator authorization when an administrator manages membership from a
+  participating server. Scope peer credentials to server synchronization and
+  execution assignments.
+- [x] **Track saved projects across servers.** Synchronize the coordinator's
+  project identity, name and revision independently of roster revisions. Show
+  the name and revision of both the local and coordinator projects.
+- [x] **Transfer saved project layouts.** Review the coordinator layout and
+  use revision checks to save a copy by stable project ID. Keep a previous
+  copy for rollback. Apply explicitly when local bindings are available and
+  the server is idle. Leave keys, outputs, credentials and device bindings on
+  their originating hosts.
+- [x] **Bind shared sources to local inputs.** Pick compatible sources when
+  applying a saved layout. Preserve shared scene references and local settings,
+  even when source IDs differ. Reject reused or mismatched bindings.
+- [x] **Synchronize shared executor rules.** Publish account/channel rules on
+  the coordinator and review them in saved project copies. Apply them as an
+  upper bound on the capabilities of registered executors, retaining local
+  authorization. Keep revisions and active project selection explicit.
+- [x] **Assign platform chat collection.** Allow one active collector for each
+  provider/channel pair. A server with the matching enabled extension and local
+  authorization requests an assignment from the coordinator. Renew by generation,
+  stop when the assignment ends and wait out prior remote assignments on a
+  coordinator restart. Independent channels and installed extensions can run in
+  parallel.
+- [x] **Distribute collected platform chat.** Deliver normalized messages and
+  single-message deletions from the assigned collector to authorized servers
+  following the same saved project. Reject publications from expired
+  generations. Verify one entry per provider/channel/message after handoff,
+  reply loss and reconnect.
+- [x] **Extend shared chat retention and moderation events.** Keep replay and
+  duplicate detection across coordinator restarts. Synchronize channel-wide
+  clears at their feed positions and preserve messages received after the clear.
+- [x] **Journal donations and interaction outcomes.** Persist typed events by
+  project on the coordinator and accept reports from joined servers. Record the
+  source, occurrence time, server and journal position. Keep recent event
+  identities across restarts and retry a lost reply using the same identity.
+  Expose the journal in Moderation with type filters, pagination and interactive
+  view permissions. Verify duplicate donations, completed interactions and
+  project isolation without replaying effects when the journal is read.
+- [x] **Share one transport for peer event reports.** Send platform chat,
+  donations and interaction outcomes with the same versioned envelope. Include
+  project identity, event identity, topic, source time and payload. Authenticate
+  the sending server at intake. Known topics go to their validated handlers,
+  which keep their existing permissions, deduplication identities and cursors.
+  Return an unsupported count for unknown topics and keep command execution
+  behind its own authorization.
+- [x] **Advertise supported peer messages.** Announce each node's supported
+  envelope versions and accepted topics through authenticated discovery. Return
+  fresh announcements alongside the roster, display them in Servers, and expire
+  or withdraw them independently of roster revisions.
+- [x] **Record platform poll updates.** Add per-channel state and vote changes
+  to the project journal and show them in Moderation. Suppress repeated
+  snapshots and ignore late updates after a poll target has finished.
+- [x] **Show shared platform chat history.** Read the coordinator’s chat journal
+  from Moderation, preserving deletion and clear entries and hiding removed
+  messages on every page. Require chat read permission.
+- [x] **Record interaction requests and results.** Keep separate journal
+  entries tied to the same event identity and deduplicate each stage.
+- [x] **Persist outgoing project observations.** Restore pending observations
+  and their delivery IDs after restart. Resume when their workspace is active
+  and retry incomplete receipts without duplicating history.
+- [x] **Journal client execution reports.** Accept results from the registered
+  executor for its active workspace, generation and claimed instruction.
+  Store the action and outcome before acknowledging the receipt.
+- [x] **Record Live format lifecycle events.** Keep starts and stops in the
+  originating workspace and correlate them per format run, including preview.
+- [x] **Record Relay route lifecycle events.** Correlate route starts and stops,
+  even if the server switches workspaces while a route is running.
+- [x] **Preserve source-specific donation corrections.** Keep revisions per
+  provider, channel and donation ID without replaying donation actions.
+- [x] **Add peer subscriptions.** Let authorized recipients request a project
+  and topic set through one endpoint and resume with the returned cursor.
+  Keep the chat and project journal positions inside that cursor. Return
+  normalized envelopes and report retention gaps and unsupported topics.
+  Move the live chat replica to this route and preserve legacy chat reads.
+- [x] **Select the chat sender.** Choose the device account or a registered
+  executor on the serving server. Allow distinct sending accounts with one chat
+  collector per channel. Fence queued commands by connection and generation.
+- [x] **Route chat sends to executors on other servers.** Discover eligible
+  accounts and deliver through the coordinator to the selected server and
+  generation. Return delivery receipts to the origin and retain uncertainty
+  when the coordinator cannot confirm the result.
+- [x] **Persist remote chat commands and results.** Save origin history,
+  coordinator handoffs and observed receipts. Recover completed outcomes and
+  retain uncertainty after a restart without replaying handed-off sends.
+- [x] **Propagate changes to shared rules.** Apply authoritative rule changes
+  for the same project through discovery. Retain the last applied rules during
+  an outage and preserve them when applying an older layout.
+- [x] **Add internal team chat.** Deliver messages between authorized users
+  across servers, keep history and use stable message IDs. Verify that retries,
+  reconnects and restarts preserve history without duplicating messages.
+- [ ] **Verify remote Moderation on a live setup.** The dashboard can select a
+  paired Live or Relay endpoint in the active workspace for analytics,
+  interaction status and previews. Verify with a running Live stream, with
+  and without a Relay node, and confirm the stream continues when Moderation
+  disconnects.
+- [ ] **Route interaction to servers and clients.** Extend the existing executor
+  registration, grants and receipt flow with remote capability discovery,
+  explicit targets, generation-fenced assignments and durable command and
+  receipt state. Discover capabilities from the extensions installed and
+  enabled on each executor. Keep platform credentials on the executing host.
+  Verify execution on both a remote server and a client, authorization after
+  revocation and reconciliation after restart.
+  Keep an uncertain external result for reconciliation without replaying the
+  action automatically.
+
+### Workspace leadership and dynamic voters
+
+- [x] **Discover active workspace groups.** Keep one network directory, notify
+  it when a server switches workspace, and keep project deliveries and chat
+  commands within the advertised workspace. Reject a foreign command even if
+  it arrives at a valid executor.
+- [x] **Configure voters per workspace.** Save and distribute a versioned voter
+  list independently of live server announcements. Show the configured
+  majority and the voters currently active in that workspace.
+- [x] **Declare anchor servers in the network roster.** Allow administrators
+  to mark any number of servers with a stable address. Advertise the marks
+  independently of server roles and workspace voters.
+- [x] **Relay diagnostic probes through anchors.** Authenticate servers with
+  short-lived credentials scoped to an active workspace. Send encrypted
+  probes using outbound requests only. Verify fallback to another anchor,
+  recipient acknowledgment and rejection after a workspace switch.
+- [x] **Deliver team chat through anchors.** Persist outgoing messages and
+  their recipient lists locally. Verify delivery through an available anchor,
+  acknowledgment after a durable write, and retry after both endpoints restart.
+  Keep the earlier coordinator journal available for its active workspace.
+- [x] **Prefer anchors for delivery and workspace candidacy.** Fall back to the
+  network coordinator's encrypted queue when configured anchors are
+  unavailable. Rank active anchor voters first within each workspace while
+  keeping the configured majority fixed.
+- [x] **Replicate the network directory to anchors.** Persist versioned
+  membership, anchor addresses, credential verifiers and workspace voter lists.
+  Keep the replica read-only. Verify revocation propagation, stale snapshot
+  rejection and recovery after restart.
+- [x] **Separate network and coordinator identity.** Preserve existing network
+  IDs and use them in transport credentials and durable team chat queues.
+  Reject an unexpected network ID or coordinator in a directory refresh.
+- [x] **Pin the directory authority key.** Authenticate directory snapshots
+  with a durable signing key and retain trust across coordinator restarts.
+- [x] **Transfer network authority to a prepared anchor.** Verify the current
+  replica and its reachable address before fencing the old coordinator. Issue
+  a signed delegation and reconnect members using their existing credentials.
+- [ ] **Recover network authority after an unplanned outage.** Establish a
+  voting configuration for the network directory with a majority required
+  for takeover. Prefer eligible anchors and verify recovery if the issuer
+  fails before delegating. Keep this independent of workspace elections.
+- [x] **Deliver project observations through anchors.** Send donations,
+  interaction outcomes and poll updates to participating servers in the same
+  active workspace. Retry until recipients confirm a journal write, deduplicate
+  after restart and keep earlier coordinator history readable.
+- [ ] **Connect targeted commands to the anchor transport.** Add durable
+  execution receipts and verify failover without repeating accepted commands.
+- [ ] **Move project authority to each workspace group.** Keep network
+  membership independent of project leadership. Scope decisions, executor
+  rules, assignments and journals by workspace ID. Allow two workspace groups
+  to operate simultaneously even if neither contains the network coordinator.
+
+- [ ] **Transfer journal ownership with history.** Replicate committed event
+  history, cursors and recent event identities before enabling takeover. Grant
+  a new writer generation through the coordinator protocol and reject late
+  writes from the previous generation. Verify continuity after failure and
+  reconnect with the same events arriving from a replacement source.
+- [x] **Evaluate a Raft library.** Use
+  [OpenRaft 0.10](https://github.com/databendlabs/openraft/releases/tag/v0.10.2)
+  for the integration trial. It exposes explicit storage and network
+  interfaces, membership changes and leadership transfer. The
+  [raft-rs RawNode API](https://docs.rs/raft/0.7.0/raft/raw_node/struct.RawNode.html)
+  also supports membership changes and transfer, with the application
+  responsible for driving persistence and message dispatch of each batch.
+  The in-memory trial verified independent groups, a majority commit during
+  a partition, catch-up after reconnecting, manual transfer and the quorum
+  requirement after removing a voter.
+- [x] **Persist the Raft log and vote for each group.** Bind the database to the
+  network, optional workspace and local server identity. Persist votes, log
+  entries, the committed position and the purged log boundary. Verify the
+  OpenRaft storage contract, recovery after process termination and replay
+  of committed entries when a node restarts.
+- [x] **Persist applied state and scope Raft snapshots.** Commit state,
+  membership and the applied position in one transaction before responding.
+  Verify recovery after log compaction with a committed tail, and reject
+  snapshots from a different group or with conflicting metadata.
+- [x] **Register durable server signing identities.** Verify possession through
+  authenticated discovery, pin the public keys in the signed directory, and
+  preserve the enrolled identities across handoff and restarts. Remove
+  revoked servers from the directory. Keep the legacy discovery view readable.
+- [x] **Relay signed workspace election messages through an anchor.** Bind
+  vote requests and replies to the network, workspace, voter configuration
+  and recipient. Verify a two-way exchange by outbound-only voters after
+  disconnecting the directory and restarting the anchor. Reject foreign
+  workspace messages, forged polls and stale voter configurations.
+- [x] **Retry election delivery through another anchor.** Poll the configured
+  anchors, authenticate responses against their challenges, and deduplicate
+  packets while retaining receipts for each mailbox. Verify failover during
+  a directory outage and discard responses after a local workspace switch.
+- [x] **Connect relayed election requests to OpenRaft.** Check the durable
+  group identity and committed voter set before dispatch. Correlate replies
+  with the expected voter and request. Verify pre-vote, a durable vote and
+  rejection of an older term without the directory coordinator.
+- [x] **Encrypt and sign quorum replication frames.** Register separate
+  X25519 keys in the signed directory. Bind each frame to the group, sender,
+  recipient, kind and expiry. Verify decryption after restarting the
+  recipient without the directory and reject altered or foreign frames.
+- [x] **Relay encrypted replication frames through anchors.** Authenticate
+  the sender and recipient using the saved directory. Keep encrypted frames
+  in a bounded queue separate from election traffic. Verify log and snapshot
+  frame delivery without the coordinator, isolated acknowledgments and
+  retransmission without duplicate delivery.
+- [ ] **Complete the quorum transport and recovery tests.** Bind signing
+  identities to committed membership. Connect the encrypted relay to the
+  Raft append and snapshot RPCs. Add a separate network
+  group. Test partition, restart and reconfiguration before allowing
+  authority changes.
+- [ ] **Replicate authoritative state and elect a leader.** Use the saved voter
+  configuration to initialize each group. Replicate permissions and command
+  assignments independently for each workspace. With a majority of that
+  workspace's configured voters reachable, elect a leader automatically from
+  eligible voting members. Prefer anchors among otherwise eligible voters with a
+  current log. Without a majority, pause changes that require consensus
+  while local streaming continues and cached views show their status. Verify
+  takeover after a leader crash, recovery after restart, and that only the
+  majority side of a network partition can commit changes.
+- [ ] **Support manual leadership transfer and voter changes.** Let an
+  administrator transfer leadership to a reachable, caught-up voter. Provide
+  separate controls for promoting and demoting voters. Join a new server as
+  non-voting, catch it up, then apply membership changes using the consensus
+  implementation's safe reconfiguration protocol. Verify interrupted
+  transfers, concurrent membership requests and removal of the current leader.
+- [ ] **Add automatic voter replacement.** Allow administrators to authorize
+  standby candidates and select an automatic policy. Promote a caught-up
+  candidate through the same reconfiguration protocol while the current
+  configuration still has quorum. Keep workspace switches and temporary
+  disconnects from directly changing the voting configuration. Verify that
+  an unreachable server does not reduce the
+  required quorum and that an unauthorized standby cannot be promoted.
+- [ ] **Qualify both deployment shapes.** Exercise Live plus Moderation, optionally
+  with a Relay, and separately test three voters through partition, restart,
+  removal and rejoin. Two configured voters require both to commit. Three
+  configured voters can tolerate one unavailable voter.
+
+The future moderation agent can use the same scoped actor and command interfaces.
+
 ## Existing-logic backlog
 
 These tasks improve existing behavior. Code-review findings need a regression
@@ -639,8 +906,9 @@ These are development directions, not completed features or delivery commitments
 
 ## Current product limits
 
-The server persists its active workspace configuration; live session/chat history
-and execution receipts remain in memory. Audio output is one AAC stereo track per destination.
+The server persists its active workspace configuration. The coordinator retains
+bounded shared platform chat, donations and interaction outcomes. Broader session
+events and execution receipts remain in memory. Audio output is one AAC stereo track per destination.
 The client can monitor one input track or bus at a time. Final composition copies frames to CPU before
 FFmpeg. HDR/color management, glTF/GLB import, PBR,
 lights and authored animation are not implemented as complete product workflows.

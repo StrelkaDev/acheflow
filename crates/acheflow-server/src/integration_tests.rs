@@ -4,7 +4,7 @@ use acheflow_extension_api::integration::{GuestManifest, Interaction, SceneActio
 use acheflow_media_api::control::{ControlAction, ControlRequest, ControlSnapshot};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
-fn host(ids: &[&str]) -> (Arc<ControlHost>, acheflow_media_api::workspace::Workspace) {
+pub(crate) fn host(ids: &[&str]) -> (Arc<ControlHost>, acheflow_media_api::workspace::Workspace) {
     let (mut host, mut workspace) = crate::control::tests::host();
     workspace.migrate_spatial();
     *host.runtime.workspace.write().unwrap() = Some(workspace.clone());
@@ -38,10 +38,10 @@ fn request(host: &ControlHost, action: ControlAction) -> ControlRequest {
         action,
     }
 }
-async fn execute(host: &Arc<ControlHost>, action: ControlAction) -> ControlSnapshot {
+pub(crate) async fn execute(host: &Arc<ControlHost>, action: ControlAction) -> ControlSnapshot {
     host.execute(request(host, action)).await.unwrap()
 }
-async fn wait(host: &ControlHost, condition: impl Fn(&ControlSnapshot) -> bool) -> ControlSnapshot {
+pub(crate) async fn wait(host: &ControlHost, condition: impl Fn(&ControlSnapshot) -> bool) -> ControlSnapshot {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let snapshot = host.snapshot(0, 200);
@@ -54,7 +54,7 @@ async fn wait(host: &ControlHost, condition: impl Fn(&ControlSnapshot) -> bool) 
     .await
     .expect("guest did not publish expected state")
 }
-async fn enable(host: &Arc<ControlHost>, ids: &[&str]) {
+pub(crate) async fn enable(host: &Arc<ControlHost>, ids: &[&str]) {
     for id in ids {
         execute(
             host,

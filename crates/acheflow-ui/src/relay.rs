@@ -1,4 +1,4 @@
-mod monitor;
+pub(crate) mod monitor;
 
 use crate::localization::{tr, tr_text, trf};
 use crate::{
@@ -115,7 +115,7 @@ pub(crate) fn Relay(
 }
 
 #[component]
-fn RelayAnalytics(project: Signal<Workspace>) -> Element {
+pub(crate) fn RelayAnalytics(project: Signal<Workspace>) -> Element {
     let endpoint = crate::media::server_url(&project.read(), "/api/relay/analytics");
     let identity = server_access::identity();
     rsx! {
@@ -132,7 +132,7 @@ fn RelayAnalytics(project: Signal<Workspace>) -> Element {
 }
 
 #[component]
-fn RouteMetrics(endpoint: String) -> Element {
+pub(crate) fn RouteMetrics(endpoint: String) -> Element {
     use acheflow_media_api::relay::RelayAnalytics;
 
     let mut result = use_signal(|| None);

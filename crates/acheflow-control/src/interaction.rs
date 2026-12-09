@@ -1,5 +1,5 @@
 use acheflow_extension_api::interaction::*;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const MESSAGE_LIMIT: usize = 2000;
 type MessageKey = (String, String, String);
@@ -9,6 +9,7 @@ pub struct Interaction {
     messages: VecDeque<ChatEntry>,
     seen: HashSet<MessageKey>,
     seen_order: VecDeque<MessageKey>,
+    shared_positions: HashMap<MessageKey, (String, u64)>,
     cursor: u64,
     polls: VecDeque<Poll>,
     next_poll: u64,
@@ -39,11 +40,7 @@ impl Interaction {
         }
     }
     fn remember(&mut self, message: &ChatMessage) -> bool {
-        let key = (
-            message.platform.clone(),
-            message.channel_id.clone(),
-            message.message_id.clone(),
-        );
+        let key = message_key(message);
         if !self.seen.insert(key.clone()) {
             return false;
         }
@@ -52,6 +49,7 @@ impl Interaction {
             && let Some(old) = self.seen_order.pop_front()
         {
             self.seen.remove(&old);
+            self.shared_positions.remove(&old);
         }
         self.cursor += 1;
         self.messages.push_back(ChatEntry {
@@ -87,6 +85,24 @@ impl Interaction {
         }
         self.cooldowns.insert(key, now);
         Some(rule.clone())
+    }
+
+    /// The collecting host handles commands. Replicas update their display feed.
+    pub fn mirror_message(&mut self, message: &ChatMessage, epoch: &str, cursor: u64) -> Result<(), String> {
+        validate_message(message)?;
+        self.remember(message);
+        self.shared_positions.insert(message_key(message), (epoch.into(), cursor));
+        Ok(())
+    }
+
+    pub fn mirror_clear(&mut self, platform: &str, channel: &str, epoch: &str, cursor: u64) {
+        self.delete_matching(|positions, entry| {
+            entry.message.platform == platform
+                && entry.message.channel_id == channel
+                && positions.get(&message_key(&entry.message)).is_some_and(|(source, position)| {
+                    source == epoch && *position < cursor
+                })
+        });
     }
 
     pub fn messages(&self, after: u64, limit: usize) -> ChatPage {
@@ -125,20 +141,24 @@ impl Interaction {
     }
 
     pub fn delete(&mut self, platform: &str, channel: &str, id: Option<&str>) {
-        let mut deleted = vec![];
-        for entry in &mut self.messages {
-            if entry.message.platform == platform
+        self.delete_matching(|_, entry| {
+            entry.message.platform == platform
                 && entry.message.channel_id == channel
                 && id.is_none_or(|id| entry.message.message_id == id)
-            {
-                entry.deleted = true;
-                entry.message.text.clear();
-                deleted.push(entry.clone());
-            }
-        }
-        self.messages
-            .retain(|entry| !deleted.iter().any(|d| d.cursor == entry.cursor));
+        });
+    }
+
+    fn delete_matching(
+        &mut self,
+        matches: impl Fn(&HashMap<MessageKey, (String, u64)>, &ChatEntry) -> bool,
+    ) {
+        let (retained, deleted): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.messages)
+            .into_iter()
+            .partition(|entry| entry.deleted || !matches(&self.shared_positions, entry));
+        self.messages = retained;
         for mut entry in deleted {
+            entry.deleted = true;
+            entry.message.text.clear();
             self.cursor += 1;
             entry.cursor = self.cursor;
             self.messages.push_back(entry);
@@ -211,6 +231,7 @@ impl Interaction {
         self.expire_polls(now);
         self.polls.iter().cloned().collect()
     }
+
     pub fn close_poll(&mut self, id: u64, cancel: bool) -> Result<(), String> {
         let poll = self
             .polls
@@ -230,7 +251,7 @@ impl Interaction {
         origin: &str,
         update: acheflow_extension_api::integration::PollUpdate,
         now: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Option<&Poll>, String> {
         let poll = self
             .polls
             .iter_mut()
@@ -250,15 +271,20 @@ impl Interaction {
             .find(|t| t.channel == key)
             .ok_or("forbidden: poll channel is not targeted")?;
         if matches!(target.state.as_str(), "completed" | "failed") {
-            return Ok(());
+            return Ok(None);
         }
         if target.external_id.is_some() && update.external_id != target.external_id {
             return Err("conflict: external poll identity changed".into());
         }
+        let next_state = if target.state == "closing" && update.state == "active" {
+            "closing".to_owned()
+        } else {
+            update.state
+        };
+        let changed = target.external_id != update.external_id
+            || target.state != next_state || target.votes != update.votes;
         target.external_id = update.external_id;
-        if target.state != "closing" || update.state != "active" {
-            target.state = update.state;
-        }
+        target.state = next_state;
         target.votes = update.votes;
         target.error = update.error;
         target.updated_at_ms = now;
@@ -272,7 +298,7 @@ impl Interaction {
             .targets
             .iter()
             .all(|t| matches!(t.state.as_str(), "completed" | "failed"));
-        Ok(())
+        Ok(changed.then_some(poll))
     }
     pub fn begin_send(
         &mut self,
@@ -443,10 +469,14 @@ impl Interaction {
     }
 }
 
+fn message_key(message: &ChatMessage) -> MessageKey {
+    (message.platform.clone(), message.channel_id.clone(), message.message_id.clone())
+}
+
 fn bounded_text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max
 }
-fn validate_message(message: &ChatMessage) -> Result<(), String> {
+pub fn validate_message(message: &ChatMessage) -> Result<(), String> {
     for (value, max) in [
         (&message.platform, 64),
         (&message.channel_id, 128),
@@ -465,15 +495,19 @@ fn validate_message(message: &ChatMessage) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate_poll(request: &PollRequest) -> Result<(), String> {
-    if !bounded_text(&request.question, 500) {
+pub fn validate_poll_text(question: &str, options: &[String]) -> Result<(), String> {
+    if !bounded_text(question, 500) {
         return Err("invalid poll question".into());
     }
-    if !(2..=10).contains(&request.options.len())
-        || request.options.iter().any(|s| !bounded_text(s, 200))
+    if !(2..=10).contains(&options.len())
+        || options.iter().any(|s| !bounded_text(s, 200))
     {
         return Err("poll requires 2–10 nonempty options".into());
     }
+    Ok(())
+}
+fn validate_poll(request: &PollRequest) -> Result<(), String> {
+    validate_poll_text(&request.question, &request.options)?;
     if !(1..=64).contains(&request.channels.len()) {
         return Err("invalid poll channel count".into());
     }
@@ -534,6 +568,28 @@ mod tests {
             roles: vec![],
             occurred_at_ms: 1000,
         }
+    }
+
+    #[test]
+    fn replayed_channel_clear_preserves_messages_after_its_position() {
+        let mut state = Interaction::default();
+        let old = chat("old", "viewer", "Before");
+        let later = chat("later", "viewer", "After");
+        let mut other_channel = chat("elsewhere", "viewer", "Other channel");
+        other_channel.channel_id = "other".into();
+        state.mirror_message(&other_channel, "epoch", 1).unwrap();
+        state.mirror_message(&old, "epoch", 2).unwrap();
+        state.mirror_message(&later, "epoch", 4).unwrap();
+        state.ingest(chat("local", "viewer", "Still local"), 1000).unwrap();
+        state.mirror_clear("twitch", "a", "epoch", 3);
+        let cursor = state.cursor();
+        state.mirror_clear("twitch", "a", "epoch", 3);
+        assert_eq!(state.cursor(), cursor);
+        let deleted: Vec<_> = state.messages(0, 20).entries.into_iter()
+            .filter(|entry| entry.deleted)
+            .map(|entry| entry.message.message_id)
+            .collect();
+        assert_eq!(deleted, ["old"]);
     }
     #[test]
     fn poll_votes_come_from_providers_and_close_waits_for_final_results() {

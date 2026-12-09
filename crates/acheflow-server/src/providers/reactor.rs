@@ -1,15 +1,50 @@
 use super::*;
 use acheflow_client::bridge::{Executor, ExecutorTransport};
+use acheflow_media_api::server_membership::SharedChatEvent;
 use serde_json::{Value, json};
 pub(super) struct Bridge {
     pub host: Weak<ControlHost>,
     pub provider: String,
     pub actor: ExecutorCredential,
+    pub assignment: Option<chat_assignment::Active>,
 }
 impl ExecutorTransport for Bridge {
     async fn request(&self, request: ExecutorRequest) -> Result<Value, String> {
         let host = self.host.upgrade().ok_or("Server stopped.")?;
-        crate::client_bridge::call_server(&host, &self.provider, &self.actor, request).await
+        let event = match (&self.assignment, &request) {
+            (
+                Some(_),
+                ExecutorRequest::Publish {
+                    event: ClientEvent::Chat { message },
+                    ..
+                },
+            ) => Some(SharedChatEvent::Message {
+                message: message.clone(),
+            }),
+            (
+                Some(_),
+                ExecutorRequest::Publish {
+                    event: ClientEvent::Delete { message_id },
+                    ..
+                },
+            ) => Some(SharedChatEvent::Delete {
+                message_id: message_id.clone(),
+            }),
+            (
+                Some(_),
+                ExecutorRequest::Publish {
+                    event: ClientEvent::ClearChat {},
+                    ..
+                },
+            ) => Some(SharedChatEvent::Clear {}),
+            _ => None,
+        };
+        let result =
+            crate::client_bridge::call_server(&host, &self.provider, &self.actor, request).await?;
+        if let (Some(assignment), Some(event)) = (&self.assignment, event) {
+            assignment.share(&self.actor.workspace_id, event);
+        }
+        Ok(result)
     }
 }
 struct Registration<'a> {

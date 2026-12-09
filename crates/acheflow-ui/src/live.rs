@@ -125,13 +125,23 @@ pub(crate) fn StandaloneChat(running: bool) -> Element {
     }
 }
 #[component]
-fn Analytics() -> Element {
+pub(crate) fn Analytics(#[props(default)] hide_notice: bool) -> Element {
     let client = use_context::<LiveClient>();
     let state = if client.owns() {
         client.status.read().clone()
     } else {
         None
     };
+    rsx! {
+        if !hide_notice {crate::interaction::Notice {}}
+        crate::interaction::Audience {}
+        LiveCounters {state, running:client.running()}
+        crate::traffic::TrafficCharts {}
+    }
+}
+
+#[component]
+pub(crate) fn LiveCounters(state: Option<LiveStatus>, running: bool) -> Element {
     let sources = state
         .as_ref()
         .map(|s| s.sources.iter().filter(|s| s.connected).count())
@@ -161,13 +171,10 @@ fn Analytics() -> Element {
         })
         .unwrap_or(0);
     rsx! {
-        crate::interaction::Notice {}
-        crate::interaction::Audience {}
-        div {class:"page-heading",div {h1 {{tr("Analytics")}}p {{tr("Server media worker counters")}}}span {class:"badge",if client.running(){{tr("Running")}}else{{tr("Idle")}}}}
+        div {class:"page-heading",div {h1 {{tr("Analytics")}}p {{tr("Server media worker counters")}}}span {class:"badge",if running {{tr("Running")}}else{{tr("Idle")}}}}
         div {class:"stats",for (label,value) in [("CONNECTED SOURCES",sources.to_string()),("RENDERED FRAMES",rendered.to_string()),("STREAMING OUTPUTS",outputs.to_string()),("ENCODED FRAMES",encoded.to_string())] {
             div {class:"stat",span {class:"stat-label",{tr(label)}}strong {"{value}"}span {class:"stat-detail",{tr("Reported by server")}}}
         }}
-        crate::traffic::TrafficCharts {}
     }
 }
 #[component]

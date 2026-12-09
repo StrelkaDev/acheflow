@@ -39,9 +39,11 @@ mod media_monitor;
 mod microphone_input;
 mod native_activation;
 mod output;
+mod packet_crypto;
 #[cfg(test)]
 mod pipeline_tests;
 mod providers;
+pub mod quorum;
 mod relay;
 mod rtmp;
 mod server_workspace;
@@ -276,6 +278,7 @@ async fn serve(
         .fallback_service(ServeDir::new(web_root).append_index_html_on_directories(true))
         .layer(axum::middleware::from_fn(diagnostics::requests));
     let app = access.protect(app);
+    let membership_task = tokio::spawn(access.sync_server_membership(runtime.shutdown.clone()));
     let rtmp_runtime = runtime.clone();
     let rtmp_task = tokio::spawn(async move {
         if let Err(error) = rtmp::serve(rtmp_listener, rtmp_runtime, rtmp_tls).await {
@@ -310,6 +313,7 @@ async fn serve(
     shutdown_task.abort();
     control_host.providers.suspend(&control_host).await;
     runtime.close().await;
+    membership_task.abort();
     if let Some(task) = native_task {
         let _ = task.await;
     }

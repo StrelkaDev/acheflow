@@ -165,6 +165,9 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
             std::sync::Arc::new(Mutex::new(capabilities.clone())),
             "127.0.0.1:1935".into(),
         );
+        let workspace = acheflow_media_api::workspace::Workspace::default();
+        let workspace_id = workspace.id.clone();
+        *runtime.workspace.write().unwrap() = Some(workspace);
         let mut start_request = request(input, input_port, &target);
         if transcode {
             start_request.outputs[0].transcode = Some(acheflow_media_api::relay::RelayTranscode {
@@ -238,7 +241,17 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
             }
         };
         let watch_preview = async {
-            let paths = preview_routes(State(runtime.clone())).await.0;
+            assert!(matches!(
+                preview_routes(
+                    State(runtime.clone()),
+                    Query(WorkspaceQuery {workspace:Some("other-workspace".into())}),
+                ).await,
+                Err(StatusCode::CONFLICT),
+            ));
+            let paths = preview_routes(
+                State(runtime.clone()),
+                Query(WorkspaceQuery {workspace:Some(workspace_id.clone())}),
+            ).await.unwrap().0;
             assert_eq!(paths[0].input, input);
             assert_eq!(paths[0].port, input_port);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -247,6 +260,7 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
                     State(runtime.clone()),
                     RoutePath((input, input_port)),
                     Query(PreviewQuery {
+                        workspace: Some(workspace_id.clone()),
                         after: None,
                         reduced: false,
                     }),

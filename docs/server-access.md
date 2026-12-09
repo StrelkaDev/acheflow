@@ -62,6 +62,259 @@ its backups as administrator credentials. On Unix it must be a regular private
 file (0600). On Windows keep its directory private through inherited ACLs. Startup
 fails closed on corruption or unsafe Unix permissions rather than resetting access.
 
+## Connect servers
+
+1. On the coordinator, open **Settings → Device access → Servers**, select the
+   participating server's role and select **Invite server**. Share the one-use
+   code privately. It expires after ten minutes.
+2. On the participating server, sign in as the server owner. In **Servers**,
+   enter the coordinator's address, a name for this server and the invitation
+   code. Select **Join coordinator**. Use trusted HTTPS for a coordinator on
+   another machine. Loopback HTTP accepts literal loopback IP addresses.
+3. Use the coordinator's **Servers** list to change a member's role or remove
+   it. Members refresh their saved roster automatically. While a coordinator is
+   unreachable, the panel labels the saved list accordingly. When a member
+   learns its access was revoked, it clears the list.
+
+The participating server keeps its dedicated coordinator credential in its
+private access file. Protect this file and its backups as administrator
+credentials. Server membership roles describe the members in the roster. Use
+the broadcast mode dropdown on each server to choose its operating mode.
+
+On a participating server, sign in under **Manage servers through the
+coordinator** with a device invitation that grants **Manage device access**
+on the coordinator. The same panel can then issue server invitations, change
+roles and remove members. For cross-origin browser sessions, the coordinator
+must trust the UI origin through `ACHEFLOW_UI_ORIGINS`.
+
+The panel shows the saved project and revision on both servers. In **Project
+copies**, an administrator with workspace management permissions can review the
+coordinator project and save a copy on the participating server. The review
+lists scenes, sources and missing local bindings. Saving checks both server
+revisions and the revision of the existing copy. Review again after a conflict.
+
+The copy contains scene layouts, source identities and canvas settings. Each
+server keeps its ingest endpoints and keys, outputs, device bindings, extension
+settings, account credentials and local channel permissions locally. Saving a copy
+leaves the running workspace and editor drafts intact.
+
+Open **Configure local bindings** on the saved copy. For each shared source,
+choose a compatible source already saved on this server. Matching source IDs
+are preselected. Each local source can be used once. Add missing inputs in
+Studio and save the workspace before returning to the copy. Source settings
+stay local and scene references keep the shared source IDs. Unused local
+sources are preserved and get a new ID only if their old ID is taken by the copy.
+
+**Apply saved copy** is a separate action. Use the same project ID, stop Live or
+Relay, and deactivate connected inputs and running extensions before applying.
+**Restore previous copy** swaps the two saved revisions. Apply the restored
+revision explicitly if it should replace the saved workspace.
+
+On the coordinator, open **Shared executor rules** to allow only listed
+provider, account and channel combinations. Select capabilities per entry.
+These rules limit registered server and client executors and preserve their
+local grants and provider authorization. An empty list blocks registered
+execution. **Local permissions** uses the server's own settings. The rules
+use stable channel IDs across broadcasts. Personal chat sending uses its
+separate authorization flow.
+
+In the platform chat composer, use **Sender** to choose your device account
+or an authorized executor. Fresh announcements for the same project list
+eligible executors on connected servers, labeled by server. A channel can have
+one chat collector and senders using distinct accounts. Selection is bound to
+that server process, connection and generation. If it disconnects, restarts or
+loses sending permission, select a sender again. Commands without a sender use only local
+executors and require an unambiguous executor for each target channel.
+
+The coordinator hands each remote send to its designated server once and
+returns the executor's result to the origin. Both servers check the active
+project. The coordinator checks the current shared rules and the destination
+checks the selected connection and its local authorization before queuing the
+send. Each server keeps its 256 most recent outgoing remote sends and their
+results in a private per-project journal. The coordinator records each handoff
+before replying and keeps routing records for ten minutes. The sending server
+keeps collected receipts until the coordinator acknowledges them.
+
+After a coordinator restart, commands still waiting for handoff are rejected.
+Handed-off commands without a recorded receipt show an unknown outcome and
+are never issued again. A restart of the origin alone restores its pending
+sends and queries the same coordinator records using the original request IDs.
+Stored sends and receipts are scoped to their original coordinator.
+Check the platform before submitting a new send with an unknown outcome.
+
+Joined servers receive shared rules at the next successful discovery refresh
+for the same active project. They persist the applied rules and keep them
+during a temporary disconnection. A revoked capability cancels queued
+instructions. Work already handed off can have an uncertain outcome. Newly
+granted capabilities are checked at the next executor registration.
+
+Project copies show the rules that were current when the coordinator exported
+them. Applying or restoring a layout preserves the active rules. Managed server
+collectors currently require chat read.
+
+When multiple joined servers configure the same platform channel, the
+coordinator assigns one collector. A server needs an enabled extension and its
+own authorization for the channel. The provider card shows **Waiting for channel
+assignment** while another server holds the assignment or the coordinator
+cannot grant one. A replacement can take over after the previous assignment
+expires. Servers following the same saved project ID receive the common feed,
+single-message deletions and channel-wide clears. A clear applies to messages
+before its position in that channel's shared feed.
+
+A member can catch up after reconnecting, including after a coordinator restart.
+The coordinator retains up to 2,000 events or 8 MiB of recent history for its
+active shared project and remembers recent event identities for deduplication.
+Its private chat journal is stored beside the server access file. Protect it
+and its backups as chat history.
+
+In **Moderation → Event history**, users with interactive view or management
+access can browse donations, interaction requests and results, and platform
+polls for the active project. **Client execution** shows each accepted device
+receipt with the action, provider and result. The authenticated device must
+hold the current execution lease in the active workspace. Client execution
+records omit message text, account details and provider receipt IDs. An interaction request
+appears separately from its result. Poll history shows state and vote-count changes per channel,
+including the final result when the provider reports it.
+When a donation provider reports a correction, **Donations** retains the
+original and shows the correction with its source revision.
+**Live formats** shows when each horizontal or vertical format starts and stops,
+including preview runs. Each record identifies its originating server.
+**Relay routes** records the start and stop of a route in the workspace that
+started it. The history shows the input protocol and port and omits destinations
+and stream credentials.
+Without anchors, connected servers forward observations to the coordinator.
+The sender stages observations on disk before delivery. Pending observations
+resume after restart when the same workspace and network are active.
+With anchors, each server records its observations locally and queues encrypted
+delivery to servers that advertise event support in the same active workspace.
+A recipient acknowledges an observation after storing it. The sender retries
+pending deliveries after restarting. Earlier coordinator history remains
+available under **Coordinator project history** while the coordinator has the
+same active workspace. The journal keeps up to 1,000 records within 4 MiB per
+project and deduplicates recent events after retry and restart.
+
+In **Moderation**, use **Monitor server** to select the workspace server or
+enter the address of a Live or Relay server. Pair with a device invitation
+from that server. For browser access, the remote server must trust the UI
+origin through `ACHEFLOW_UI_ORIGINS`. Preview and analytics require
+**View Studio**. Remote interaction status requires interactive view or
+management permission and is read-only. The remote server must have the same
+active workspace. Chat and event history use the workspace server.
+
+Select **Platform chat** in the same panel to browse the coordinator’s shared
+chat history with the chat read permission. Deletions and channel clears appear
+as separate entries. Earlier pages hide the authors and text of messages
+removed by moderation. Chat history uses the retention limits of the shared
+chat journal above.
+
+Select **Team chat** in the same panel to exchange messages with people on
+servers connected to the same coordinator and using the same active project.
+Grant **Read team chat** and **Send team chat** independently when inviting
+devices. The sending server takes the author from the device’s signed-in
+profile. The coordinator confirms the write and stores the message in the
+project journal. If confirmation is lost, retry the same draft to reuse its
+message ID. Confirmed messages survive a coordinator restart within the journal
+retention limits. Drafts are held in the open chat panel.
+
+Server reports for platform chat, team chat, donations, interactions and polls use one
+versioned message envelope. The sender supplies the project, message ID, topic,
+source timestamp and payload. The coordinator authenticates the sender and
+routes supported topics to their handlers. Each handler validates its payload
+and keeps its own history position. Unsupported topics have no effect on a
+receiver, and action commands use their existing authorization paths.
+
+Nodes advertise their active workspace ID, protocol versions and message topics
+every five seconds while connected. Switching the active workspace triggers an
+immediate refresh on a participating server. The coordinator shares current
+announcements with members and expires them after twenty seconds without renewal.
+The **Active workspace groups** section in **Servers** groups fresh server
+announcements by workspace. **Supported server messages** shows the individual
+announcements. The network roster continues to synchronize across groups.
+Project chat, events and remote chat execution currently use the group with the
+coordinator's active workspace. A remote chat receiver checks the workspace on
+each assigned command before execution. Remote chat commands require protocol
+version 2 on both servers.
+
+Under **Active workspace groups**, select **Configure workspace voters** on
+the coordinator or sign in to it from a member with **Manage device access**.
+Select servers currently active in that workspace. A configured voter stays
+on the list after it disconnects, changes workspace or is removed from the
+network roster. The majority is half the configured list rounded down plus one.
+A stale edit asks you to review the current list before retrying. This list
+configures the voters for future workspace elections.
+The panel shows a preferred candidate when enough configured voters have
+fresh announcements for that workspace. It lists an active anchor voter ahead
+of an equally eligible server. This display uses announcements. Workspace
+elections will also check replication progress and require a majority vote.
+
+In **Servers**, enable **Anchor server** beside any server with a stable HTTPS
+address and save that address. You can mark multiple servers. The network
+roster distributes the addresses independently of broadcast roles and
+workspace voters.
+
+Admins can test the anchor route with `POST /api/server-membership/anchor-probes`
+on the sending server and a JSON body of `{"server_id":"<recipient-server-id>"}`.
+Both participants must have the same active workspace. The response identifies
+the relay that queued the probe. Read `GET /api/server-membership/anchor-probes`
+on the destination to confirm receipt by probe ID. Participants make outbound
+requests and anchors queue encrypted probes in memory. The network coordinator
+issues short-lived transport credentials. Chat, project events and commands
+use their existing coordinator routes on networks without anchors.
+
+On a network with anchors, senders try the configured anchors first. If none
+accepts within the routing deadline, the network coordinator can queue the
+same encrypted packet on its known membership endpoint. Recipients check
+both types of queues so they can finish deliveries that were sent during
+an outage. Relay priority does not change the network directory authority.
+
+An anchor also stores a read-only replica of the network directory. In
+**Servers**, its connection status shows the replica's roster revision and
+whether it matches the most recently confirmed coordinator state. The replica
+holds membership, anchor addresses, workspace voter lists and peer credential
+verifiers. The coordinator retains its pending invitations, device credentials
+and transport signing key locally. A network revocation removes the peer from the
+next replica. Removing a server's anchor designation clears its local replica.
+The current coordinator still manages the directory and issues credentials.
+The directory keeps a stable network ID separate from the coordinator's
+server identity. Existing directories retain their original network ID.
+Transport credentials and outgoing journal deliveries use that ID across
+restarts. An unexpected coordinator or network identity in a roster refresh
+is rejected. Members pin the directory signing key and verify later snapshots.
+
+Each server also has a signing key for future quorum traffic. During discovery,
+the coordinator verifies possession and includes the public key in the signed
+directory. A restart or planned transfer preserves the keys. Removing a
+server removes its key from the next roster. Members retain their last verified
+public-key directory during an outage.
+
+To move the directory, open **Transfer network coordination** on the
+coordinator, select a configured anchor and confirm. The destination must
+answer a signed readiness check with its current replica and own signing key.
+After confirmation, the previous coordinator serves the signed transition
+while the anchor takes over. Keep the previous endpoint reachable until the
+members have reconnected. A member can follow consecutive signed transitions
+if the intermediate endpoints are still reachable. The former coordinator keeps
+its local workspace. Shared project journals are governed separately.
+
+On a network with anchors, **Team chat** saves messages and the delivery queue
+on the sending server. The queue includes peers that advertise team chat
+support in the same active workspace when the message is sent. Upgrade the
+participating servers before enabling this route. Each recipient acknowledges
+the message after storing it. The sender retries outstanding deliveries after a
+restart and the recipient deduplicates messages within its journal retention
+window. The confirmation in the composer means the message was queued locally.
+To view earlier messages still stored on the coordinator, choose
+**Coordinator chat history** when it has the same active workspace.
+Project observations have their own journal view and delivery capability.
+Execution commands continue to use the coordinator routes.
+
+A joined server can pull an active project and a selected set of topics through
+`POST /api/server-membership/subscriptions`. It submits the returned cursor on
+the next request, including after a reconnect. One cursor carries independent
+positions for chat and project events. Use a fresh subscription when changing
+projects, coordinators or topics. Responses identify unsupported topics and
+history gaps so the recipient can distinguish an empty page from missing history.
+
 ## Permissions
 
 Grants are independent. **Manage device access** does not imply other rights;

@@ -3,6 +3,7 @@ use crate::control::{ControlHost, Services};
 use acheflow_extension_api::integration::*;
 use acheflow_extension_api::{ExtensionPanel, PanelWidget};
 use acheflow_media_api::control::{ControlAction, ControlRequest};
+use acheflow_media_api::project_events::{PollHistoryUpdate, ProjectEvent};
 use serde_json::{Value, json};
 
 pub fn topic(effect: &Value) -> &str {
@@ -40,7 +41,9 @@ fn dispatch(
             request,
             channel,
             payload["text"].as_str().ok_or("missing text")?,
-        );
+            None,
+            None,
+        ).map(|_| ());
     }
     if !host
         .services
@@ -65,6 +68,37 @@ fn dispatch(
 }
 pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), String> {
     match &request.action {
+        ControlAction::SendChatAs { target, sender, text } if sender.route.is_some() => {
+            if text.trim().is_empty() || text.len() > 8192 {
+                return Err("invalid_argument: invalid chat text".into());
+            }
+            let access = host.access().ok_or("unavailable: remote chat is unavailable")?;
+            let queued = access.queue_remote_chat(&request.workspace_id, acheflow_media_api::remote_chat::SendRequest {
+                request_id: request.request_id.clone(),
+                target: target.clone(),
+                sender: sender.clone(),
+                text: text.clone(),
+            })?;
+            if queued {
+                host.services.lock().unwrap().interaction.begin_send(
+                    &request.request_id, text, std::slice::from_ref(target), crate::control::now_ms(),
+                )?;
+            }
+        }
+        ControlAction::SendChatAs { target, sender, text } => {
+            let channel = host.services.lock().unwrap().integrations
+                .targets(std::slice::from_ref(target), "chat.send")?
+                .into_iter().next().ok_or("unavailable: selected channel disconnected")?;
+            if text.trim().is_empty() || text.len() > 8192
+                || channel.constraints.get("chat.max_chars").is_some_and(|limit| text.chars().count() as u64 > *limit)
+            {
+                return Err("invalid_argument: invalid chat text or channel limit exceeded".into());
+            }
+            crate::client_bridge::enqueue_chat(host, request, &channel, text, Some(sender), None)?;
+            host.services.lock().unwrap().interaction.begin_send(
+                &request.request_id, text, std::slice::from_ref(target), crate::control::now_ms(),
+            )?;
+        }
         ControlAction::SendChat { targets, text } => {
             let channels = host
                 .services
@@ -147,7 +181,8 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                     "poll.create",
                     json!({"poll_id":id,"question":poll.question,"options":poll.options,"duration_seconds":poll.duration_seconds}),
                 ) {
-                    host.services.lock().unwrap().interaction.update_poll(
+                    let event = poll_history(
+                        &mut host.services.lock().unwrap(),
                         &channel.extension_id,
                         PollUpdate {
                             poll_id: id,
@@ -159,6 +194,9 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                         },
                         crate::control::now_ms(),
                     )?;
+                    if let Some(event) = event {
+                        host.record_project_event(&request.workspace_id, &channel.extension_id, event);
+                    }
                 }
             }
         }
@@ -254,18 +292,12 @@ pub fn publish(
     state: &mut Services,
     origin: &str,
     effect: &Value,
-    now: u64,
 ) -> Result<(Option<SceneAction>, bool), String> {
     match effect["type"].as_str() {
         Some("channel") => state.integrations.register_channel(
             origin,
             serde_json::from_value(effect["channel"].clone())
                 .map_err(|_| "invalid channel descriptor")?,
-        )?,
-        Some("poll") => state.interaction.update_poll(
-            origin,
-            serde_json::from_value(effect["update"].clone()).map_err(|_| "invalid poll update")?,
-            now,
         )?,
         Some("donation") => {
             let changed = state.integrations.donation(
@@ -328,6 +360,36 @@ pub fn publish(
         _ => return Err("unsupported domain event".into()),
     }
     Ok((None, true))
+}
+
+pub(crate) fn poll_history(
+    state: &mut Services,
+    origin: &str,
+    update: PollUpdate,
+    now: u64,
+) -> Result<Option<ProjectEvent>, String> {
+    let channel_id = update.channel_id.clone();
+    let channel = acheflow_extension_api::interaction::channel_key(origin, &channel_id);
+    let Some(poll) = state.interaction.update_poll(origin, update, now)? else {
+        return Ok(None);
+    };
+    let target = poll
+        .targets
+        .iter()
+        .find(|target| target.channel == channel)
+        .ok_or("poll channel disappeared")?;
+    Ok(Some(ProjectEvent::Poll {
+        update: PollHistoryUpdate {
+            event_id: acheflow_media_api::workspace::new_token(),
+            poll_id: poll.id,
+            channel_id,
+            external_id: target.external_id.clone(),
+            question: poll.question.clone(),
+            options: poll.options.clone(),
+            state: target.state.clone(),
+            votes: target.votes.clone(),
+        },
+    }))
 }
 
 pub fn validate_effect(host: &ControlHost, origin: &str, effect: &Value) -> Result<(), String> {

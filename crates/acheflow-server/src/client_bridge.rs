@@ -1,7 +1,8 @@
 //! Credential-free adapter from authenticated executor MCP calls to domain services.
 use crate::control::{ControlHost, now_ms};
 use acheflow_extension_api::{client_execution::*, integration::Channel};
-use acheflow_media_api::control::ControlRequest;
+use acheflow_media_api::control::{ChatSender, ChatSenderRef, ControlRequest};
+use acheflow_media_api::project_events::{EventInput, ProjectEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -45,6 +46,8 @@ pub async fn studio(
             axum::http::StatusCode::CONFLICT
         } else if message.starts_with("forbidden") {
             axum::http::StatusCode::FORBIDDEN
+        } else if message.starts_with("unavailable:") {
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
         } else {
             axum::http::StatusCode::BAD_REQUEST
         };
@@ -103,6 +106,13 @@ async fn call_inner(
     device_grant: Option<&crate::access::DeviceGrant>,
 ) -> Result<Value, String> {
     let _command = host.command_lock.lock().await;
+    let _report_control = if server_provider.is_none()
+        && matches!(&request, ExecutorRequest::Report { .. })
+    {
+        Some(host.runtime.control.lock().await)
+    } else {
+        None
+    };
     if let Some(grant) = device_grant {
         use acheflow_media_api::access::Permission as P;
         let actor = grant.current().ok_or("forbidden: device session expired")?;
@@ -189,7 +199,12 @@ async fn call_inner(
                             "forbidden: connection does not match the server binding".into()
                         );
                     }
-                } else if server_binding.is_some() {
+                } else if server_binding.is_some_and(|binding| {
+                    binding.account_id == connection.account_id
+                        || connection.capabilities.iter().any(|capability| matches!(
+                            capability, Capability::ChatRead | Capability::AudienceRead,
+                        ))
+                }) {
                     return Err("forbidden: this channel is collected by the server".into());
                 }
                 if host
@@ -226,10 +241,28 @@ async fn call_inner(
             generation,
             receipt,
         } => {
+            let access = if server_provider.is_none() {
+                host.access()
+            } else {
+                None
+            };
             host.client_execution
                 .lock()
                 .unwrap()
-                .report(workspace, &actor.id, generation, receipt, now)?;
+                .report_with(workspace, &actor.id, generation, receipt, now, |instruction, receipt| {
+                    if let Some(access) = &access {
+                        access.stage_project_event(workspace, EventInput {
+                            source: instruction.connection.provider.clone(),
+                            occurred_at_ms: now,
+                            event: ProjectEvent::ClientExecution {
+                                event_id: instruction.id.clone(),
+                                action: instruction.action.capability(),
+                                outcome: receipt.outcome,
+                            },
+                        })?;
+                    }
+                    Ok(())
+                })?;
             host.snapshot(0, 1);
             Ok(json!({"ok":true}))
         }
@@ -282,28 +315,58 @@ async fn call_inner(
     }
 }
 
+pub(crate) fn chat_senders(executors: &[ExecutorStatus]) -> Vec<ChatSender> {
+    executors.iter().flat_map(|executor| {
+        executor.connections.iter().filter(|connection| {
+            connection.capabilities.contains(&Capability::ChatSend)
+        }).map(|connection| ChatSender {
+            target: acheflow_extension_api::interaction::channel_key(&connection.provider, &connection.channel_id),
+            account_id: connection.account_id.clone(),
+            server_owned: executor.client_id.starts_with("server-"),
+            channel_label: connection.channel_label.as_ref().filter(|label| {
+                !label.chars().any(char::is_control)
+            }).cloned(),
+            server_name: None,
+            sender: ChatSenderRef {
+                client_id: executor.client_id.clone(),
+                generation: executor.generation,
+                connection_id: connection.id.clone(),
+                route: None,
+            },
+        })
+    }).collect()
+}
+
 pub fn enqueue_chat(
     host: &ControlHost,
     request: &ControlRequest,
     channel: &Channel,
     text: &str,
-) -> Result<(), String> {
+    sender: Option<&ChatSenderRef>,
+    deadline: Option<u64>,
+) -> Result<Instruction, String> {
     let now = now_ms();
     let mut registry = host.client_execution.lock().unwrap();
     let executors = registry.connections(&request.workspace_id, now);
-    let (executor, connection) = executors
-        .iter()
-        .find_map(|e| {
-            e.connections
-                .iter()
-                .find(|c| {
-                    c.provider == channel.extension_id
-                        && c.channel_id == channel.id
-                        && c.capabilities.contains(&Capability::ChatSend)
-                })
-                .map(|c| (e, c))
-        })
-        .ok_or("unavailable: channel executor disconnected")?;
+    let mut candidates = executors.iter().flat_map(|executor| {
+        executor.connections.iter().map(move |connection| (executor, connection))
+    }).filter(|(executor, connection)| {
+        connection.provider == channel.extension_id
+            && connection.channel_id == channel.id
+            && connection.capabilities.contains(&Capability::ChatSend)
+            && sender.is_none_or(|sender| {
+                sender.client_id == executor.client_id && sender.generation == executor.generation
+                    && sender.connection_id == connection.id
+            })
+    });
+    let (executor, connection) = candidates.next().ok_or(if sender.is_some() {
+        "unavailable: selected chat sender disconnected or lost permission"
+    } else {
+        "unavailable: channel executor disconnected"
+    })?;
+    if candidates.next().is_some() {
+        return Err("conflict: choose a chat sender for this channel".into());
+    }
     let hash = openssl::sha::sha256(
         &serde_json::to_vec(&(&request.request_id, &channel.extension_id, &channel.id))
             .map_err(|_| "invalid instruction identity")?,
@@ -314,6 +377,10 @@ pub fn enqueue_chat(
         .split(':')
         .next()
         .ok_or("invalid request identity")?;
+    let expires_at_ms = time
+        .parse::<u64>()
+        .map_err(|_| "invalid request time")?
+        .saturating_add(30_000);
     registry.enqueue(
         &request.workspace_id,
         InstructionRequest {
@@ -323,14 +390,10 @@ pub fn enqueue_chat(
             generation: executor.generation,
             connection_id: connection.id.clone(),
             action: ClientAction::SendChat { text: text.into() },
-            expires_at_ms: time
-                .parse::<u64>()
-                .map_err(|_| "invalid request time")?
-                .saturating_add(30_000),
+            expires_at_ms: deadline.map_or(expires_at_ms, |deadline| deadline.min(expires_at_ms)),
         },
         now,
-    )?;
-    Ok(())
+    )
 }
 
 /// Called with the host's workspace/services locks held; never reacquires them.
@@ -345,8 +408,10 @@ pub fn refresh(
         .as_deref()
         .map(|owner| {
             let mut registry = host.client_execution.lock().unwrap();
-            let policy = workspace.unwrap().client_capabilities.clone();
-            if registry.set_policy(owner, policy, now).is_err() {
+            let workspace = workspace.unwrap();
+            if registry.set_channel_policies(
+                owner, workspace.client_capabilities.clone(), workspace.executor_rules.grants().map(<[_]>::to_vec), now,
+            ).is_err() {
                 registry.withdraw_workspace(owner, now);
             }
             registry.connections(owner, now)
@@ -388,26 +453,27 @@ pub fn refresh(
         for channel in unavailable {
             state.analytics.disconnect_channel(id, &channel);
         }
-        for c in &connections {
-            let mut caps = Vec::new();
-            if c.capabilities.contains(&Capability::ChatRead) {
-                caps.push("chat.read".into());
-            }
-            if c.capabilities.contains(&Capability::ChatSend) {
-                caps.push("chat.send".into());
-            }
+        let mut channels = std::collections::BTreeMap::<&str, Vec<&Connection>>::new();
+        for connection in connections {
+            channels.entry(&connection.channel_id).or_default().push(connection);
+        }
+        for (channel_id, connections) in channels {
+            let primary = connections.iter().copied().max_by_key(|connection| {
+                (connection.capabilities.contains(&Capability::ChatRead), connection.stream_id.is_some())
+            }).expect("channel has at least one connection");
+            let capabilities = [(Capability::ChatRead, "chat.read"), (Capability::ChatSend, "chat.send")]
+                .into_iter().filter(|(capability, _)| connections.iter().any(|connection| {
+                    connection.capabilities.contains(capability)
+                })).map(|(_, label)| label.into()).collect();
             let _ = state.integrations.register_channel(
                 id,
-                acheflow_extension_api::integration::Channel {
-                    stream_id: c.stream_id.clone(),
-                    player_url: c.player_url.clone(),
-                    id: c.channel_id.clone(),
+                Channel {
+                    stream_id: primary.stream_id.clone(),
+                    player_url: primary.player_url.clone(),
+                    id: channel_id.into(),
                     extension_id: id.clone(),
-                    label: c
-                        .channel_label
-                        .clone()
-                        .unwrap_or_else(|| format!("{} channel", c.provider)),
-                    capabilities: caps,
+                    label: primary.channel_label.clone().unwrap_or_else(|| format!("{id} channel")),
+                    capabilities,
                     constraints: Default::default(),
                 },
             );

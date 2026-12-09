@@ -1,5 +1,20 @@
 # Release notes
 
+## 0.1.16 — 2026-12-09
+
+- The broadcast mode menu now includes Moderation with analytics, previews,
+  chat, and interactive activity. Moderation can monitor a paired Live or
+  Relay server in the active workspace.
+- Server management supports shared rosters, server roles, multiple anchors,
+  workspace voting groups, and planned directory coordinator handoff.
+- Connected servers can share saved project layouts with local source bindings
+  and synchronize executor rules. Credentials and output settings stay local.
+- Shared platform chat coordinates collection and remote sending across
+  servers. Team chat keeps its own workspace history.
+- Workspace event history records donations and corrections, interactions,
+  polls, client execution reports, and Live and Relay activity. Pending event
+  deliveries resume after a restart.
+
 ## 0.1.15 — 2026-12-07
 
 - Relay has an Analytics tab with audience data and live counts for forwarding,

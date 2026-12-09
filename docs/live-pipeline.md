@@ -69,6 +69,16 @@ link to open the player in a browser.
 **Relay / Analytics** shows audience metrics, counts of forwarding, waiting
 and retrying routes, and the number of outputs configured on active routes.
 
+### Moderation
+
+Choose **Moderation** from the mode selector to monitor an active Live or Relay
+session. The mode has **Preview**, **Analytics**, **Chat**, and **Interactive**
+tabs. Preview lists active inputs, Live program feeds, and available broadcasts
+published by extensions. Analytics follows the current session's mode. Your
+device permissions determine which tabs and chat or interactive actions are
+available. You can enter Moderation and return to the active media mode
+without stopping the session.
+
 **Reduce preview quality** requests a lower-bitrate H.264 preview. The server
 uses a single CPU encoding worker when CPU and memory telemetry show headroom.
 With insufficient headroom, the player falls back to original video if bandwidth

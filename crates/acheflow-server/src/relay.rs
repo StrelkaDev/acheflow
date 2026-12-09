@@ -4,6 +4,7 @@ use crate::{live::RuntimeState, rtmp};
 use acheflow_media_api::{
     MediaCapabilities, MediaType,
     live::ApiError,
+    project_events::{EventInput, ProjectEvent, RunTransition},
     relay::{
         MAX_RELAY_OUTPUTS, MAX_RELAY_ROUTES, RelayInput, RelayOutput, RelayPhase, RelayRoute,
         RelayStatus, StartRelay, valid_rtmp_stream_key,
@@ -20,6 +21,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     process::Stdio,
+    sync::{Arc, Weak},
     time::Duration,
 };
 use tokio::{
@@ -40,11 +42,40 @@ pub(crate) struct Relay {
 }
 
 struct Session {
+    workspace_id: Option<String>,
     cancel: CancellationToken,
     task: JoinHandle<()>,
     phase: watch::Receiver<RelayPhase>,
     route: RelayRoute,
     preview: preview::Preview,
+}
+
+struct RouteHistory {
+    access: Weak<crate::access::Access>,
+    workspace_id: String,
+    run_id: String,
+    input: RelayInput,
+    port: u16,
+}
+
+impl RouteHistory {
+    fn record(&self, transition: RunTransition) {
+        if let Some(access) = self.access.upgrade() {
+            access.queue_project_event(
+                &self.workspace_id,
+                EventInput {
+                    source: "relay".into(),
+                    occurred_at_ms: crate::control::now_ms(),
+                    event: ProjectEvent::RelayRoute {
+                        run_id: self.run_id.clone(),
+                        input: self.input,
+                        port: self.port,
+                        transition,
+                    },
+                },
+            );
+        }
+    }
 }
 
 type Error = (StatusCode, Json<ApiError>);
@@ -121,14 +152,36 @@ async fn status(State(runtime): State<RuntimeState>) -> Json<RelayStatus> {
     Json(runtime.relay.status(&sessions))
 }
 
+#[derive(serde::Deserialize)]
+struct WorkspaceQuery {
+    workspace: Option<String>,
+}
+
+fn match_active_workspace(runtime: &RuntimeState, requested: Option<&str>) -> Result<(), StatusCode> {
+    if let Some(requested) = requested
+        && !runtime.workspace.read().unwrap().as_ref().is_some_and(|active| active.id == requested)
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(())
+}
+
+impl Session {
+    fn visible_for(&self, workspace: Option<&str>) -> bool {
+        !self.task.is_finished() && workspace.is_none_or(|id| self.workspace_id.as_deref() == Some(id))
+    }
+}
+
 async fn analytics(
     State(runtime): State<RuntimeState>,
-) -> Json<acheflow_media_api::relay::RelayAnalytics> {
+    Query(query): Query<WorkspaceQuery>,
+) -> Result<Json<acheflow_media_api::relay::RelayAnalytics>, StatusCode> {
     let sessions = runtime.relay.sessions.lock().await;
+    match_active_workspace(&runtime, query.workspace.as_deref())?;
     let mut totals = acheflow_media_api::relay::RelayAnalytics::default();
     for session in sessions
         .iter()
-        .filter(|session| !session.task.is_finished())
+        .filter(|session| session.visible_for(query.workspace.as_deref()))
     {
         totals.outputs += session.route.outputs.len();
         match *session.phase.borrow() {
@@ -137,27 +190,30 @@ async fn analytics(
             RelayPhase::Retrying => totals.retrying += 1,
         }
     }
-    Json(totals)
+    Ok(Json(totals))
 }
 
 async fn preview_routes(
     State(runtime): State<RuntimeState>,
-) -> Json<Vec<acheflow_media_api::relay::RelayPreviewSource>> {
+    Query(query): Query<WorkspaceQuery>,
+) -> Result<Json<Vec<acheflow_media_api::relay::RelayPreviewSource>>, StatusCode> {
     let sessions = runtime.relay.sessions.lock().await;
-    Json(
+    match_active_workspace(&runtime, query.workspace.as_deref())?;
+    Ok(Json(
         sessions
             .iter()
-            .filter(|session| !session.task.is_finished())
+            .filter(|session| session.visible_for(query.workspace.as_deref()))
             .map(|session| acheflow_media_api::relay::RelayPreviewSource {
                 input: session.route.input,
                 port: session.route.port,
             })
             .collect(),
-    )
+    ))
 }
 
 #[derive(serde::Deserialize)]
 struct PreviewQuery {
+    workspace: Option<String>,
     after: Option<u64>,
     #[serde(default)]
     reduced: bool,
@@ -171,10 +227,13 @@ async fn preview_segment(
     use axum::response::IntoResponse;
     let preview = {
         let sessions = runtime.relay.sessions.lock().await;
+        if let Err(status) = match_active_workspace(&runtime, query.workspace.as_deref()) {
+            return status.into_response();
+        }
         sessions
             .iter()
             .find(|session| {
-                !session.task.is_finished()
+                session.visible_for(query.workspace.as_deref())
                     && session.route.input == input
                     && session.route.port == port
             })
@@ -303,6 +362,25 @@ async fn start(
         )
     })?;
     let route = settings.status();
+    let workspace_id = runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|workspace| workspace.id.clone());
+    let history = workspace_id
+        .as_ref()
+        .zip(runtime.access())
+        .map(|(workspace_id, access)| RouteHistory {
+            access: Arc::downgrade(&access),
+            workspace_id: workspace_id.clone(),
+            run_id: acheflow_media_api::workspace::new_token(),
+            input: route.input,
+            port: route.port,
+        });
+    if let Some(history) = &history {
+        history.record(RunTransition::Started);
+    }
     let task_cancel = cancel.clone();
     let preview = preview::Preview::default();
     let worker_preview = preview.clone();
@@ -335,8 +413,12 @@ async fn start(
             )
             .await;
         }
+        if let Some(history) = history {
+            history.record(RunTransition::Stopped);
+        }
     });
     sessions.push(Session {
+        workspace_id,
         cancel,
         task,
         phase,

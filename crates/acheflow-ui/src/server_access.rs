@@ -1,5 +1,6 @@
 //! Device pairing, permissions and server-scoped authenticated requests.
 mod identity;
+mod server_membership;
 use crate::localization::{tr, trf};
 use crate::project::Workspace;
 use crate::server_settings::ActionButton;
@@ -110,6 +111,21 @@ pub(crate) fn provide_session<F>(
 where
     F: std::future::Future<Output = Option<String>> + 'static,
 {
+    let target = use_memo(move || crate::media::server_url(&project.read(), "/api/access/session"));
+    provide_session_at(move || target(), restore)
+}
+
+pub(crate) fn provide_monitor_session(endpoint: String) {
+    provide_session_at(move || Ok(endpoint.clone()), restore_session);
+}
+
+fn provide_session_at<F>(
+    target: impl Fn() -> Result<String, String> + 'static,
+    restore: impl Fn(String) -> F + Copy + 'static,
+) -> AccessState
+where
+    F: std::future::Future<Output = Option<String>> + 'static,
+{
     let mut state = AccessState {
         session: use_signal(|| None),
         error: use_signal(String::new),
@@ -117,7 +133,6 @@ where
     use_context_provider(|| state);
     let mut unverified = use_signal(|| None);
     use_context_provider(|| UnverifiedSession(unverified));
-    let target = use_memo(move || crate::media::server_url(&project.read(), "/api/access/session"));
     use_resource(move || {
         let endpoint = target();
         state.session.set(None);
@@ -260,15 +275,50 @@ async fn get_session(endpoint: &str) -> Result<Option<Session>, SessionProbeErro
             unavailable,
         })
 }
-async fn pair_device(endpoint: &str, code: String, name: String) -> Result<Session, String> {
+async fn pair_device(
+    endpoint: &str,
+    code: String,
+    name: String,
+    expected_server: Option<&str>,
+) -> Result<Session, String> {
+    pair(endpoint, code, name, expected_server, expected_server.is_some()).await
+}
+
+pub(crate) async fn pair_monitor(endpoint: &str, code: String, name: String) -> Result<(), String> {
+    pair(endpoint, code, name, None, true).await.map(|_| ())
+}
+
+pub(crate) fn validate_pairing_transport(endpoint: &str) -> Result<(), String> {
     let url = url::Url::parse(endpoint).map_err(|_| "Invalid server address.")?;
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
         return Err("Open the server through trusted HTTPS before pairing.".into());
     }
-    let paired: PairResponse = decode(
+    Ok(())
+}
+
+async fn pair(
+    endpoint: &str,
+    code: String,
+    name: String,
+    expected_server: Option<&str>,
+    bearer: bool,
+) -> Result<Session, String> {
+    validate_pairing_transport(endpoint)?;
+    let request = if bearer {
+        client().post(endpoint).header("x-acheflow-request", "1")
+    } else {
         request(reqwest::Method::POST, endpoint)?
-            .header("x-acheflow-client", "native")
+    };
+    #[cfg(target_arch = "wasm32")]
+    let request = if bearer {
+        request.fetch_credentials_omit()
+    } else {
+        request
+    };
+    let paired: PairResponse = decode(
+        request
+            .header("x-acheflow-client", if bearer { "bearer" } else { "native" })
             .json(&PairRequest { code, name })
             .timeout(std::time::Duration::from_secs(10))
             .send()
@@ -276,6 +326,9 @@ async fn pair_device(endpoint: &str, code: String, name: String) -> Result<Sessi
             .map_err(|_| "Cannot pair with this server.")?,
     )
     .await?;
+    if expected_server.is_some_and(|id| id != paired.session.server_id) {
+        return Err("The coordinator identity does not match the saved server.".into());
+    }
     if let Some(token) = paired.token {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -391,6 +444,7 @@ const PERMISSION_GROUPS: [(&str, &[P]); 4] = [
             P::AudioMonitor,
             P::InteractiveView,
             P::ChatRead,
+            P::TeamChatRead,
         ],
     ),
     (
@@ -398,6 +452,7 @@ const PERMISSION_GROUPS: [(&str, &[P]); 4] = [
         &[
             P::ChatSend,
             P::ServerChatSend,
+            P::TeamChatSend,
             P::ScenesManage,
             P::MediaManage,
             P::RelayManage,
@@ -527,6 +582,8 @@ pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool)
         .map(|s| s.device.permissions.clone())
         .unwrap_or_default();
     let administrator = available.contains(&P::AccessManage);
+    let membership_endpoint =
+        crate::media::server_url(&project.read(), "/api/server-membership").ok();
     let current_id = session
         .as_ref()
         .map(|s| s.device.id.clone())
@@ -548,7 +605,7 @@ pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool)
         code.set(String::new());
         spawn(async move {
             let result = match target.clone() {
-                Ok(target) => pair_device(&format!("{target}/pair"), secret, device_name).await,
+                Ok(target) => pair_device(&format!("{target}/pair"), secret, device_name, None).await,
                 Err(e) => Err(e),
             };
             if endpoint.peek().as_ref() != target.as_ref() {
@@ -734,6 +791,12 @@ pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool)
                     ActionButton {class:"access-revoke",disabled:busy() || !device.permissions.is_subset(&available),onclick:move |_|revoke(device.id.clone()),{tr("Remove")}}
                 }}
                 p {class:"access-devices-note",{tr("Removing a device ends its access to this server.")}}
+            }
+            if let (Some(session), Some(endpoint)) = (session.as_ref(), membership_endpoint) {
+                server_membership::Servers {
+                    key: "{endpoint}/{session.server_id}/{session.device.id}",
+                    endpoint,
+                }
             }
         }}
     }}

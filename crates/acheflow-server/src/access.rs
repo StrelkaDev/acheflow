@@ -1,10 +1,18 @@
 //! Device authentication is required even for requests arriving over loopback.
+mod anchor_transport;
 mod direct_actions;
 mod packages;
 mod personal_accounts;
 mod policy;
+mod peer_messages;
+mod peer_subscriptions;
+mod project_events;
+mod project_transfer;
+pub(crate) mod quorum_relay;
+mod remote_chat;
 mod registry;
 mod server_accounts;
+mod server_membership;
 use acheflow_media_api::{
     access::{Devices, InviteRequest, PairRequest, Permission as P, ProfileRequest},
     control::ControlRequest,
@@ -29,6 +37,12 @@ pub(crate) struct Access {
     origins: BTreeSet<String>,
     account_checks: tokio::sync::Semaphore,
     monitor_slots: Arc<tokio::sync::Semaphore>,
+    membership_link: server_membership::Link,
+    anchor_transport: anchor_transport::Transport,
+    quorum_relay: quorum_relay::Mailbox<crate::quorum::relay::Signed<crate::quorum::relay::Packet>>,
+    replication_relay: quorum_relay::Mailbox<crate::quorum::replication::SealedFrame>,
+    project_copies: project_transfer::Copies,
+    remote_chat: remote_chat::Network,
     package_checks: Arc<tokio::sync::Semaphore>,
     pub(crate) package_store: Arc<acheflow_client::package::Store>,
 }
@@ -73,6 +87,8 @@ impl Access {
         host: Arc<crate::control::ControlHost>,
     ) -> Result<Arc<Self>, String> {
         let package_root = path.with_extension("packages");
+        let project_copies = project_transfer::Copies::new(path.with_extension("project-copies"));
+        let remote_chat = remote_chat::Network::new(path.with_extension("remote-chat"));
         let registry = Registry::open(path).map_err(|e| e.1.to_owned())?;
         let origins = std::env::var("ACHEFLOW_UI_ORIGINS")
             .unwrap_or_default()
@@ -90,7 +106,7 @@ impl Access {
             host.replace_package(package);
         }
         *host.packages.lock().unwrap() = Some(package_store.clone());
-        Ok(Arc::new(Self {
+        let access = Arc::new(Self {
             registry,
             package_store,
             package_checks: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -98,7 +114,16 @@ impl Access {
             origins,
             account_checks: tokio::sync::Semaphore::new(2),
             monitor_slots: Arc::new(tokio::sync::Semaphore::new(8)),
-        }))
+            membership_link: server_membership::Link::new()?,
+            anchor_transport: anchor_transport::Transport::new()?,
+            quorum_relay: Default::default(),
+            replication_relay: Default::default(),
+            project_copies,
+            remote_chat,
+        });
+        access.host.providers.attach_access(Arc::downgrade(&access));
+        access.host.runtime.attach_access(Arc::downgrade(&access));
+        Ok(access)
     }
     pub fn routes(self: &Arc<Self>) -> Router {
         Router::new()
@@ -143,6 +168,14 @@ impl Access {
             .route("/api/access/profile", put(profile))
             .route("/api/access/devices", get(devices))
             .route("/api/access/devices/{id}", delete(revoke))
+            .merge(server_membership::routes())
+            .merge(anchor_transport::routes())
+            .merge(quorum_relay::routes())
+            .merge(project_events::routes())
+            .merge(project_transfer::routes())
+            .merge(remote_chat::routes())
+            .merge(peer_messages::routes())
+            .merge(peer_subscriptions::routes())
             .route("/api/access/logout", post(logout))
             .route(
                 "/api/access/server-accounts/{provider}",
@@ -155,6 +188,70 @@ impl Access {
     }
     pub fn protect(self: &Arc<Self>, app: Router) -> Router {
         app.layer(middleware::from_fn_with_state(self.clone(), authorize))
+    }
+
+    pub(crate) async fn sync_server_membership(self: Arc<Self>, shutdown: crate::Shutdown) {
+        tokio::join!(
+            server_membership::sync(self.clone(), shutdown.clone()),
+            server_membership::sync_shared_chat(self.clone(), shutdown.clone()),
+            project_events::sync(self.clone(), shutdown.clone()),
+            anchor_transport::sync(self.clone(), shutdown.clone()),
+            remote_chat::sync(self, shutdown),
+        );
+    }
+
+    pub(crate) async fn claim_chat_collector(
+        &self,
+        request: acheflow_media_api::server_membership::ChatCollectorRequest,
+    ) -> Result<Option<acheflow_media_api::server_membership::ChatCollectorLease>, String> {
+        server_membership::request_chat_collector(self, request)
+            .await
+            .map_err(|error| error.1.into())
+    }
+
+    pub(crate) fn share_chat(
+        &self, workspace_id: &str,
+        assignment: &acheflow_media_api::server_membership::ChatCollectorRequest,
+        event: acheflow_media_api::server_membership::SharedChatEvent,
+    ) {
+        server_membership::share_chat(self, workspace_id, assignment, event);
+    }
+
+    pub(crate) fn queue_project_event(
+        &self, workspace_id: &str, input: acheflow_media_api::project_events::EventInput,
+    ) {
+        if let Err(error) = project_events::queue(self, workspace_id, input) {
+            eprintln!("Could not queue project observation: {}", error.1);
+        }
+    }
+
+    pub(crate) fn stage_project_event(
+        &self,
+        workspace_id: &str,
+        input: acheflow_media_api::project_events::EventInput,
+    ) -> Result<(), String> {
+        project_events::queue(self, workspace_id, input).map_err(|error| {
+            let code = match error.status() {
+                400 => "invalid_argument",
+                403 => "forbidden",
+                _ => "unavailable",
+            };
+            format!("{code}: {}", error.1)
+        })
+    }
+
+    pub(crate) fn remote_chat_senders(&self, workspace: &str) -> Vec<acheflow_media_api::control::ChatSender> {
+        remote_chat::directory(self, workspace)
+    }
+
+    pub(crate) fn queue_remote_chat(
+        &self, workspace: &str, send: acheflow_media_api::remote_chat::SendRequest,
+    ) -> Result<bool, String> {
+        remote_chat::queue(self, workspace, send)
+    }
+
+    pub(crate) fn restore_remote_chat(&self, workspace: &str, interaction: &mut acheflow_control::interaction::Interaction) {
+        remote_chat::restore(self, workspace, interaction);
     }
 }
 impl IntoResponse for Error {
@@ -253,6 +350,35 @@ async fn authorize(
     }
     if path == "/api/access/pair" && request.method() == Method::POST {
         return Ok(next.run(request).await);
+    }
+    if matches!(
+        (request.method(), path.as_str()),
+        (&Method::POST, "/api/server-membership/join")
+            | (&Method::GET, "/api/server-membership/peer-roster")
+            | (&Method::POST, server_membership::DISCOVERY_PATH)
+            | (&Method::GET, server_membership::DIRECTORY_REPLICA_PATH)
+            | (&Method::POST, server_membership::HANDOFF_READY_PATH)
+            | (&Method::POST, server_membership::HANDOFF_CHALLENGE_PATH)
+            | (&Method::POST, anchor_transport::CREDENTIALS)
+            | (&Method::POST, anchor_transport::SUBMIT)
+            | (&Method::POST, anchor_transport::POLL)
+            | (&Method::POST, quorum_relay::PATH)
+            | (&Method::POST, quorum_relay::REPLICATION_PATH)
+            | (&Method::POST, "/api/server-membership/chat-collector")
+            | (&Method::GET | &Method::POST, "/api/server-membership/chat-feed")
+            | (&Method::GET, "/api/server-membership/chat-history")
+            | (&Method::GET, project_transfer::EXPORT)
+            | (&Method::GET | &Method::POST, project_events::PEER_PATH)
+            | (&Method::POST, peer_messages::PATH)
+            | (&Method::POST, peer_subscriptions::PATH)
+            | (&Method::POST, remote_chat::PATH)
+    ) {
+        let mut response = next.run(request).await;
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        return Ok(response);
     }
     let token = supplied(request.headers())
         .ok_or(Error(401, "Pair this device with the server."))?
@@ -365,6 +491,21 @@ async fn authorize(
         (&Method::GET, "/api/access/devices") | (&Method::POST, "/api/access/invitations") => {
             principal.allows(P::AccessManage)
         }
+        (&Method::GET, "/api/server-membership/roster")
+        | (&Method::POST, server_membership::HANDOFF_PATH)
+        | (&Method::GET | &Method::POST, anchor_transport::PROBES)
+        | (&Method::GET | &Method::POST | &Method::DELETE, "/api/server-membership/connection")
+        | (&Method::POST, "/api/server-membership/invitations") => {
+            principal.allows(P::AccessManage)
+        }
+        (&Method::PUT, path) if path.starts_with("/api/server-membership/anchors/") => {
+            principal.allows(P::AccessManage)
+        }
+        (&Method::PUT, path) if path.starts_with("/api/server-membership/workspaces/")
+            && path.ends_with("/voters") => principal.allows(P::AccessManage),
+        (&Method::DELETE | &Method::PUT, path) if path.starts_with("/api/server-membership/members/") => {
+            principal.allows(P::AccessManage)
+        }
         (&Method::DELETE, path) if path.starts_with("/api/access/devices/") => {
             true // Registry enforces ownership or administrative authority.
         }
@@ -400,6 +541,16 @@ async fn authorize(
             if path.starts_with("/api/live/preview/") || path.starts_with("/api/live/source/") =>
         {
             principal.allows(P::StudioView)
+        }
+        (&Method::GET, "/api/project-events") => principal.any(&[P::InteractiveView, P::InteractiveManage, P::TeamChatRead]),
+        (&Method::GET, project_events::ARCHIVE_PATH) => principal.any(&[P::InteractiveView, P::InteractiveManage]),
+        (&Method::GET, "/api/project-team-chat/history") => principal.allows(P::TeamChatRead),
+        (&Method::POST, "/api/project-team-chat") => principal.allows(P::TeamChatSend),
+        (&Method::GET, "/api/project-chat-history") => principal.allows(P::ChatRead),
+        (&Method::GET, project_transfer::TRANSFER | project_transfer::COPIES | project_transfer::BINDINGS)
+        | (&Method::GET | &Method::PUT, project_transfer::RULES)
+        | (&Method::POST, project_transfer::TRANSFER | project_transfer::RESTORE | project_transfer::APPLY) => {
+            project_transfer::allowed(&principal)
         }
         (&Method::GET, "/api/control/state") => principal.any(&[
             P::StudioView,
@@ -462,10 +613,11 @@ async fn authorize(
                 | "/api/live/outputs"
         )
     {
-        let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
+        let (mut parts, body) = response.into_parts();
+        let bytes = to_bytes(body, 16 * 1024 * 1024)
             .await
             .map_err(|_| Error(500, "State response exceeds limit."))?;
-        response = if path.starts_with("/api/control/") {
+        let body = if path.starts_with("/api/control/") {
             let state = serde_json::from_slice(&bytes)
                 .map_err(|_| Error(500, "Invalid state response."))?;
             Json(principal.snapshot(state)).into_response()
@@ -473,7 +625,10 @@ async fn authorize(
             let state =
                 serde_json::from_slice(&bytes).map_err(|_| Error(500, "Invalid live response."))?;
             Json(principal.live(state)).into_response()
-        };
+        }
+        .into_body();
+        parts.headers.remove(header::CONTENT_LENGTH);
+        response = Response::from_parts(parts, body);
     }
     response.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -498,20 +653,21 @@ async fn pair(
         "{COOKIE}={}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000",
         result.token.as_deref().unwrap_or_default()
     );
-    if headers
+    let client = headers
         .get("x-acheflow-client")
-        .and_then(|h| h.to_str().ok())
-        != Some("native")
-    {
+        .and_then(|h| h.to_str().ok());
+    if !matches!(client, Some("native" | "bearer")) {
         result.token = None;
     }
     let mut response = Json(result).into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        cookie
-            .parse()
-            .map_err(|_| Error(500, "Cannot create device session."))?,
-    );
+    if client != Some("bearer") {
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            cookie
+                .parse()
+                .map_err(|_| Error(500, "Cannot create device session."))?,
+        );
+    }
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),

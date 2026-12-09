@@ -16,7 +16,7 @@ fn unavailable_credentials_are_not_reported_as_missing_authorization() {
         Ok(Some("saved account"))
     );
 }
-fn fixture() -> (Arc<ControlHost>, Workspace) {
+pub(crate) fn fixture() -> (Arc<ControlHost>, Workspace) {
     let (mut host, mut workspace) = crate::control::tests::host();
     let inner = Arc::get_mut(&mut host).unwrap();
     inner.installed.get_mut().unwrap().clear();
@@ -464,6 +464,7 @@ async fn lease_maintenance_does_not_depend_on_provider_turn_completion() {
             workspace_id: workspace.id.clone(),
             token: String::new(),
         },
+        assignment: None,
     };
     tokio::select! {result=reactor::heartbeat(&bridge,std::time::Duration::from_millis(20))=>panic!("heartbeat stopped: {result:?}"),_=tokio::time::sleep(std::time::Duration::from_millis(90))=>{}}
     let next = host

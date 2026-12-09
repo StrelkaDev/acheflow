@@ -3,7 +3,6 @@ use crate::{
     live::Live,
     live_client::use_live_client,
     relay::{Relay, RelayTab},
-    server_settings::ActionButton,
     sparks::SparksWidget,
     workspaces::{WorkspaceSwitcher, Workspaces, use_workspaces},
 };
@@ -18,15 +17,19 @@ const PROJECT_REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 enum BroadcastMode {
     Live,
     Relay,
+    Moderation,
 }
 
 impl BroadcastMode {
+    const ALL: [Self; 3] = [Self::Live, Self::Relay, Self::Moderation];
+
     fn allowed(self) -> bool {
         match self {
             Self::Live => crate::live::SECTIONS
                 .iter()
                 .any(|name| crate::live::section_allowed(name)),
             Self::Relay => crate::server_access::section_allowed(&[P::RelayManage, P::StudioView]),
+            Self::Moderation => crate::moderation::available(),
         }
     }
 
@@ -34,6 +37,7 @@ impl BroadcastMode {
         match self {
             Self::Live => "Live",
             Self::Relay => "Relay",
+            Self::Moderation => "Moderation",
         }
     }
 
@@ -41,12 +45,13 @@ impl BroadcastMode {
         match self {
             Self::Live => "Live mode",
             Self::Relay => "Relay mode",
+            Self::Moderation => "Moderation",
         }
     }
 
     fn visible_page(self, requested: &'static str) -> &'static str {
         match requested {
-            "Live" | "Relay" => self.page(),
+            "Live" | "Relay" | "Moderation" => self.page(),
             _ => requested,
         }
     }
@@ -89,7 +94,14 @@ fn DashboardGate(
     children
 }
 
-const PAGES: [&str; 5] = ["Overview", "Live", "Relay", "Extensions", "Settings"];
+const PAGES: [&str; 6] = [
+    "Overview",
+    "Live",
+    "Relay",
+    "Moderation",
+    "Extensions",
+    "Settings",
+];
 
 fn page_allowed(page: &str) -> bool {
     use crate::server_access::section_allowed;
@@ -97,6 +109,7 @@ fn page_allowed(page: &str) -> bool {
         "Overview" => section_allowed(&[P::StudioView]),
         "Live" => BroadcastMode::Live.allowed(),
         "Relay" => BroadcastMode::Relay.allowed(),
+        "Moderation" => BroadcastMode::Moderation.allowed(),
         "Extensions" => section_allowed(&[
             P::ChatSend,
             P::ExtensionsConfigure,
@@ -145,8 +158,7 @@ fn DashboardShell(
     let workspace_open = use_signal(|| false);
     let live = use_live_client(project);
     crate::media::provide_encoder_discovery(project);
-    let chat_docked =
-        live.chat_docked() && crate::server_access::section_allowed(&[P::ChatRead, P::ChatSend]);
+
     let active_mode = use_memo(move || {
         if live.relay_active() {
             Some(BroadcastMode::Relay)
@@ -156,18 +168,16 @@ fn DashboardShell(
             None
         }
     });
-    let mode = active_mode()
-        .filter(|mode| mode.allowed())
-        .unwrap_or_else(|| {
-            let preferred = preferred_mode();
-            if preferred.allowed() {
-                preferred
-            } else if BroadcastMode::Live.allowed() {
-                BroadcastMode::Live
-            } else {
-                BroadcastMode::Relay
-            }
-        });
+    let preferred = preferred_mode();
+    let mode = if preferred == BroadcastMode::Moderation && preferred.allowed() {
+        preferred
+    } else {
+        active_mode()
+            .filter(|mode| mode.allowed())
+            .or_else(|| preferred.allowed().then_some(preferred))
+            .or_else(|| BroadcastMode::ALL.into_iter().find(|mode| mode.allowed()))
+            .unwrap_or(BroadcastMode::Live)
+    };
     let requested = mode.visible_page(page());
     let current_page = if page_allowed(requested) {
         requested
@@ -177,10 +187,16 @@ fn DashboardShell(
             .find(|item| page_allowed(item))
             .unwrap_or("Settings")
     };
+    let chat_docked = live.chat_docked()
+        && current_page != "Moderation"
+        && !(current_page == "Relay" && relay_tab().visible() == RelayTab::Preview)
+        && crate::server_access::section_allowed(&[P::ChatRead, P::ChatSend]);
     let manage_workspace = crate::server_access::workspace_editor_visible();
     let media_mode = active_mode().map_or("Idle", BroadcastMode::page);
     use_effect(move || {
-        if let Some(active) = active_mode() {
+        if let Some(active) = active_mode()
+            && preferred_mode() != BroadcastMode::Moderation
+        {
             if *preferred_mode.peek() != active {
                 preferred_mode.set(active);
             }
@@ -219,7 +235,7 @@ fn DashboardShell(
                 }
                 SidebarNavigation {mode,active:active_mode(),current_page,
                     onchange:move|next:BroadcastMode|{
-                        if active_mode.peek().is_none_or(|active| active==next) {
+                        if next==BroadcastMode::Moderation || active_mode.peek().is_none_or(|active| active==next) {
                             preferred_mode.set(next);
                             page.set(next.page());
                         }
@@ -238,6 +254,8 @@ fn DashboardShell(
                             Live {key:"{catalog.read().active_id()}",project,visible:current_page=="Live",monitor_tab,workspace_notices:if current_page=="Live" {notices()} else {VNode::empty()}}
                         } else if tab=="Relay" {
                             Relay {project,visible:current_page=="Relay",tab:relay_tab}
+                        } else if tab=="Moderation" {
+                            if current_page=="Moderation" {crate::moderation::Moderation {project}}
                         } else {
                             main {class:"content",
                                 if tab=="Overview"{
@@ -260,7 +278,7 @@ fn DashboardShell(
                         }
                     }
                 }}
-                BroadcastChat {docked:chat_docked && !(current_page=="Relay" && relay_tab().visible()==RelayTab::Preview)}
+                BroadcastChat {docked:chat_docked}
                 }
             }
         }
@@ -275,17 +293,30 @@ fn SidebarNavigation(
     onchange: EventHandler<BroadcastMode>,
     onnavigate: EventHandler<&'static str>,
 ) -> Element {
+    let options = BroadcastMode::ALL
+        .into_iter()
+        .filter(|option| option.allowed())
+        .map(|option| (option.page().to_owned(), tr(option.label()).to_owned()))
+        .collect::<Vec<_>>();
+    let disabled_options = active.map_or_else(Vec::new, |active| {
+        BroadcastMode::ALL
+            .into_iter()
+            .filter(|option| *option != active && *option != BroadcastMode::Moderation)
+            .map(|option| option.page().to_owned())
+            .collect()
+    });
     rsx! {
-        if BroadcastMode::Live.allowed() && BroadcastMode::Relay.allowed() {div {class:"sidebar-mode",
-            div {class:"broadcast-mode-buttons",role:"group","aria-label":tr("Broadcast mode"),
-                for option in [BroadcastMode::Live,BroadcastMode::Relay] {
-                    ActionButton {class:if mode==option {"selected"}else{""},aria_label:tr(option.label()),pressed:mode==option,
-                        disabled:active.is_some_and(|active|active!=option),onclick:move |_|onchange.call(option),
-                        {tr(option.label())}}
-                }
+        if options.len() > 1 {div {class:"sidebar-mode",
+            crate::extension_panel::KeyedPanelSelect {
+                label:tr("Broadcast mode"),value:mode.page().to_owned(),options,disabled_options,
+                onselect:move |value:String| {
+                    if let Some(option)=BroadcastMode::ALL.into_iter().find(|option| option.page()==value) {
+                        onchange.call(option);
+                    }
+                },
             }
             if let Some(active)=active {
-                p {class:"form-help",{trf("Stop {0} to switch modes.", &[&tr(active.page())])}}
+                p {class:"form-help",{trf("Stop {0} before switching between Live and Relay.", &[&tr(active.page())])}}
             }
         }}
         nav {"aria-label":tr("Workspace"),
@@ -482,7 +513,7 @@ mod tests {
             let (sidebar, sidebar_size) = rect(".sidebar");
             let (workspace, _) = rect(".workspace");
             let (nav, nav_size) = rect("[data-section='Relay']");
-            let (_, mode_size) = rect(".broadcast-mode-buttons button:last-child");
+            let (_, mode_size) = rect(".sidebar-mode button[aria-haspopup=listbox]");
             assert!(mode_size.height < 36., "mode label wraps at {width}px");
             let (stats, stats_size) = rect(".stats");
             let (status, status_size) = rect(".stat-status");
@@ -650,7 +681,7 @@ mod mode_navigation_tests {
         assert!(exists(&doc, "[data-section=Live]"));
         assert!(exists(&doc, "[data-section=Settings]"));
         assert!(!exists(&doc, "[data-section=Extensions]"));
-        assert!(exists(&doc, ".broadcast-mode-buttons"));
+        assert!(exists(&doc, "button[aria-label='Broadcast mode']"));
         for name in ["Analytics", "Studio", "Chat", "Interactive"] {
             assert!(exists(
                 &doc,
@@ -683,7 +714,11 @@ mod mode_navigation_tests {
         let mut preferred = use_signal(|| BroadcastMode::Live);
         let mut page = use_signal(|| "Live");
         control.set(Some(active));
-        let mode = active().unwrap_or(preferred());
+        let mode = if preferred() == BroadcastMode::Moderation {
+            preferred()
+        } else {
+            active().unwrap_or(preferred())
+        };
         rsx! {
             SidebarNavigation {mode,active:active(),current_page:mode.visible_page(page()),
                 onchange:move|next:BroadcastMode|{preferred.set(next);page.set(next.page());},
@@ -703,7 +738,13 @@ mod mode_navigation_tests {
         assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
         assert!(!exists(&doc, "[data-section=Relay]"));
 
-        activate(&mut doc, "button[aria-label='Relay mode']");
+        const MODE: &str = "button[aria-label='Broadcast mode']";
+        const LIVE: &str = ".sidebar-mode [role=option]:first-child";
+        const RELAY: &str = ".sidebar-mode [role=option]:nth-child(2)";
+        const MODERATION: &str = ".sidebar-mode [role=option]:last-child";
+        assert!(!exists(&doc, ".sidebar-mode [role=listbox]"));
+        activate(&mut doc, MODE);
+        activate(&mut doc, RELAY);
         assert!(exists(&doc, "[data-section=Relay][aria-current=page]"));
         assert!(!exists(&doc, "[data-section=Live]"));
 
@@ -712,7 +753,15 @@ mod mode_navigation_tests {
         settle(&mut doc);
         assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
         assert!(!exists(&doc, "[data-section=Relay]"));
-        assert!(exists(&doc, "button[aria-label='Relay mode'][disabled]"));
+        activate(&mut doc, MODE);
+        assert!(exists(&doc, &format!("{RELAY}[disabled]")));
+        assert!(!exists(&doc, &format!("{MODERATION}[disabled]")));
+        activate(&mut doc, MODERATION);
+        assert!(exists(&doc, "[data-section=Moderation][aria-current=page]"));
+        assert!(!exists(&doc, ".sidebar-mode [role=listbox]"));
+        activate(&mut doc, MODE);
+        activate(&mut doc, LIVE);
+        assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
     }
 
     fn settle(doc: &mut DioxusDocument) {

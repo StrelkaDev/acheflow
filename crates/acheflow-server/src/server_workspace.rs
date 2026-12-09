@@ -58,7 +58,16 @@ fn error(error: String) -> Error {
 async fn import(
     State(host): State<Arc<ControlHost>>,
     Extension(grant): Extension<crate::access::DeviceGrant>,
-    Json(mut request): Json<ImportWorkspace>,
+    Json(request): Json<ImportWorkspace>,
+) -> Result<Json<WorkspaceState>, Error> {
+    install_saved_project(host, grant, request, false).await
+}
+
+pub(crate) async fn install_saved_project(
+    host: Arc<ControlHost>,
+    grant: crate::access::DeviceGrant,
+    mut request: ImportWorkspace,
+    from_project_copy: bool,
 ) -> Result<Json<WorkspaceState>, Error> {
     let _command = host.command_lock.lock().await;
     if !host.guests.lock().await.is_empty() || host.providers.active().await {
@@ -77,6 +86,9 @@ async fn import(
         .map(|w| w.id.clone());
     request.workspace.edit_revision = request.expected_revision;
     let _control = host.runtime.control.lock().await;
+    if from_project_copy && host.runtime.relay.active().await {
+        return Err(error("conflict: Stop Relay before importing a workspace.".into()));
+    }
     let principal = grant
         .current()
         .filter(Principal::workspace_management)
@@ -110,6 +122,7 @@ fn display(
     workspace.client_extensions.clear();
     workspace.extensions.clear();
     workspace.client_capabilities.clear();
+    workspace.executor_rules = Default::default();
     workspace.server_integrations.clear();
     for source in &mut workspace.sources {
         source.url.clear();

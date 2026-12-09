@@ -26,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 pub struct RunningFormat {
     pub orientation: Orientation,
+    pub(crate) workspace_id: String,
+    pub(crate) run_id: String,
     pub cancel: CancellationToken,
     pub frame: watch::Receiver<Arc<RgbImage>>,
     pub frames: Arc<AtomicU64>,
@@ -467,6 +469,8 @@ pub async fn start(
     };
     let mut running = RunningFormat {
         orientation,
+        workspace_id: workspace.id,
+        run_id: acheflow_media_api::workspace::new_token(),
         cancel,
         frame: video_rx,
         encoder_frame,

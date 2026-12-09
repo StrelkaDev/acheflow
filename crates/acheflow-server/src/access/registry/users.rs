@@ -1,6 +1,6 @@
 use super::*;
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 80 && !name.chars().any(char::is_control)
 }
 impl Disk {

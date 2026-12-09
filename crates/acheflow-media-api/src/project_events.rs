@@ -1,0 +1,169 @@
+//! Normalized historical data. Reading it never dispatches an action.
+use crate::{relay::RelayInput, workspace::Orientation};
+use acheflow_extension_api::{
+    client_execution::{Capability, ExecutionOutcome},
+    integration::Donation,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    Donation,
+    Interaction,
+    ClientExecution,
+    LiveFormat,
+    RelayRoute,
+    Poll,
+    TeamChat,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionOutcome {
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTransition {
+    Started,
+    Stopped,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProjectEvent {
+    Donation {
+        donation: Donation,
+    },
+    DonationCorrection {
+        donation: Donation,
+        source_revision: u64,
+    },
+    InteractionRequested {
+        event_id: String,
+        interaction_id: String,
+    },
+    Interaction {
+        event_id: String,
+        interaction_id: String,
+        outcome: InteractionOutcome,
+    },
+    ClientExecution {
+        event_id: String,
+        action: Capability,
+        outcome: ExecutionOutcome,
+    },
+    LiveFormat {
+        run_id: String,
+        orientation: Orientation,
+        transition: RunTransition,
+    },
+    RelayRoute {
+        run_id: String,
+        input: RelayInput,
+        port: u16,
+        transition: RunTransition,
+    },
+    Poll {
+        update: PollHistoryUpdate,
+    },
+    TeamChat {
+        message: TeamChatMessage,
+    },
+}
+
+pub const TEAM_CHAT_TEXT_LIMIT: usize = 2000;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamChatMessage {
+    pub id: String,
+    pub user_id: String,
+    pub author: String,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamChatSend {
+    pub workspace_id: String,
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PollHistoryUpdate {
+    pub event_id: String,
+    pub poll_id: u64,
+    pub channel_id: String,
+    pub external_id: Option<String>,
+    pub question: String,
+    pub options: Vec<String>,
+    pub state: String,
+    pub votes: Vec<u64>,
+}
+
+impl ProjectEvent {
+    pub fn kind(&self) -> EventKind {
+        match self {
+            Self::Donation { .. } | Self::DonationCorrection { .. } => EventKind::Donation,
+            Self::InteractionRequested { .. } | Self::Interaction { .. } => EventKind::Interaction,
+            Self::ClientExecution { .. } => EventKind::ClientExecution,
+            Self::LiveFormat { .. } => EventKind::LiveFormat,
+            Self::RelayRoute { .. } => EventKind::RelayRoute,
+            Self::Poll { .. } => EventKind::Poll,
+            Self::TeamChat { .. } => EventKind::TeamChat,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventInput {
+    pub source: String,
+    pub occurred_at_ms: u64,
+    pub event: ProjectEvent,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventRecord {
+    pub cursor: u64,
+    pub server_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at_ms: Option<u64>,
+    pub input: EventInput,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventBatch {
+    pub workspace_id: String,
+    pub events: Vec<EventInput>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventQuery {
+    pub workspace_id: String,
+    pub kind: Option<EventKind>,
+    /// Omit for the most recent page. For incremental reads, use the page cursor.
+    pub after: Option<u64>,
+    pub before: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EventPage {
+    pub records: Vec<EventRecord>,
+    pub cursor: u64,
+    pub gap: bool,
+    pub has_older: bool,
+    #[serde(default)]
+    pub coordinator_team_history: bool,
+    #[serde(default)]
+    pub coordinator_event_history: bool,
+}

@@ -90,6 +90,61 @@ fn registration_intersects_saved_policy_and_cannot_smuggle_secret_fields() {
 }
 
 #[test]
+fn shared_rules_limit_executors_without_granting_local_consent() {
+    let mut registry = setup();
+    let send = intent("1000:queued-send", "client-a", 1, "hello", 5000);
+    registry.enqueue("workspace", send, 1000).unwrap();
+    let mut read_only = policy("alpha");
+    read_only.capabilities = capabilities(&[Capability::ChatRead]);
+    registry
+        .set_channel_policies(
+            "workspace",
+            vec![policy("alpha"), policy("beta")],
+            Some(vec![read_only, policy("gamma")]),
+            1001,
+        )
+        .unwrap();
+    let active = registry.connections("workspace", 1001);
+    assert_eq!(active.len(), 1);
+    assert_eq!(
+        active[0].connections[0].capabilities,
+        capabilities(&[Capability::ChatRead])
+    );
+    assert_eq!(
+        registry
+            .instruction("workspace", "1000:queued-send", 1001)
+            .unwrap()
+            .state,
+        InstructionState::Cancelled
+    );
+    assert!(
+        registry
+            .claim("workspace", "client-a", 1, 1, 1001)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        registry
+            .register("workspace", "client-g", registration("gamma", 1), 1001)
+            .is_err()
+    );
+    assert!(
+        registry
+            .register_server("workspace", "server-b", registration("beta", 1), 1001)
+            .is_err()
+    );
+    assert!(
+        registry
+            .register_server("workspace", "server-g", registration("gamma", 1), 1001)
+            .is_ok()
+    );
+    registry
+        .set_channel_policies("workspace", vec![policy("alpha")], Some(vec![]), 1002)
+        .unwrap();
+    assert!(registry.connections("workspace", 1002).is_empty());
+}
+
+#[test]
 fn channel_permission_survives_broadcast_replacement_but_never_restores_revoked_rights() {
     let mut registry = setup();
     let replace = |generation: u64| {
@@ -198,6 +253,17 @@ fn two_providers_have_separate_executors_and_receipts_are_idempotent() {
         registry
             .report("workspace", "client-b", 1, receipt.clone(), 1002)
             .is_err()
+    );
+    assert!(
+        registry
+            .report_with("workspace", "client-a", 1, receipt.clone(), 1002, |_, _| {
+                Err("unavailable: journal".into())
+            })
+            .is_err()
+    );
+    assert_eq!(
+        registry.instruction("workspace", "1000:a", 1002).unwrap().state,
+        InstructionState::InFlight
     );
     registry
         .report("workspace", "client-a", 1, receipt.clone(), 1002)
@@ -771,8 +837,35 @@ fn moderation_requires_both_workspace_permission_and_client_advertisement() {
 }
 
 #[test]
-fn a_channel_cannot_have_two_collectors_or_conflicting_senders() {
+fn a_channel_can_have_distinct_senders_but_only_one_collector() {
     let mut registry = setup();
+    let mut second = policy("alpha");
+    second.account_id = "other-sender".into();
+    registry
+        .set_policy(
+            "workspace",
+            vec![policy("alpha"), policy("beta"), second],
+            1001,
+        )
+        .unwrap();
+    let mut alternate = registration("alpha", 1);
+    alternate.connections[0].account_id = "other-sender".into();
+    assert!(
+        registry
+            .register("workspace", "other-sender", alternate.clone(), 1001)
+            .is_err()
+    );
+    alternate.connections[0].capabilities = capabilities(&[Capability::ChatSend]);
+    assert!(
+        registry
+            .register("workspace", "other-sender", alternate.clone(), 1001)
+            .is_ok()
+    );
+    assert!(
+        registry
+            .register("workspace", "duplicate-sender", alternate, 1001)
+            .is_err()
+    );
     assert!(
         registry
             .register(

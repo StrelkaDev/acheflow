@@ -1,4 +1,6 @@
 mod personal;
+pub(super) mod project_events;
+pub(super) mod server_membership;
 mod users;
 use acheflow_media_api::access::{Device, Invitation, PairResponse, Permission, Session, User};
 pub(super) use personal::StoredPersonalAccount;
@@ -96,11 +98,17 @@ struct Disk {
     #[serde(default)]
     owner_user: String,
     server_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quorum_signing_key: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quorum_agreement_key: Option<[u8; 32]>,
     owner_key: String,
     devices: Vec<StoredDevice>,
     invitations: Vec<StoredInvite>,
     #[serde(default)]
     personal_accounts: Vec<StoredPersonalAccount>,
+    #[serde(default, skip_serializing_if = "server_membership::Membership::is_empty")]
+    server_membership: server_membership::Membership,
 }
 impl Disk {
     fn session(&self, id: &str, now: u64) -> Option<Session> {
@@ -151,6 +159,11 @@ struct Attempts {
 struct Inner {
     disk: Disk,
     attempts: HashMap<String, Attempts>,
+    collectors: server_membership::Collectors,
+    shared_chat: Option<server_membership::ChatFeed>,
+    discovery: server_membership::Discovery,
+    handoff_readiness: HashMap<String, server_membership::handoff::ReadyAnchor>,
+    project_events: project_events::Store,
 }
 pub(super) struct Registry {
     path: PathBuf,
@@ -219,6 +232,8 @@ impl Registry {
                 }
                 disk.validate_users()?;
                 disk.validate_personal()?;
+                disk.server_membership.validate(&disk.server_id)?;
+                let original_version = disk.version;
                 if disk.version == 1 {
                     disk.migrate_users()?;
                 }
@@ -252,6 +267,20 @@ impl Registry {
                         migrate_permissions(permissions);
                     }
                     disk.version = 4;
+                }
+                let new_quorum_key = disk.quorum_signing_key.is_none();
+                if new_quorum_key {
+                    disk.quorum_signing_key = Some(server_membership::directory_authority::generate_key()?);
+                }
+                let new_agreement_key = disk.quorum_agreement_key.is_none();
+                if new_agreement_key {
+                    disk.quorum_agreement_key = Some(server_membership::quorum_identity::new_agreement_key()?);
+                }
+                if disk.server_membership.prepare_directory_authority(&disk.server_id)?
+                    || new_quorum_key
+                    || new_agreement_key
+                    || disk.version != original_version
+                {
                     persist(&path, &disk)?;
                 }
                 disk
@@ -266,21 +295,40 @@ impl Registry {
                     owner_user: user.id.clone(),
                     users: vec![user],
                     server_id: random(16)?,
+                    quorum_signing_key: Some(server_membership::directory_authority::generate_key()?),
+                    quorum_agreement_key: Some(server_membership::quorum_identity::new_agreement_key()?),
                     owner_key: random(32)?,
                     devices: vec![],
                     invitations: vec![],
                     personal_accounts: vec![],
+                    server_membership: Default::default(),
                 };
                 persist(&path, &disk)?;
                 disk
             }
             Err(_) => return Err(unavailable()),
         };
+        let collectors = server_membership::Collectors::after_open(
+            disk.server_membership.has_membership_history(),
+        );
+        let shared_chat = match server_membership::ChatFeed::open(path.with_extension("chat.jsonl")) {
+            Ok(feed) => Some(feed),
+            Err(_) => {
+                crate::desktop::log(format_args!("Shared chat history is unavailable."));
+                None
+            }
+        };
+        let project_events = project_events::Store::new(path.with_extension("events"));
         Ok(Self {
             path,
             inner: Mutex::new(Inner {
                 disk,
                 attempts: HashMap::new(),
+                collectors,
+                shared_chat,
+                discovery: Default::default(),
+                handoff_readiness: Default::default(),
+                project_events,
             }),
             _lock: lock,
         })
@@ -501,6 +549,10 @@ fn persist(path: &std::path::Path, disk: &Disk) -> Result<()> {
     if bytes.len() > 1024 * 1024 {
         return Err(unavailable());
     }
+    persist_bytes(path, &bytes)
+}
+
+fn persist_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", random(8)?));
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
@@ -511,7 +563,7 @@ fn persist(path: &std::path::Path, disk: &Disk) -> Result<()> {
     }
     let mut file = options.open(&temporary).map_err(|_| unavailable())?;
     let result = (|| {
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temporary, path)

@@ -13,9 +13,12 @@ struct Harness {
     endpoint: String,
     text: Cell<Option<Signal<String>>>,
     visible: Cell<Option<Signal<bool>>>,
+    registered: bool,
+    client: Cell<Option<ControlClient>>,
 }
 fn app() -> Element {
     let h = use_context::<Rc<Harness>>();
+    let registered = h.registered;
     let endpoint = h.endpoint.clone();
     let project = use_signal(move || crate::project::Workspace {
         id: "workspace".into(),
@@ -23,7 +26,7 @@ fn app() -> Element {
         ..Default::default()
     });
     let access = server_access::AccessState {
-        session: use_signal(|| {
+        session: use_signal(move || {
             Some(Session {
                 server_id: "server".into(),
                 user: User {
@@ -34,7 +37,11 @@ fn app() -> Element {
                     id: "device".into(),
                     user_id: "user".into(),
                     name: "Device".into(),
-                    permissions: [P::ChatSend].into(),
+                    permissions: if registered {
+                        [P::ChatSend, P::ServerChatSend].into()
+                    } else {
+                        [P::ChatSend].into()
+                    },
                     expires_at_ms: u64::MAX,
                 },
             })
@@ -44,7 +51,25 @@ fn app() -> Element {
     use_context_provider(|| access);
     let client = ControlClient {
         project,
-        state: use_signal(|| None),
+        state: use_signal(move || {
+            registered.then(|| acheflow_media_api::control::ControlSnapshot {
+                workspace_id: Some("workspace".into()),
+                chat_senders: vec![ChatSender {
+                    target: "alpha:channel".into(),
+                    account_id: "alternate".into(),
+                    server_owned: true,
+                    channel_label: None,
+                    server_name: None,
+                    sender: acheflow_media_api::control::ChatSenderRef {
+                        client_id: "server-fixture".into(),
+                        generation: 1,
+                        connection_id: "selected".into(),
+                        route: None,
+                    },
+                }],
+                ..Default::default()
+            })
+        }),
         error: use_signal(|| None),
         connection: use_signal(|| None),
         extension_errors: use_signal(Default::default),
@@ -53,6 +78,7 @@ fn app() -> Element {
         request_generation: use_signal(|| 0),
     };
     use_context_provider(|| client);
+    h.client.set(Some(client));
     let catalog = use_hook(|| {
         let mut catalog = ClientCatalog::default();
         let manifest=serde_json::from_value(json!({"id":"alpha","name":"Alpha","api_version":2,"module":"fixture.wasm","execution_side":"client","capabilities":["channel","http","delivery","secret_commit","storage"],"services":["https://provider.example"],"secret_fields":{"access_token":"/access_token"},"subscriptions":["chat.send"],"supported_actions":["chat.send"]})).unwrap();
@@ -99,13 +125,21 @@ fn app() -> Element {
     let draft = ChatDraft {
         text: use_signal(String::new),
         targets: use_signal(|| vec!["alpha:channel".into()]),
+        sender: use_signal(String::new),
+        queued: use_signal(|| false),
         personal_pending: use_signal(|| None),
     };
     use_context_provider(|| draft);
     h.text.set(Some(draft.text));
     let visible = use_signal(|| true);
     h.visible.set(Some(visible));
-    rsx! {if visible(){Composer{channels:vec![Channel{stream_id:None,player_url:None,extension_id:"alpha".into(),id:"channel".into(),label:"Read-only shared feed".into(),capabilities:vec!["chat.read".into()],constraints:Default::default()}],text:draft.text}}}
+    let senders = client
+        .state
+        .read()
+        .as_ref()
+        .map(|state| state.chat_senders.clone())
+        .unwrap_or_default();
+    rsx! {if visible(){Composer{channels:vec![Channel{stream_id:None,player_url:None,extension_id:"alpha".into(),id:"channel".into(),label:"Read-only shared feed".into(),capabilities:vec!["chat.read".into()],constraints:Default::default()}],text:draft.text,senders}}}
 }
 fn settle(d: &mut DioxusDocument) {
     for _ in 0..40 {
@@ -117,13 +151,11 @@ fn settle(d: &mut DioxusDocument) {
     panic!("UI did not settle")
 }
 fn click(d: &mut DioxusDocument) {
+    activate(d, ".personal-chat-compose button.primary");
+}
+fn activate(d: &mut DioxusDocument, selector: &str) {
     use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
-    let id = d
-        .inner
-        .borrow()
-        .query_selector(".personal-chat-compose button.primary")
-        .unwrap()
-        .unwrap();
+    let id = d.inner.borrow().query_selector(selector).unwrap().unwrap();
     d.inner.borrow_mut().set_focus_to(id);
     let mut e = BlitzKeyEvent {
         key: Key::Named(NamedKey::Enter),
@@ -140,6 +172,73 @@ fn click(d: &mut DioxusDocument) {
     d.handle_ui_event(UiEvent::KeyUp(e));
     settle(d);
 }
+#[tokio::test]
+async fn selected_sender_stays_unavailable_after_a_new_generation_arrives() {
+    let h = Rc::new(Harness {
+        registered: true,
+        ..Default::default()
+    });
+    let mut document = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(h.clone()),
+        DocumentConfig::default(),
+    );
+    document.initial_build();
+    settle(&mut document);
+    activate(&mut document, "button[aria-label='Sender']");
+    assert!(
+        document
+            .inner
+            .borrow()
+            .root_element()
+            .outer_html()
+            .contains("alternate")
+    );
+    // The local account is the first option. Choose the registered sender.
+    activate(
+        &mut document,
+        ".extension-select-options button[role='option']:last-child",
+    );
+    h.text.get().unwrap().set("Keep this draft".into());
+    settle(&mut document);
+    let available = ".chat-compose-input input:not([disabled])";
+    assert!(
+        document
+            .inner
+            .borrow()
+            .query_selector(available)
+            .unwrap()
+            .is_some()
+    );
+    h.client
+        .get()
+        .unwrap()
+        .state
+        .write()
+        .as_mut()
+        .unwrap()
+        .chat_senders[0]
+        .sender
+        .generation = 2;
+    settle(&mut document);
+    assert!(
+        document
+            .inner
+            .borrow()
+            .query_selector(available)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        document
+            .inner
+            .borrow()
+            .root_element()
+            .outer_html()
+            .contains("Selected sender unavailable")
+    );
+    assert_eq!(h.text.get().unwrap()(), "Keep this draft");
+}
+
 #[tokio::test]
 async fn device_sender_checks_server_permission_without_uploading_credentials_or_falling_back() {
     let requests = Arc::new(Mutex::new(Vec::<AuthorizeDirectAction>::new()));

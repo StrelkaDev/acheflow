@@ -173,6 +173,3910 @@ async fn call(
 async fn value(response: Response) -> serde_json::Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
 }
+
+#[test]
+fn coordinator_addresses_require_https_except_for_literal_loopback() {
+    let normalize = super::server_membership::coordinator_url;
+    for (input, expected) in [
+        (
+            "https://coordinator.example/studio/",
+            "https://coordinator.example/studio",
+        ),
+        ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
+        ("http://[::1]:8080", "http://[::1]:8080"),
+    ] {
+        assert_eq!(normalize(input).unwrap(), expected);
+    }
+    for input in [
+        "http://coordinator.example",
+        "https://name:secret@coordinator.example",
+        "https://coordinator.example?x=1",
+        "https://coordinator.example:0",
+        "https://coordinator.example/#fragment",
+        "file:///tmp/server",
+    ] {
+        assert!(normalize(input).is_err());
+    }
+}
+
+#[tokio::test]
+async fn authenticated_peers_exchange_and_replace_message_capabilities_without_roster_changes() {
+    use acheflow_media_api::{
+        peer_messages::MessageSupport,
+        server_membership::{PeerSnapshot, ServerJoinResponse},
+    };
+    use serde_json::json;
+
+    let (_directory, access, app, owner) = fixture();
+    let mut peers = Vec::new();
+    for (id, name) in [("11".repeat(16), "Live"), ("22".repeat(16), "Relay")] {
+        let invite = value(
+            call(
+                &app,
+                "POST",
+                "/api/server-membership/invitations",
+                Some(&owner),
+                json!({"role":"live"}),
+                None,
+            )
+            .await,
+        )
+        .await;
+        let response = call(
+            &app,
+            "POST",
+            "/api/server-membership/join",
+            None,
+            json!({"code":invite["code"],"server_id":id,"name":name}),
+            None,
+        )
+        .await;
+        let reply: ServerJoinResponse = serde_json::from_value(value(response).await).unwrap();
+        peers.push((id, reply.token));
+    }
+    let [(first_id, first_token), (second_id, second_token)] = peers.try_into().unwrap();
+    let path = server_membership::DISCOVERY_PATH;
+    let announce = |token, body| call(&app, "POST", path, Some(token), body, None);
+    let support = json!({"versions":[2,1,1],"topics":["chat.message","chat.message"]});
+    assert_eq!(
+        announce(&owner, support.clone()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        announce(
+            &first_token,
+            json!({"server_id":second_id,"versions":[1],"topics":[]})
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        announce(&first_token, json!({"versions":[0],"topics":[]}))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let first: PeerSnapshot =
+        serde_json::from_value(value(announce(&first_token, support).await).await).unwrap();
+    assert_eq!(first.message_support.len(), 2);
+    assert_eq!(first.message_support[0].server_id, access.server_id());
+    assert_eq!(first.message_support[1].server_id, first_id);
+    assert_eq!(
+        first.message_support[1].support,
+        MessageSupport {
+            versions: vec![1, 2],
+            topics: vec!["chat.message".into()]
+        }
+    );
+    let second_support = json!({"versions":[1],"topics":["project.interaction"]});
+    let second: PeerSnapshot =
+        serde_json::from_value(value(announce(&second_token, second_support.clone()).await).await)
+            .unwrap();
+    assert_eq!(second.roster, first.roster);
+    assert_eq!(second.message_support.len(), 3);
+    assert!(
+        second
+            .message_support
+            .iter()
+            .any(|entry| entry.server_id == second_id)
+    );
+
+    announce(
+        &first_token,
+        json!({"versions":[3],"topics":["chat.clear"]}),
+    )
+    .await;
+    let changed: PeerSnapshot =
+        serde_json::from_value(value(announce(&second_token, second_support.clone()).await).await)
+            .unwrap();
+    assert_eq!(changed.roster, first.roster);
+    let changed_support = &changed
+        .message_support
+        .iter()
+        .find(|entry| entry.server_id == first_id)
+        .unwrap()
+        .support;
+    assert_eq!(
+        changed_support,
+        &MessageSupport {
+            versions: vec![3],
+            topics: vec!["chat.clear".into()]
+        }
+    );
+
+    let removed = format!("/api/server-membership/members/{first_id}");
+    assert_eq!(
+        call(&app, "DELETE", &removed, Some(&owner), json!(null), None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let revoked = announce(&first_token, second_support.clone()).await;
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(revoked.headers()["x-acheflow-peer-revoked"], "1");
+    let remaining: PeerSnapshot =
+        serde_json::from_value(value(announce(&second_token, second_support).await).await).unwrap();
+    assert!(
+        !remaining
+            .message_support
+            .iter()
+            .any(|entry| entry.server_id == first_id)
+    );
+}
+
+#[tokio::test]
+async fn workspace_voters_are_isolated_and_keep_their_majority_across_switch_and_restart() {
+    use acheflow_media_api::server_membership::{
+        PeerSnapshot, ServerConnection, ServerJoinRequest, ServerRole,
+    };
+    use serde_json::json;
+
+    let (directory, access, app, owner) = fixture();
+    let local_id = access.server_id();
+    let local_workspace = access.host.runtime.saved_project().summary.unwrap().id;
+    let other_workspace = "another-workspace";
+    let admin = access.registry.authenticate(&owner, now()).unwrap();
+    let viewer = paired(&app, &owner, &[P::StudioView]).await;
+    let mut peers = Vec::new();
+    for (id, name) in [("11".repeat(16), "Live"), ("22".repeat(16), "Moderation")] {
+        let invitation = access
+            .registry
+            .invite_server(&admin, ServerRole::Live, now())
+            .unwrap();
+        let reply = access
+            .registry
+            .join_server(
+                ServerJoinRequest {
+                    code: invitation.code,
+                    server_id: id.clone(),
+                    name: name.into(),
+                },
+                None,
+                now(),
+            )
+            .unwrap();
+        peers.push((id, reply.token));
+    }
+
+    let announce = |token: &str, workspace: &str| {
+        app.clone().oneshot(
+            HttpRequest::builder()
+                .method("POST")
+                .uri(server_membership::DISCOVERY_PATH)
+                .header("host", "studio.example")
+                .header("content-type", "application/json")
+                .header("x-acheflow-request", "1")
+                .header("authorization", format!("Bearer {token}"))
+                .header("x-acheflow-active-workspace", workspace)
+                .body(Body::from(
+                    json!({"versions":[1],"topics":["team.chat"]}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let [(live_id, live_token), (moderation_id, moderation_token)] = peers.try_into().unwrap();
+    assert_eq!(
+        announce(&live_token, &local_workspace)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let response = announce(&moderation_token, other_workspace).await.unwrap();
+    let original: PeerSnapshot = serde_json::from_value(value(response).await).unwrap();
+
+    let local_path = format!("/api/server-membership/workspaces/{local_workspace}/voters");
+    let other_path = format!("/api/server-membership/workspaces/{other_workspace}/voters");
+    let local = json!({"expected_revision":0,"server_ids":[local_id,live_id]});
+    let save = |path, token, body| call(&app, "PUT", path, token, body, None);
+    assert_eq!(
+        save(&local_path, viewer.token.as_deref(), local.clone())
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        save(
+            &local_path,
+            Some(&owner),
+            json!({"expected_revision":0,"server_ids":[moderation_id]})
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let response = save(&local_path, Some(&owner), local.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved = value(response).await;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        value(save(&local_path, Some(&owner), local).await).await,
+        saved
+    );
+    assert_eq!(
+        save(
+            &local_path,
+            Some(&owner),
+            json!({"expected_revision":0,"server_ids":[local_id]})
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    assert_eq!(
+        save(
+            &other_path,
+            Some(&owner),
+            json!({"expected_revision":0,"server_ids":[moderation_id]})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let switched = announce(&live_token, other_workspace).await.unwrap();
+    let switched: PeerSnapshot = serde_json::from_value(value(switched).await).unwrap();
+    assert_eq!(switched.roster, original.roster);
+    assert_eq!(switched.workspace_voters[&local_workspace].majority(), 2);
+    assert_eq!(switched.workspace_voters[other_workspace].majority(), 1);
+    assert_eq!(
+        switched.workspace_voters[&local_workspace].server_ids.len(),
+        2
+    );
+
+    let updated = save(
+        &other_path,
+        Some(&owner),
+        json!({"expected_revision":1,"server_ids":[moderation_id,live_id]}),
+    )
+    .await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_eq!(value(updated).await["revision"], 2);
+    let local_anchor = format!("/api/server-membership/anchors/{local_id}");
+    let peer_anchor = format!("/api/server-membership/anchors/{live_id}");
+    assert_eq!(
+        save(
+            &local_anchor,
+            viewer.token.as_deref(),
+            json!({"state":"enabled","url":"https://anchor.invalid"})
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        save(
+            &local_anchor,
+            Some(&owner),
+            json!({"state":"enabled","url":"http://anchor.invalid"})
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for (path, url) in [
+        (&local_anchor, "https://anchor-one.invalid"),
+        (&peer_anchor, "https://anchor-two.invalid/acheflow"),
+    ] {
+        assert_eq!(
+            save(path, Some(&owner), json!({"state":"enabled","url":url}))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let snapshot: PeerSnapshot = serde_json::from_value(
+        value(announce(&moderation_token, other_workspace).await.unwrap()).await,
+    )
+    .unwrap();
+    assert_eq!(snapshot.roster.anchors.len(), 2);
+    assert_eq!(
+        snapshot.roster.anchors[&local_id],
+        "https://anchor-one.invalid"
+    );
+    assert_eq!(
+        snapshot.roster.anchors[&live_id],
+        "https://anchor-two.invalid/acheflow"
+    );
+
+    access
+        .registry
+        .revoke_server(&admin, &live_id, now())
+        .unwrap();
+
+    drop(app);
+    drop(access);
+    let (host, _) = crate::control::tests::host();
+    let restarted = Access::open(directory.path(), host).unwrap();
+    let response = call(
+        &restarted.protect(restarted.routes()),
+        "GET",
+        "/api/server-membership/connection",
+        Some(&owner),
+        json!(null),
+        None,
+    )
+    .await;
+    let state: ServerConnection = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(state.workspace_voters[&local_workspace].majority(), 2);
+    assert_eq!(state.workspace_voters[other_workspace].majority(), 2);
+    assert_eq!(state.workspace_voters[other_workspace].revision, 2);
+    let roster = state.roster.as_ref().unwrap();
+    assert_eq!(roster.anchors.len(), 1);
+    assert_eq!(roster.anchors[&local_id], "https://anchor-one.invalid");
+    assert!(
+        !state
+            .roster
+            .unwrap()
+            .members
+            .iter()
+            .any(|member| member.id == live_id)
+    );
+}
+
+#[tokio::test]
+async fn peer_message_receiver_routes_supported_topics_and_ignores_unknown_ones() {
+    use acheflow_extension_api::interaction::ChatMessage;
+    use acheflow_media_api::{
+        peer_messages::{
+            ActiveWorkspace, CHAT_MESSAGE, INTERACTION, PROTOCOL_VERSION, PeerBatch, PeerMessage, PeerReceipt,
+            PeerSubscription, PeerSubscriptionPage,
+        },
+        project_events::{EventInput, EventPage, InteractionOutcome, ProjectEvent},
+        server_membership::{
+            ChatCollectorRequest, ServerJoinResponse, SharedChatEvent, SharedChatItem,
+            SharedChatPage,
+        },
+    };
+    use serde_json::json;
+
+    let (_directory, access, app, owner) = fixture();
+    let workspace_id = access
+        .host
+        .runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .id
+        .clone();
+    let invite = value(
+        call(
+            &app,
+            "POST",
+            "/api/server-membership/invitations",
+            Some(&owner),
+            json!({"role":"live"}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let response = call(
+        &app,
+        "POST",
+        "/api/server-membership/join",
+        None,
+        json!({"code":invite["code"],"server_id":"12".repeat(16),"name":"Member"}),
+        None,
+    )
+    .await;
+    let peer: ServerJoinResponse = serde_json::from_value(value(response).await).unwrap();
+    let mut assignment = ChatCollectorRequest {
+        provider: "fixture".into(),
+        channel_id: "channel".into(),
+        worker_id: format!("server-{}", "cc".repeat(16)),
+        generation: None,
+    };
+    let lease = access
+        .registry
+        .claim_chat_collector(Some(&peer.token), assignment.clone())
+        .unwrap();
+    assignment.generation = Some(lease.generation);
+    let item = SharedChatItem {
+        id: "message-report".into(),
+        occurred_at_ms: Some(111),
+        event: SharedChatEvent::Message {
+            message: ChatMessage {
+                platform: "fixture".into(),
+                channel_id: "channel".into(),
+                message_id: "message".into(),
+                user_id: "viewer".into(),
+                display_name: "Viewer".into(),
+                text: "Hello".into(),
+                roles: vec![],
+                occurred_at_ms: 111,
+            },
+        },
+    };
+    let event = EventInput {
+        source: "fixture".into(),
+        occurred_at_ms: 222,
+        event: ProjectEvent::Interaction {
+            event_id: "intent".into(),
+            interaction_id: "fixture:wave".into(),
+            outcome: InteractionOutcome::Completed,
+        },
+    };
+    let mut actions = access.host.events.subscribe();
+    let batch = PeerBatch {
+        version: PROTOCOL_VERSION,
+        workspace_id: workspace_id.clone(),
+        messages: vec![
+            PeerMessage::chat(&assignment, &item).unwrap(),
+            PeerMessage {
+                id: "future-message".into(),
+                topic: "command.run".into(),
+                occurred_at_ms: 333,
+                payload: json!({"action":"arbitrary"}),
+            },
+            PeerMessage::project("interaction-report".into(), &event).unwrap(),
+        ],
+    };
+    let body = serde_json::to_value(batch).unwrap();
+    let path = peer_messages::PATH;
+    let announce = |workspace: &str| {
+        app.clone().oneshot(
+            HttpRequest::builder()
+                .method("POST")
+                .uri(server_membership::DISCOVERY_PATH)
+                .header("host", "studio.example")
+                .header("content-type", "application/json")
+                .header("x-acheflow-request", "1")
+                .header("authorization", format!("Bearer {}", peer.token))
+                .header("x-acheflow-active-workspace", workspace)
+                .body(Body::from(json!({"versions":[1],"topics":["chat.message"]}).to_string()))
+                .unwrap(),
+        )
+    };
+    for (id, expected) in [
+        ("other-workspace", ActiveWorkspace::Active {id:"other-workspace".into()}),
+        ("", ActiveWorkspace::Inactive),
+    ] {
+        let response = announce(id).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let snapshot: acheflow_media_api::server_membership::PeerSnapshot =
+            serde_json::from_value(value(response).await).unwrap();
+        assert_eq!(snapshot.roster, peer.roster);
+        assert_eq!(snapshot.message_support[1].workspace, Some(expected));
+        assert_eq!(
+            call(&app, "POST", path, Some(&peer.token), body.clone(), None)
+                .await.status(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(announce(&workspace_id).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        call(&app, "POST", path, Some(&owner), body.clone(), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut version = body.clone();
+    version["version"] = json!(PROTOCOL_VERSION + 1);
+    assert_eq!(
+        call(&app, "POST", path, Some(&peer.token), version, None)
+            .await
+            .status(),
+        StatusCode::UPGRADE_REQUIRED
+    );
+    let mut mismatched = body.clone();
+    mismatched["messages"][2]["topic"] = json!("project.donation");
+    assert_eq!(
+        call(&app, "POST", path, Some(&peer.token), mismatched, None)
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for _ in 0..2 {
+        let response = call(&app, "POST", path, Some(&peer.token), body.clone(), None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            serde_json::from_value::<PeerReceipt>(value(response).await).unwrap(),
+            PeerReceipt {
+                accepted: 2,
+                unsupported: 1,
+                rejected: 0
+            }
+        );
+    }
+
+    let mut stale = body;
+    stale["messages"][0]["payload"]["assignment"]["generation"] = json!("ab".repeat(16));
+    let response = call(&app, "POST", path, Some(&peer.token), stale, None).await;
+    assert_eq!(
+        serde_json::from_value::<PeerReceipt>(value(response).await).unwrap(),
+        PeerReceipt {
+            accepted: 1,
+            unsupported: 1,
+            rejected: 1
+        }
+    );
+    assert!(actions.try_recv().is_err());
+    let response = call(
+        &app,
+        "GET",
+        &format!("/api/project-events?workspace_id={workspace_id}"),
+        Some(&owner),
+        json!(null),
+        None,
+    )
+    .await;
+    let events: EventPage = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(events.records.len(), 1);
+    assert_eq!(events.records[0].input.occurred_at_ms, 222);
+    assert!(events.records[0].received_at_ms.unwrap() > 222);
+    let response = call(
+        &app,
+        "GET",
+        &format!("/api/server-membership/chat-feed?workspace_id={workspace_id}&after=0"),
+        Some(&peer.token),
+        json!(null),
+        None,
+    )
+    .await;
+    let chat: SharedChatPage = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(chat.records.len(), 1);
+    assert_eq!(chat.records[0].occurred_at_ms, Some(111));
+
+    let subscription_path = peer_subscriptions::PATH;
+    let mut subscription = PeerSubscription {
+        version: PROTOCOL_VERSION,
+        workspace_id: workspace_id.clone(),
+        topics: vec![
+            INTERACTION.into(),
+            CHAT_MESSAGE.into(),
+            "future.report".into(),
+        ],
+        cursor: None,
+    };
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            subscription_path,
+            Some(&owner),
+            serde_json::to_value(&subscription).unwrap(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = call(
+        &app,
+        "POST",
+        subscription_path,
+        Some(&peer.token),
+        serde_json::to_value(&subscription).unwrap(),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first: PeerSubscriptionPage = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(first.unsupported, ["future.report"]);
+    assert_eq!(
+        first
+            .deliveries
+            .iter()
+            .map(|delivery| delivery.message.topic.as_str())
+            .collect::<Vec<_>>(),
+        [CHAT_MESSAGE, INTERACTION]
+    );
+    assert_eq!(first.cursor.chat.after, 1);
+    assert_eq!(first.cursor.project_after, 1);
+    subscription.cursor = Some(first.cursor);
+
+    let mut messages: Vec<_> = (0..7)
+        .map(|id| {
+            PeerMessage::chat(
+                &assignment,
+                &SharedChatItem {
+                    id: format!("deletion-{id}"),
+                    occurred_at_ms: Some(333),
+                    event: SharedChatEvent::Delete {
+                        message_id: format!("removed-{id}"),
+                    },
+                },
+            )
+            .unwrap()
+        })
+        .collect();
+    messages.push(
+        PeerMessage::project(
+            "follow-report".into(),
+            &EventInput {
+                source: "fixture".into(),
+                occurred_at_ms: 444,
+                event: ProjectEvent::Interaction {
+                    event_id: "intent-follow".into(),
+                    interaction_id: "fixture:wave".into(),
+                    outcome: InteractionOutcome::Completed,
+                },
+            },
+        )
+        .unwrap(),
+    );
+    let next = PeerBatch {
+        version: PROTOCOL_VERSION,
+        workspace_id: workspace_id.clone(),
+        messages,
+    };
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            path,
+            Some(&peer.token),
+            serde_json::to_value(next).unwrap(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let request = serde_json::to_value(&subscription).unwrap();
+    let resumed: PeerSubscriptionPage = serde_json::from_value(
+        value(
+            call(
+                &app,
+                "POST",
+                subscription_path,
+                Some(&peer.token),
+                request.clone(),
+                None,
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(resumed.more);
+    assert_eq!(resumed.deliveries.len(), 1);
+    assert_eq!(resumed.deliveries[0].message.occurred_at_ms, 444);
+    assert_eq!(resumed.cursor.chat.after, 7);
+    assert_eq!(resumed.cursor.project_after, 2);
+    let repeated: PeerSubscriptionPage = serde_json::from_value(
+        value(
+            call(
+                &app,
+                "POST",
+                subscription_path,
+                Some(&peer.token),
+                request,
+                None,
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(
+        repeated.deliveries[0].message.id,
+        resumed.deliveries[0].message.id
+    );
+
+    subscription.cursor = Some(resumed.cursor);
+    let tail: PeerSubscriptionPage = serde_json::from_value(
+        value(
+            call(
+                &app,
+                "POST",
+                subscription_path,
+                Some(&peer.token),
+                serde_json::to_value(&subscription).unwrap(),
+                None,
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(!tail.more);
+    assert!(tail.deliveries.is_empty());
+    assert_eq!(tail.cursor.chat.after, 8);
+    let mut outdated = tail.cursor;
+    outdated.chat.epoch = Some("previous-feed".into());
+    subscription.cursor = Some(outdated);
+    let recovered: PeerSubscriptionPage = serde_json::from_value(
+        value(
+            call(
+                &app,
+                "POST",
+                subscription_path,
+                Some(&peer.token),
+                serde_json::to_value(&subscription).unwrap(),
+                None,
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(recovered.chat_gap);
+    assert!(!recovered.project_gap);
+    subscription.topics = vec!["chat.delete".into()];
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            subscription_path,
+            Some(&peer.token),
+            serde_json::to_value(&subscription).unwrap(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_receipt() {
+    use acheflow_extension_api::client_execution::{
+        CLIENT_EXECUTION_VERSION, Capability, ClientRegistration, Connection, ExecutionOutcome,
+        ExecutionReceipt,
+    };
+    use acheflow_media_api::control::ControlRequest;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_coordinator_directory, coordinator, coordinator_app, owner) = fixture();
+    let (member_directory, member, member_app, member_owner) = fixture();
+    let workspace = coordinator.host.runtime.saved_state().1.unwrap();
+    let workspace_id = workspace.id.clone();
+    *member.host.runtime.workspace.write().unwrap() = Some(workspace);
+    let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listen.local_addr().unwrap());
+    let invitation = value(
+        call(
+            &coordinator_app,
+            "POST",
+            "/api/server-membership/invitations",
+            Some(&owner),
+            json!({"role":"live"}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let replace_command_workspace = Arc::new(AtomicBool::new(false));
+    let transport = Router::new().fallback({
+        let routes = coordinator_app.clone();
+        let replace_command_workspace = replace_command_workspace.clone();
+        move |request: Request| {
+            let routes = routes.clone();
+            let replace_command_workspace = replace_command_workspace.clone();
+            async move {
+                let exchange = request.uri().path() == remote_chat::PATH;
+                let response = routes.oneshot(request).await.unwrap();
+                if exchange && response.status() == StatusCode::OK
+                    && replace_command_workspace.load(Ordering::Acquire)
+                {
+                    let mut page = value(response).await;
+                    if let Some(command) = page["take"].as_array_mut().and_then(|commands| commands.first_mut()) {
+                        command["workspace_id"] = json!("foreign-workspace");
+                        replace_command_workspace.store(false, Ordering::Release);
+                    }
+                    return Json(page).into_response();
+                }
+                response
+            }
+        }
+    });
+    let stop = crate::Shutdown::new();
+    let task = tokio::spawn({
+        let stop = stop.clone();
+        let routes = transport;
+        async move {
+            axum::serve(listen, routes)
+                .with_graceful_shutdown(stop.cancelled_owned())
+                .await
+                .unwrap();
+        }
+    });
+    let connected = call(
+        &member_app,
+        "POST",
+        "/api/server-membership/connection",
+        Some(&member_owner),
+        json!({"coordinator_url":url,"code":invitation["code"],"name":"Live server"}),
+        None,
+    )
+    .await;
+    assert_eq!(connected.status(), StatusCode::OK);
+    server_membership::refresh(&member).await;
+    let remote_exchange = json!({
+        "version":acheflow_media_api::remote_chat::VERSION,"workspace_id":"inactive-project","node_epoch":"test-epoch","senders":[],"outgoing":[],"reports":[],
+    });
+    let peer = member.registry.upstream().unwrap().token;
+    for (token, status) in [
+        (&owner, StatusCode::UNAUTHORIZED),
+        (&peer, StatusCode::CONFLICT),
+    ] {
+        assert_eq!(
+            call(
+                &coordinator_app,
+                "POST",
+                remote_chat::PATH,
+                Some(token),
+                remote_exchange.clone(),
+                None,
+            )
+            .await
+            .status(),
+            status
+        );
+    }
+    let reg = |name: &str| ClientRegistration {
+        version: CLIENT_EXECUTION_VERSION,
+        generation: 1,
+        connections: vec![Connection {
+            id: "connection".into(),
+            provider: "fixture".into(),
+            account_id: name.into(),
+            channel_id: "channel".into(),
+            channel_label: Some("Shared channel".into()),
+            player_url: None,
+            stream_id: None,
+            capabilities: [Capability::ChatSend].into(),
+        }],
+    };
+    let coordinator_actor = "server-coordinator";
+    let member_actor = "server-member";
+    for (access, actor) in [(&coordinator, coordinator_actor), (&member, member_actor)] {
+        access.host.snapshot(0, 0);
+        access
+            .host
+            .client_execution
+            .lock()
+            .unwrap()
+            .register_server(&workspace_id, actor, reg(actor), now())
+            .unwrap();
+    }
+    remote_chat::refresh(&coordinator).await;
+    remote_chat::refresh(&member).await;
+    remote_chat::refresh(&coordinator).await;
+    for (source, target, origin_actor, target_actor) in [
+        (&coordinator, &member, coordinator_actor, member_actor),
+        (&member, &coordinator, member_actor, coordinator_actor),
+    ] {
+        let state = source.host.snapshot(0, 0);
+        let remote = state
+            .chat_senders
+            .into_iter()
+            .find(|sender| {
+                sender
+                    .sender
+                    .route
+                    .as_ref()
+                    .is_some_and(|route| route.server_id == target.server_id())
+                    && sender.account_id == target_actor
+            })
+            .unwrap();
+        let request_id = format!("{}:send-to-{target_actor}", now());
+        let command = ControlRequest {
+            workspace_id: workspace_id.clone(),
+            request_id: request_id.clone(),
+            expected_revision: state.revision,
+            action: ControlAction::SendChatAs {
+                target: remote.target,
+                sender: remote.sender,
+                text: "Selected server only".into(),
+            },
+        };
+        source.host.execute(command.clone()).await.unwrap();
+        source.host.execute(command).await.unwrap();
+        remote_chat::refresh(source).await;
+        remote_chat::refresh(source).await;
+        remote_chat::refresh(target).await;
+        remote_chat::refresh(target).await;
+
+        assert!(
+            source
+                .host
+                .client_execution
+                .lock()
+                .unwrap()
+                .claim(&workspace_id, origin_actor, 1, 10, now())
+                .unwrap()
+                .is_empty()
+        );
+        let mut registry = target.host.client_execution.lock().unwrap();
+        let claims = registry
+            .claim(&workspace_id, target_actor, 1, 10, now())
+            .unwrap();
+        assert_eq!(claims.len(), 1);
+        let claimed = &claims[0];
+        assert_eq!(claimed.instruction.connection.account_id, target_actor);
+        assert_eq!(
+            claimed.instruction.action,
+            acheflow_extension_api::client_execution::ClientAction::SendChat {
+                text: "Selected server only".into(),
+            }
+        );
+        registry
+            .report(
+                &workspace_id,
+                target_actor,
+                1,
+                ExecutionReceipt {
+                    instruction_id: claimed.instruction.id.clone(),
+                    lease: claimed.lease,
+                    outcome: ExecutionOutcome::Sent,
+                    external_id: Some("test-platform-message".into()),
+                },
+                now(),
+            )
+            .unwrap();
+        drop(registry);
+        remote_chat::refresh(target).await;
+        remote_chat::refresh(source).await;
+        let result = source
+            .host
+            .snapshot(0, 100)
+            .chat
+            .entries
+            .into_iter()
+            .find(|entry| entry.message.message_id == request_id)
+            .unwrap();
+        assert_eq!(result.delivery[0].state, "sent");
+        assert_eq!(
+            result.delivery[0].external_id.as_deref(),
+            Some("test-platform-message")
+        );
+    }
+
+    let state = coordinator.host.snapshot(0, 0);
+    let selected = state.chat_senders.into_iter()
+        .find(|sender| sender.sender.route.is_some() && sender.account_id == member_actor)
+        .unwrap();
+    coordinator.host.execute(ControlRequest {
+        workspace_id: workspace_id.clone(),
+        request_id: format!("{}:foreign-command", now()),
+        expected_revision: state.revision,
+        action: ControlAction::SendChatAs {
+            target: selected.target,
+            sender: selected.sender,
+            text: "Reject this command in the wrong workspace".into(),
+        },
+    }).await.unwrap();
+    remote_chat::refresh(&coordinator).await;
+    replace_command_workspace.store(true, Ordering::Release);
+    remote_chat::refresh(&member).await;
+    assert!(!replace_command_workspace.load(Ordering::Acquire));
+    assert!(member.host.client_execution.lock().unwrap()
+        .claim(&workspace_id, member_actor, 1, 10, now()).unwrap().is_empty());
+
+    let state = member.host.snapshot(0, 0);
+    let selected = state
+        .chat_senders
+        .into_iter()
+        .find(|sender| sender.sender.route.is_some() && sender.account_id == coordinator_actor)
+        .unwrap();
+    let pending = format!("{}:restart-pending", now());
+    member
+        .host
+        .execute(ControlRequest {
+            workspace_id: workspace_id.clone(),
+            request_id: pending.clone(),
+            expected_revision: state.revision,
+            action: ControlAction::SendChatAs {
+                target: selected.target,
+                sender: selected.sender,
+                text: "Survive an origin restart".into(),
+            },
+        })
+        .await
+        .unwrap();
+    drop(member_app);
+    drop(member);
+    let (fresh_host, _) = crate::control::tests::host();
+    *fresh_host.runtime.workspace.write().unwrap() = coordinator.host.runtime.saved_state().1;
+    let reopened = Access::open(member_directory.path(), fresh_host).unwrap();
+    server_membership::refresh(&reopened).await;
+    let restored = reopened.host.snapshot(0, 100).chat;
+    assert!(restored.entries.iter().any(|entry| {
+        entry
+            .message
+            .message_id
+            .ends_with(":send-to-server-coordinator")
+            && entry.delivery[0].state == "sent"
+    }));
+    assert!(restored.entries.iter().any(|entry| {
+        entry.message.message_id == pending && entry.delivery[0].state == "pending"
+    }));
+    remote_chat::refresh(&reopened).await;
+    remote_chat::refresh(&coordinator).await;
+    remote_chat::refresh(&reopened).await;
+    remote_chat::refresh(&coordinator).await;
+    let claims = coordinator
+        .host
+        .client_execution
+        .lock()
+        .unwrap()
+        .claim(&workspace_id, coordinator_actor, 1, 10, now())
+        .unwrap();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(
+        claims[0].instruction.action,
+        acheflow_extension_api::client_execution::ClientAction::SendChat {
+            text: "Survive an origin restart".into(),
+        }
+    );
+    stop.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_chat_sender_is_authorized_and_never_redirects_or_replays() {
+    use acheflow_extension_api::client_execution::{
+        CLIENT_EXECUTION_VERSION, Capability, CapabilityGrant, ClientRegistration, Connection,
+    };
+    use acheflow_media_api::control::ControlRequest;
+    use serde_json::json;
+
+    let (_directory, access, _, owner) = fixture();
+    let host = &access.host;
+    let workspace_id = host.runtime.saved_state().1.unwrap().id;
+    let channel = |account: &str, can_read: bool| Connection {
+        id: "connection".into(),
+        provider: "fixture".into(),
+        account_id: account.into(),
+        channel_id: "channel".into(),
+        channel_label: can_read.then(|| "Primary channel label".into()),
+        player_url: None,
+        stream_id: can_read.then(|| "live-stream".into()),
+        capabilities: if can_read {
+            [Capability::ChatRead, Capability::ChatSend].into()
+        } else {
+            [Capability::ChatSend].into()
+        },
+    };
+    let primary = channel("studio-account", true);
+    let secondary = channel("alternate-account", false);
+    host.runtime
+        .update_workspace(&workspace_id, |workspace| {
+            workspace.client_capabilities = [&primary, &secondary]
+                .into_iter()
+                .map(|connection| CapabilityGrant {
+                    provider: connection.provider.clone(),
+                    account_id: connection.account_id.clone(),
+                    channel_id: connection.channel_id.clone(),
+                    capabilities: connection.capabilities.clone(),
+                })
+                .collect();
+            Ok(())
+        })
+        .unwrap();
+    host.snapshot(0, 0);
+    let registration = |connection: Connection, generation| ClientRegistration {
+        version: CLIENT_EXECUTION_VERSION,
+        generation,
+        connections: vec![connection],
+    };
+    host.client_execution
+        .lock()
+        .unwrap()
+        .register_server(
+            &workspace_id,
+            "server-primary",
+            registration(primary, 1),
+            now(),
+        )
+        .unwrap();
+    host.client_execution
+        .lock()
+        .unwrap()
+        .register(
+            &workspace_id,
+            "alternate",
+            registration(secondary.clone(), 1),
+            now(),
+        )
+        .unwrap();
+
+    let app = access.protect(
+        Router::new()
+            .merge(access.routes())
+            .route(
+                "/api/control/state",
+                get(crate::control::snapshot).with_state(host.clone()),
+            )
+            .route(
+                "/api/control/commands",
+                post(crate::control::command).with_state(host.clone()),
+            ),
+    );
+    let reader = paired(&app, &owner, &[P::ChatRead, P::ChatSend]).await;
+    let operator = paired(&app, &owner, &[P::ServerChatSend]).await;
+    let state = |token| call(&app, "GET", "/api/control/state", token, json!(null), None);
+    let read: ControlSnapshot =
+        serde_json::from_value(value(state(reader.token.as_deref()).await).await).unwrap();
+    assert!(read.chat_senders.is_empty());
+    let visible: ControlSnapshot =
+        serde_json::from_value(value(state(operator.token.as_deref()).await).await).unwrap();
+    assert_eq!(visible.channels.len(), 1);
+    assert_eq!(
+        visible.channels[0].stream_id.as_deref(),
+        Some("live-stream")
+    );
+    assert_eq!(visible.channels[0].label, "Primary channel label");
+    assert_eq!(visible.chat_senders.len(), 2);
+    let selected = visible
+        .chat_senders
+        .iter()
+        .find(|item| item.account_id == "alternate-account")
+        .unwrap();
+    let request = |suffix: &str, action| ControlRequest {
+        workspace_id: workspace_id.clone(),
+        request_id: format!("{}:{suffix}", now()),
+        expected_revision: host.snapshot(0, 0).revision,
+        action,
+    };
+    let command = |token, body| call(&app, "POST", "/api/control/commands", token, body, None);
+    let action = ControlAction::SendChatAs {
+        target: selected.target.clone(),
+        sender: selected.sender.clone(),
+        text: "Send with alternate".into(),
+    };
+    let denied = json!(request("denied", action.clone()));
+    assert_eq!(
+        command(reader.token.as_deref(), denied).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let ambiguous = json!(request(
+        "unselected",
+        ControlAction::SendChat {
+            targets: vec![selected.target.clone()],
+            text: "No implicit sender".into(),
+        }
+    ));
+    assert_eq!(
+        command(operator.token.as_deref(), ambiguous).await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        host.client_execution
+            .lock()
+            .unwrap()
+            .instructions(&workspace_id, now())
+            .is_empty()
+    );
+    let body = json!(request("explicit", action.clone()));
+    for _ in 0..2 {
+        assert_eq!(
+            command(operator.token.as_deref(), body.clone())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+    {
+        let mut registry = host.client_execution.lock().unwrap();
+        assert!(
+            registry
+                .claim(&workspace_id, "server-primary", 1, 10, now())
+                .unwrap()
+                .is_empty()
+        );
+        let alternate = registry
+            .claim(&workspace_id, "alternate", 1, 10, now())
+            .unwrap();
+        assert_eq!(alternate.len(), 1);
+        assert_eq!(
+            alternate[0].instruction.connection.account_id,
+            "alternate-account"
+        );
+        registry
+            .unregister(&workspace_id, "alternate", 1, now())
+            .unwrap();
+        registry
+            .register(
+                &workspace_id,
+                "alternate",
+                registration(secondary, 2),
+                now(),
+            )
+            .unwrap();
+    }
+    let stale = command(operator.token.as_deref(), json!(request("stale", action))).await;
+    assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        value(stale).await["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("selected chat sender")
+    );
+    let mut registry = host.client_execution.lock().unwrap();
+    assert!(
+        registry
+            .claim(&workspace_id, "server-primary", 1, 10, now())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        registry
+            .claim(&workspace_id, "alternate", 2, 10, now())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn project_transfer_checks_revisions_keeps_bindings_and_restores_saved_copy() {
+    use acheflow_media_api::{
+        server_workspace::{
+            ProjectCopySummary, ProjectSourceBindingPlan, ProjectTransferReview,
+            SavedExecutorRules, SharedExecutorRules,
+        },
+        visual::SourceKind,
+        workspace::Orientation,
+    };
+    use serde_json::json;
+
+    let (_coordinator_dir, coordinator, coordinator_app, coordinator_owner) = fixture();
+    let (member_dir, member, member_app, member_owner) = fixture();
+    let mut origin = coordinator.host.runtime.saved_state().1.unwrap();
+    origin.name = "Broadcast layout".into();
+    origin.sources.clear();
+    origin.scenes.clear();
+    origin.horizontal_scene = None;
+    origin.vertical_scene = None;
+    origin.add_source();
+    origin.sources[0].url = "rtmp://private-origin.invalid:1935/dedicated".into();
+    origin.sources[0].key = "coordinator-ingest-secret".into();
+    origin.add_source();
+    origin.horizontal.outputs = vec![serde_json::from_value(json!({
+        "name":"Remote destination","url":"rtmp://private-output.invalid/live","key":"coordinator-output-secret",
+        "resolution":{"width":1280,"height":720},"quality":"Standard","codec":"h264",
+        "bitrate_kbps":3000,"enabled":false
+    })).unwrap()];
+    let scene = origin.add_scene(Orientation::Horizontal);
+    origin.add_layer(scene, origin.sources[0].id);
+    origin.add_layer(scene, origin.sources[1].id);
+    origin.set_active(Orientation::Horizontal, Some(scene));
+    origin.edit_revision = coordinator.host.runtime.saved_state().0;
+    coordinator
+        .host
+        .runtime
+        .install(origin.clone(), false)
+        .await
+        .unwrap();
+    let rules = json!({"mode":"restricted","grants":[
+        {"provider":"fixture","account_id":"collector","channel_id":"channel","capabilities":["chat.read"]},
+        {"provider":"fixture","account_id":"sender","channel_id":"channel","capabilities":["chat.send"]}
+    ]});
+    let update = json!({"workspace_id":origin.id,"revision":coordinator.host.runtime.saved_state().0,"rules":rules});
+    let response = call(
+        &coordinator_app,
+        "PUT",
+        project_transfer::RULES,
+        Some(&coordinator_owner),
+        update.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let published: SavedExecutorRules = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(
+        call(
+            &coordinator_app,
+            "PUT",
+            project_transfer::RULES,
+            Some(&coordinator_owner),
+            update,
+            None
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    let mut local = origin.clone();
+    local.name = "Member layout".into();
+    local.sources[0].kind = SourceKind::Camera {
+        device_id: "member-camera-identity".into(),
+        mode: None,
+        mirrored: true,
+    };
+    local.sources[0].url.clear();
+    local.sources[0].key.clear();
+    local.sources[1].url = "rtmp://private-member.invalid:1935/live".into();
+    local.sources[1].key = "member-ingest-secret".into();
+    local.add_source();
+    local.add_source();
+    local.horizontal.outputs[0].url = "rtmp://member-output.invalid/live".into();
+    local.horizontal.outputs[0].key = "member-output-secret".into();
+    local.client_capabilities = serde_json::from_value(json!([
+        {"provider":"fixture","account_id":"collector","channel_id":"channel","capabilities":["chat.read","chat.send"]},
+        {"provider":"fixture","account_id":"local-other","channel_id":"another-channel","capabilities":["chat.read"]}
+    ])).unwrap();
+    local.callback_proxy_url = "https://member-callback.invalid".into();
+    let store_path = member_dir.path().with_extension("live-workspace");
+    member
+        .host
+        .runtime
+        .attach_store(
+            crate::workspace_store::Store::open(store_path.clone(), &member.server_id()).unwrap(),
+        )
+        .unwrap();
+    local.edit_revision = 0;
+    member
+        .host
+        .runtime
+        .install(local.clone(), false)
+        .await
+        .unwrap();
+    let initial_target_revision = member.host.runtime.saved_state().0;
+
+    let invite = value(
+        call(
+            &coordinator_app,
+            "POST",
+            "/api/server-membership/invitations",
+            Some(&coordinator_owner),
+            json!({"role":"moderation"}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coordinator_url = format!("http://{}", listener.local_addr().unwrap());
+    let shutdown = crate::Shutdown::new();
+    let http = tokio::spawn({
+        let app = coordinator_app.clone();
+        let wait = shutdown.clone();
+        async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(wait.cancelled_owned())
+                .await
+                .unwrap();
+        }
+    });
+    let connect = call(
+        &member_app,
+        "POST",
+        "/api/server-membership/connection",
+        Some(&member_owner),
+        json!({"coordinator_url":coordinator_url,"code":invite["code"],"name":"Member"}),
+        None,
+    )
+    .await;
+    assert_eq!(connect.status(), StatusCode::OK);
+    let response = call(
+        &member_app,
+        "PUT",
+        project_transfer::RULES,
+        Some(&member_owner),
+        json!({"workspace_id":origin.id,"revision":initial_target_revision,"rules":rules}),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let no_workspace = paired(&member_app, &member_owner, &[P::AccessManage]).await;
+    let transfer = project_transfer::TRANSFER;
+    assert_eq!(
+        call(
+            &member_app,
+            "GET",
+            transfer,
+            no_workspace.token.as_deref(),
+            json!(null),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &coordinator_app,
+            "GET",
+            project_transfer::EXPORT,
+            Some(&coordinator_owner),
+            json!(null),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let peer = member.registry.upstream().unwrap().token;
+    let response = call(
+        &coordinator_app,
+        "GET",
+        project_transfer::EXPORT,
+        Some(&peer),
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let wire = value(response).await.to_string();
+    for secret in [
+        "private-origin",
+        "coordinator-ingest-secret",
+        "private-output",
+        "coordinator-output-secret",
+        "server_integrations",
+        "callback_proxy_url",
+        "channel_permissions",
+        "outputs",
+    ] {
+        assert!(!wire.contains(secret), "{secret}");
+    }
+
+    async fn review(app: &Router, owner: &str) -> ProjectTransferReview {
+        let response = call(
+            app,
+            "GET",
+            project_transfer::TRANSFER,
+            Some(owner),
+            serde_json::Value::Null,
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_value(value(response).await).unwrap()
+    }
+
+    let first = review(&member_app, &member_owner).await;
+    assert_eq!(first.executor_rules.as_ref(), Some(&published.rules));
+    assert_eq!(first.missing_bindings, [origin.sources[0].name.clone()]);
+    assert_eq!(first.transfer.target_revision, initial_target_revision);
+    coordinator
+        .host
+        .runtime
+        .update_workspace(&origin.id, |workspace| {
+            workspace.name = "Broadcast layout 2".into();
+            Ok(())
+        })
+        .unwrap();
+    let response = call(
+        &member_app,
+        "POST",
+        transfer,
+        Some(&member_owner),
+        json!(first.transfer),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let stale_target = review(&member_app, &member_owner).await;
+    member
+        .host
+        .runtime
+        .update_workspace(&origin.id, |workspace| {
+            workspace.name = "Member layout edited locally".into();
+            Ok(())
+        })
+        .unwrap();
+    let initial_target_revision = member.host.runtime.saved_state().0;
+    let response = call(
+        &member_app,
+        "POST",
+        transfer,
+        Some(&member_owner),
+        json!(stale_target.transfer),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let fresh = review(&member_app, &member_owner).await;
+    let body = json!(fresh.transfer);
+    let response = call(
+        &member_app,
+        "POST",
+        transfer,
+        Some(&member_owner),
+        body.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved: ProjectCopySummary = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(saved.project.name, "Broadcast layout 2");
+    assert_eq!(member.host.runtime.saved_state().0, initial_target_revision);
+    assert_eq!(
+        member.host.runtime.saved_state().1.unwrap().name,
+        "Member layout edited locally"
+    );
+    assert_eq!(
+        call(
+            &member_app,
+            "POST",
+            transfer,
+            Some(&member_owner),
+            body,
+            None
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    coordinator
+        .host
+        .runtime
+        .update_workspace(&origin.id, |workspace| {
+            workspace.name = "Broadcast layout 3".into();
+            Ok(())
+        })
+        .unwrap();
+    let next = review(&member_app, &member_owner).await;
+    let response = call(
+        &member_app,
+        "POST",
+        transfer,
+        Some(&member_owner),
+        json!(next.transfer),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated: ProjectCopySummary = serde_json::from_value(value(response).await).unwrap();
+    assert!(updated.can_restore);
+
+    drop(member_app);
+    drop(member);
+    let (member_host, _) = crate::control::tests::host();
+    let member = Access::open(member_dir.path(), member_host).unwrap();
+    member
+        .host
+        .runtime
+        .attach_store(
+            crate::workspace_store::Store::open(store_path.clone(), &member.server_id()).unwrap(),
+        )
+        .unwrap();
+    let member_app = member.protect(member.routes());
+    let rollback = json!({"workspace_id":origin.id,"copy_revision":updated.revision,"target_revision":initial_target_revision});
+    let response = call(
+        &member_app,
+        "POST",
+        project_transfer::RESTORE,
+        Some(&member_owner),
+        rollback,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let restored: ProjectCopySummary = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(restored.project.name, saved.project.name);
+    assert_eq!(restored.revision, updated.revision + 1);
+    server_membership::refresh(&member).await;
+    let (synced_revision, synced_workspace) = member.host.runtime.saved_state();
+    let synced_workspace = synced_workspace.unwrap();
+    assert_eq!(synced_revision, initial_target_revision + 1);
+    assert_eq!(synced_workspace.executor_rules, published.rules);
+    assert_eq!(synced_workspace.sources, local.sources);
+    assert_eq!(
+        synced_workspace.horizontal.outputs,
+        local.horizontal.outputs
+    );
+    assert_eq!(
+        synced_workspace.client_capabilities,
+        local.client_capabilities
+    );
+    let cached = member.registry.upstream().unwrap();
+
+    use acheflow_extension_api::client_execution::{
+        CLIENT_EXECUTION_VERSION, Capability, ClientAction, ClientRegistration, Connection,
+        InstructionRequest, InstructionState,
+    };
+    member.host.snapshot(0, 0);
+    let actor = "server-sender";
+    let now = now();
+    let queued = format!("{now}:sync-revocation");
+    {
+        let mut registry = member.host.client_execution.lock().unwrap();
+        registry
+            .register_server(
+                &origin.id,
+                actor,
+                ClientRegistration {
+                    version: CLIENT_EXECUTION_VERSION,
+                    generation: 1,
+                    connections: vec![Connection {
+                        id: "send".into(),
+                        provider: "fixture".into(),
+                        account_id: "sender".into(),
+                        channel_id: "channel".into(),
+                        channel_label: None,
+                        player_url: None,
+                        stream_id: None,
+                        capabilities: [Capability::ChatSend].into(),
+                    }],
+                },
+                now,
+            )
+            .unwrap();
+        registry
+            .enqueue(
+                &origin.id,
+                InstructionRequest {
+                    id: queued.clone(),
+                    request_id: None,
+                    client_id: actor.into(),
+                    generation: 1,
+                    connection_id: "send".into(),
+                    action: ClientAction::SendChat {
+                        text: "Queued under earlier policy".into(),
+                    },
+                    expires_at_ms: now + 30_000,
+                },
+                now,
+            )
+            .unwrap();
+    }
+
+    let revoked = SharedExecutorRules::Restricted { grants: Vec::new() };
+    let response = call(
+        &coordinator_app, "PUT", project_transfer::RULES, Some(&coordinator_owner),
+        json!({"workspace_id":origin.id,"revision":coordinator.host.runtime.saved_state().0,"rules":revoked}), None,
+    ).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    server_membership::refresh(&member).await;
+    let initial_target_revision = member.host.runtime.saved_state().0;
+    assert_eq!(initial_target_revision, synced_revision + 1);
+    let mut registry = member.host.client_execution.lock().unwrap();
+    assert_eq!(
+        registry
+            .instruction(&origin.id, &queued, now)
+            .unwrap()
+            .state,
+        InstructionState::Cancelled
+    );
+    assert!(registry.connections(&origin.id, now).is_empty());
+    drop(registry);
+
+    let (_, signed_voters, attestation) = coordinator.registry.peer_roster(
+        &member.registry.upstream().unwrap().token,
+        2,
+    ).unwrap();
+    let accepted = member
+        .registry
+        .accept_upstream_snapshot(
+            acheflow_media_api::server_membership::PeerSnapshot {
+                roster: cached.roster.unwrap(),
+                saved_project: cached.saved_project,
+                executor_rules: Some(published.rules.clone()),
+                message_support: Vec::new(),
+                workspace_voters: signed_voters.clone(),
+                directory_authority: Some(attestation.clone()),
+            },
+            tokio::time::Instant::now(),
+        )
+        .unwrap();
+    assert!(accepted.is_none());
+    let latest = member.registry.upstream().unwrap();
+    assert!(
+        member
+            .registry
+            .accept_upstream_snapshot(
+                acheflow_media_api::server_membership::PeerSnapshot {
+                    roster: latest.roster.unwrap(),
+                    saved_project: latest.saved_project,
+                    executor_rules: Some(SharedExecutorRules::Local),
+                    message_support: Vec::new(),
+                    workspace_voters: signed_voters,
+                    directory_authority: Some(attestation),
+                },
+                tokio::time::Instant::now(),
+            )
+            .is_err()
+    );
+    server_membership::refresh(&member).await;
+    assert_eq!(member.host.runtime.saved_state().0, initial_target_revision);
+    let (disk_revision, disk_workspace) =
+        crate::workspace_store::Store::open(store_path, &member.server_id())
+            .unwrap()
+            .load()
+            .unwrap();
+    assert_eq!(disk_revision, initial_target_revision);
+    assert_eq!(disk_workspace.unwrap().executor_rules, revoked);
+    let plan_path = format!(
+        "{}?workspace_id={}&copy_revision={}&target_revision={}",
+        project_transfer::BINDINGS,
+        origin.id,
+        restored.revision,
+        initial_target_revision
+    );
+    let result = call(
+        &member_app,
+        "GET",
+        &plan_path,
+        Some(&member_owner),
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(result.status(), StatusCode::OK);
+    let wire = value(result).await;
+    for private in [
+        "member-camera-identity",
+        "private-member",
+        "member-ingest-secret",
+        "member-output-secret",
+    ] {
+        assert!(!wire.to_string().contains(private));
+    }
+    let binding_plan: Vec<ProjectSourceBindingPlan> = serde_json::from_value(wire).unwrap();
+    assert_eq!(binding_plan[0].selected, None);
+    assert_eq!(binding_plan[1].selected, Some(2));
+    assert_eq!(
+        binding_plan[0]
+            .choices
+            .iter()
+            .map(|choice| choice.id)
+            .collect::<Vec<_>>(),
+        [2, 3, 4]
+    );
+
+    let mut apply = json!({"workspace_id":origin.id,"copy_revision":restored.revision,"target_revision":initial_target_revision});
+    for invalid in [
+        json!([]),
+        json!([{"source_id":1,"local_source_id":1}]),
+        json!([{"source_id":1,"local_source_id":2},{"source_id":2,"local_source_id":2}]),
+    ] {
+        apply["bindings"] = invalid;
+        assert_eq!(
+            call(
+                &member_app,
+                "POST",
+                project_transfer::APPLY,
+                Some(&member_owner),
+                apply.clone(),
+                None,
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(member.host.runtime.saved_state().0, initial_target_revision);
+    }
+    apply["bindings"] =
+        json!([{"source_id":1,"local_source_id":2},{"source_id":2,"local_source_id":3}]);
+    let response = call(
+        &member_app,
+        "POST",
+        project_transfer::APPLY,
+        Some(&member_owner),
+        apply,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let (revision, applied) = member.host.runtime.saved_state();
+    let applied = applied.unwrap();
+    assert_eq!(revision, initial_target_revision + 1);
+    assert_eq!(applied.name, saved.project.name);
+    assert_eq!(applied.sources.len(), 4);
+    for (shared_index, local_index) in [(0, 1), (1, 2)] {
+        let source = &applied.sources[shared_index];
+        assert_eq!(source.id, origin.sources[shared_index].id);
+        assert_eq!(source.key, local.sources[local_index].key);
+        assert_eq!(source.url, local.sources[local_index].url);
+    }
+    let mut camera = local.sources[0].clone();
+    camera.id = 3;
+    assert_eq!(applied.sources[2], camera);
+    assert_eq!(applied.sources[3], local.sources[3]);
+    assert_eq!(applied.horizontal.outputs, local.horizontal.outputs);
+    assert_eq!(applied.callback_proxy_url, local.callback_proxy_url);
+    assert_eq!(applied.horizontal_scene, Some(scene));
+    let coordinator_scenes = coordinator.host.runtime.saved_state().1.unwrap().scenes;
+    assert_eq!(applied.scenes, coordinator_scenes);
+    assert_eq!(applied.executor_rules, revoked);
+    assert_eq!(applied.client_capabilities, local.client_capabilities);
+    let mut ordinary_import = applied;
+    ordinary_import.executor_rules = SharedExecutorRules::Local;
+    member
+        .host
+        .runtime
+        .install(ordinary_import, false)
+        .await
+        .unwrap();
+    let reopened = member.host.runtime.saved_state().1.unwrap();
+    assert_eq!(reopened.executor_rules, revoked);
+
+    let (revision, foreign) = coordinator.host.runtime.saved_state();
+    let mut foreign = foreign.unwrap();
+    foreign.id = "different-project".into();
+    foreign.edit_revision = revision;
+    coordinator
+        .host
+        .runtime
+        .install(foreign, false)
+        .await
+        .unwrap();
+    coordinator
+        .host
+        .runtime
+        .update_workspace("different-project", |workspace| {
+            workspace.executor_rules = SharedExecutorRules::Local;
+            Ok(())
+        })
+        .unwrap();
+    server_membership::refresh(&member).await;
+    let own = member.host.runtime.saved_state().1.unwrap();
+    assert_eq!(own.id, origin.id);
+    assert_eq!(own.executor_rules, revoked);
+
+    shutdown.cancel();
+    http.await.unwrap();
+}
+
+#[tokio::test]
+async fn team_chat_keeps_identity_permissions_and_deduplication_across_servers() {
+    use acheflow_media_api::{
+        peer_messages::{ActiveWorkspace, PeerSubscriptionPage, TEAM_CHAT},
+        project_events::{EventPage, ProjectEvent},
+        workspace::Workspace,
+    };
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let (coordinator_dir, coordinator, coordinator_app, coordinator_owner) = fixture();
+    let (_member_dir, member, member_app, member_owner) = fixture();
+    let workspace = coordinator
+        .host
+        .runtime
+        .workspace
+        .read()
+        .unwrap()
+        .clone()
+        .unwrap();
+    *member.host.runtime.workspace.write().unwrap() = Some(workspace.clone());
+    let invite = value(
+        call(
+            &coordinator_app,
+            "POST",
+            "/api/server-membership/invitations",
+            Some(&coordinator_owner),
+            json!({"role":"moderation"}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let route = Arc::new(std::sync::RwLock::new(coordinator_app.clone()));
+    let drop_ack = Arc::new(AtomicBool::new(true));
+    let reports = Arc::new(AtomicUsize::new(0));
+    let transport = Router::new().fallback({
+        let route = route.clone();
+        let reports = reports.clone();
+        move |request: Request| {
+            let app = route.read().unwrap().clone();
+            let drop_ack = drop_ack.clone();
+            let reports = reports.clone();
+            async move {
+                let report = request.uri().path() == peer_messages::PATH;
+                if report {
+                    reports.fetch_add(1, Ordering::Relaxed);
+                }
+                let response = app.oneshot(request).await.unwrap();
+                if report
+                    && response.status() == StatusCode::OK
+                    && drop_ack.swap(false, Ordering::AcqRel)
+                {
+                    return (StatusCode::BAD_GATEWAY, [(header::CONNECTION, "close")])
+                        .into_response();
+                }
+                response
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coordinator_url = format!("http://{}", listener.local_addr().unwrap());
+    let shutdown = crate::Shutdown::new();
+    let task = tokio::spawn({
+        let wait = shutdown.clone();
+        async move {
+            axum::serve(listener, transport)
+                .with_graceful_shutdown(wait.cancelled_owned())
+                .await
+                .unwrap();
+        }
+    });
+    let response = call(
+        &member_app,
+        "POST",
+        "/api/server-membership/connection",
+        Some(&member_owner),
+        json!({"coordinator_url":coordinator_url,"code":invite["code"],"name":"Moderation"}),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let sender = paired(&member_app, &member_owner, &[P::TeamChatSend]).await;
+    let reader = paired(&member_app, &member_owner, &[P::TeamChatRead]).await;
+    let visitor = paired(
+        &member_app,
+        &member_owner,
+        &[P::InteractiveView, P::ChatRead, P::ChatSend],
+    )
+    .await;
+    let path = "/api/project-team-chat";
+    let query = format!("/api/project-events?workspace_id={}", workspace.id);
+    let team = format!("{query}&kind=team_chat");
+    let message =
+        json!({"workspace_id":workspace.id, "id":"team-request", "text":"Ready to go live."});
+
+    assert_eq!(
+        call(
+            &member_app,
+            "POST",
+            path,
+            reader.token.as_deref(),
+            message.clone(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &member_app,
+            "GET",
+            &team,
+            sender.token.as_deref(),
+            json!(null),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &member_app,
+            "GET",
+            &team,
+            visitor.token.as_deref(),
+            json!(null),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut forged = message.clone();
+    forged["author"] = json!("Another user");
+    assert!(
+        call(
+            &member_app,
+            "POST",
+            path,
+            sender.token.as_deref(),
+            forged,
+            None
+        )
+        .await
+        .status()
+        .is_client_error()
+    );
+    let mut other_project = message.clone();
+    other_project["workspace_id"] = json!("other-project");
+    assert_eq!(
+        call(
+            &member_app,
+            "POST",
+            path,
+            sender.token.as_deref(),
+            other_project,
+            None
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &member_app,
+            "POST",
+            path,
+            sender.token.as_deref(),
+            message.clone(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    *route.write().unwrap() = Router::new();
+    drop(coordinator_app);
+    drop(coordinator);
+    let (fresh_host, _) = crate::control::tests::host();
+    *fresh_host.runtime.workspace.write().unwrap() = Some(workspace.clone());
+    let restarted = Access::open(coordinator_dir.path(), fresh_host).unwrap();
+    let restarted_app = restarted.protect(restarted.routes());
+    *route.write().unwrap() = restarted_app.clone();
+
+    assert_eq!(
+        call(
+            &member_app,
+            "POST",
+            path,
+            sender.token.as_deref(),
+            message.clone(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let page = call(
+        &member_app,
+        "GET",
+        &team,
+        reader.token.as_deref(),
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let page: EventPage = serde_json::from_value(value(page).await).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].server_id, member.server_id());
+    assert!(matches!(&page.records[0].input.event,
+        ProjectEvent::TeamChat { message } if message.user_id == sender.session.user.id
+            && message.author == sender.session.user.name && message.text == "Ready to go live."
+    ));
+    let ordinary: EventPage = serde_json::from_value(
+        value(
+            call(
+                &member_app,
+                "GET",
+                &query,
+                visitor.token.as_deref(),
+                json!(null),
+                None,
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(ordinary.records.is_empty());
+
+    let peer = member.registry.upstream().unwrap().token;
+    let request = json!({"version":1,"workspace_id":workspace.id,"topics":[TEAM_CHAT]});
+    let subscription: PeerSubscriptionPage = serde_json::from_value(
+        value(
+            call(
+                &restarted_app,
+                "POST",
+                peer_subscriptions::PATH,
+                Some(&peer),
+                request,
+                None,
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(subscription.unsupported.is_empty());
+    assert_eq!(subscription.deliveries.len(), 1);
+    assert_eq!(subscription.deliveries[0].message.topic, TEAM_CHAT);
+    assert_eq!(
+        call(
+            &restarted_app,
+            "POST",
+            path,
+            Some(&coordinator_owner),
+            message,
+            None
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let page: EventPage = serde_json::from_value(
+        value(
+            call(
+                &member_app,
+                "GET",
+                &team,
+                reader.token.as_deref(),
+                json!(null),
+                None,
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(page.records.len(), 2);
+
+    server_membership::refresh(&member).await;
+    let alternate = Workspace {
+        id: "another-workspace".into(),
+        edit_revision: member.host.runtime.saved_state().0,
+        ..workspace.clone()
+    };
+    member.host.runtime.install(alternate.clone(), false).await.unwrap();
+    // Saving a different workspace wakes discovery without waiting for its periodic tick.
+    tokio::time::timeout(std::time::Duration::from_secs(1), member.host.runtime.workspace_changed.notified())
+        .await.unwrap();
+    server_membership::refresh(&member).await;
+
+    let status: acheflow_media_api::server_membership::ServerConnection = serde_json::from_value(value(
+        call(&restarted_app, "GET", "/api/server-membership/connection",
+             Some(&coordinator_owner), json!(null), None).await
+    ).await).unwrap();
+    assert!(status.roster.as_ref().unwrap().members.iter().any(|entry| entry.id == member.server_id()));
+    let groups = status.active_workspace_groups();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[workspace.id.as_str()], [restarted.server_id().as_str()]);
+    assert_eq!(groups[alternate.id.as_str()], [member.server_id().as_str()]);
+    assert_eq!(
+        status.message_support.into_iter().find(|entry| entry.server_id == member.server_id()).unwrap().workspace,
+        Some(ActiveWorkspace::Active {id:alternate.id.clone()})
+    );
+
+    let voter_path = format!("/api/server-membership/workspaces/{}/voters", alternate.id);
+    let change = json!({"expected_revision":0,"server_ids":[member.server_id()]});
+    assert_eq!(
+        call(&restarted_app, "PUT", &voter_path, Some(&coordinator_owner), change, None).await.status(),
+        StatusCode::OK
+    );
+    server_membership::refresh(&member).await;
+    let member_status: acheflow_media_api::server_membership::ServerConnection = serde_json::from_value(value(
+        call(&member_app, "GET", "/api/server-membership/connection",
+             Some(&member_owner), json!(null), None).await
+    ).await).unwrap();
+    assert_eq!(member_status.workspace_voters[&alternate.id].server_ids, [member.server_id()]);
+    assert!(!member_status.workspace_voters.contains_key(&workspace.id));
+
+    let transmitted = reports.load(Ordering::Relaxed);
+    assert_eq!(
+        call(&member_app, "POST", path, sender.token.as_deref(),
+             json!({"workspace_id":alternate.id,"id":"blocked","text":"Different workspace"}), None)
+            .await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(reports.load(Ordering::Relaxed), transmitted);
+
+    let original = Workspace { edit_revision: member.host.runtime.saved_state().0, ..workspace.clone() };
+    member.host.runtime.install(original, false).await.unwrap();
+    server_membership::refresh(&member).await;
+    assert_eq!(
+        call(&member_app, "POST", path, sender.token.as_deref(),
+             json!({"workspace_id":workspace.id,"id":"restored","text":"Back in this workspace"}), None)
+            .await.status(),
+        StatusCode::OK
+    );
+
+    shutdown.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn filtered_monitor_responses_keep_cross_origin_headers() {
+    let (_directory, access, _, owner) = fixture();
+    let origin = axum::http::HeaderValue::from_static("https://studio.example");
+    let routes = Router::new()
+        .route("/api/live/status", get(|| async { Json(LiveStatus::default()) }))
+        .route("/api/control/state", get(|| async { Json(ControlSnapshot::default()) }))
+        .layer(tower_http::cors::CorsLayer::new().allow_origin(origin.clone()));
+    let app = access.protect(routes);
+    for path in ["/api/live/status", "/api/control/state"] {
+        let response = call(
+            &app, "GET", path, Some(&owner), serde_json::Value::Null, Some("https://studio.example"),
+        ).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN), Some(&origin));
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+}
+
+#[tokio::test]
+async fn project_history_keeps_relay_stops_in_the_originating_workspace() {
+    use acheflow_media_api::{
+        project_events::{EventPage, ProjectEvent, RunTransition},
+        relay::RelayInput,
+        workspace::Workspace,
+    };
+    use serde_json::json;
+
+    let (_directory, access, app, owner) = fixture();
+    let runtime = &access.host.runtime;
+    let mut origin = runtime.saved_state().1.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let start = || {
+        call(&app, "POST", "/api/relay", Some(&owner), json!({
+            "input":"rtmp", "port":port, "stream_key":"fixture-private-key",
+            "outputs":[{"destination":"rtmp://127.0.0.1:1/live/fixture-private-destination"}]
+        }), None)
+    };
+    assert_eq!(start().await.status(), StatusCode::OK);
+    assert_eq!(start().await.status(), StatusCode::CONFLICT);
+
+    let other = Workspace { edit_revision: runtime.saved_state().0, ..Default::default() };
+    let other_id = other.id.clone();
+    runtime.install(other, false).await.unwrap();
+    let route = format!("/api/relay/rtmp/{port}");
+    for _ in 0..2 {
+        assert_eq!(
+            call(&app, "DELETE", &route, Some(&owner), json!(null), None).await.status(),
+            StatusCode::OK
+        );
+    }
+
+    project_events::flush(&access).await;
+    let history = async |workspace_id: String| {
+        let path = format!("/api/project-events?workspace_id={workspace_id}&kind=relay_route");
+        let response = call(&app, "GET", &path, Some(&owner), json!(null), None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        value(response).await
+    };
+    let other_history: EventPage = serde_json::from_value(history(other_id).await).unwrap();
+    assert!(other_history.records.is_empty());
+
+    origin.edit_revision = runtime.saved_state().0;
+    let origin_id = origin.id.clone();
+    assert_eq!(access.registry.staged_project_events(&origin_id, &access.server_id()).unwrap().len(), 2);
+    runtime.install(origin, false).await.unwrap();
+    assert_eq!(start().await.status(), StatusCode::OK);
+    assert_eq!(call(&app, "DELETE", "/api/relay", Some(&owner), json!(null), None).await.status(), StatusCode::OK);
+    project_events::flush(&access).await;
+
+    let document = history(origin_id).await;
+    assert!(!document.to_string().contains("fixture-private"));
+    let page: EventPage = serde_json::from_value(document).unwrap();
+    assert_eq!(page.records.len(), 4);
+    let mut runs = BTreeSet::new();
+    for pair in page.records.chunks_exact(2) {
+        let ProjectEvent::RelayRoute { run_id, .. } = &pair[0].input.event else {
+            panic!("expected a relay route record");
+        };
+        assert!(runs.insert(run_id));
+        for (record, transition) in pair.iter().zip([RunTransition::Started, RunTransition::Stopped]) {
+            assert_eq!(record.input.event, ProjectEvent::RelayRoute {
+                run_id: run_id.clone(), input: RelayInput::Rtmp, port, transition,
+            });
+        }
+    }
+}
+
+#[tokio::test]
+async fn project_history_records_real_live_format_transitions_once() {
+    use acheflow_media_api::{
+        project_events::{EventPage, RunTransition, ProjectEvent},
+        workspace::{Orientation, Resolution, Workspace},
+    };
+    use serde_json::json;
+
+    let (_directory, access, app, owner) = fixture();
+    let runtime = &access.host.runtime;
+    let mut workspace = Workspace::default();
+    workspace.edit_revision = runtime.saved_state().0;
+    let horizontal = workspace.add_scene(Orientation::Horizontal);
+    let vertical = workspace.add_scene(Orientation::Vertical);
+    workspace.resize_base(Orientation::Horizontal, Resolution { width: 160, height: 90 });
+    workspace.resize_base(Orientation::Vertical, Resolution { width: 90, height: 160 });
+    let workspace_id = workspace.id.clone();
+    runtime.install(workspace, false).await.unwrap();
+
+    let start = || call(&app, "POST", "/api/live/format/start", Some(&owner), json!({
+        "workspace_id":workspace_id, "expected_revision":runtime.saved_state().0,
+        "scenes":[horizontal, vertical], "preview_only":true,
+    }), None);
+    assert_eq!(start().await.status(), StatusCode::OK);
+    assert_eq!(start().await.status(), StatusCode::CONFLICT);
+    let stop_vertical = || call(&app, "POST", "/api/live/format/stop", Some(&owner), json!({
+        "workspace_id":workspace_id, "orientation":"vertical",
+    }), None);
+    assert_eq!(stop_vertical().await.status(), StatusCode::OK);
+    assert_eq!(stop_vertical().await.status(), StatusCode::OK);
+    runtime.stop().await;
+    runtime.stop().await;
+
+    project_events::flush(&access).await;
+    let path = format!("/api/project-events?workspace_id={workspace_id}&kind=live_format");
+    let response = call(&app, "GET", &path, Some(&owner), json!(null), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page: EventPage = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(page.records.len(), 4);
+    for (orientation, start, stop) in [
+        (Orientation::Horizontal, 0, 3),
+        (Orientation::Vertical, 1, 2),
+    ] {
+        let started = &page.records[start].input.event;
+        let stopped = &page.records[stop].input.event;
+        let ProjectEvent::LiveFormat { run_id, .. } = started else {
+            panic!("expected a Live format record");
+        };
+        assert_eq!(*started, ProjectEvent::LiveFormat {
+            run_id: run_id.clone(), orientation, transition: RunTransition::Started,
+        });
+        assert_eq!(*stopped, ProjectEvent::LiveFormat {
+            run_id: run_id.clone(), orientation, transition: RunTransition::Stopped,
+        });
+    }
+}
+
+#[tokio::test]
+async fn project_history_keeps_guest_donations_and_interaction_outcomes_without_replaying() {
+    use acheflow_extension_api::{integration::Interaction, interaction::PollRequest};
+    use acheflow_media_api::{
+        control::{ControlAction, ControlRequest},
+        project_events::{EventKind, EventPage, EventQuery, InteractionOutcome, ProjectEvent},
+    };
+    use serde_json::json;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    let coordinator_dir = Directory::new();
+    let member_dir = Directory::new();
+    let (member_host, workspace) = crate::integration_tests::host(&["alpha"]);
+    let (coordinator_host, _) = crate::integration_tests::host(&[]);
+    *coordinator_host.runtime.workspace.write().unwrap() = Some(workspace.clone());
+    let coordinator = Access::open(coordinator_dir.path(), coordinator_host.clone()).unwrap();
+    let member = Access::open(member_dir.path(), member_host.clone()).unwrap();
+    let coordinator_app = coordinator.protect(coordinator.routes());
+    let member_app = member.protect(member.routes());
+    let member_owner = member_dir.owner();
+    let visitor = paired(&member_app, &member_owner, &[P::InteractiveView])
+        .await
+        .token
+        .unwrap();
+    let chat_only = paired(&member_app, &member_owner, &[P::ChatRead])
+        .await
+        .token
+        .unwrap();
+    let invite = value(
+        call(
+            &coordinator_app,
+            "POST",
+            "/api/server-membership/invitations",
+            Some(&coordinator_dir.owner()),
+            json!({"role":"live"}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coordinator_url = format!("http://{}", listener.local_addr().unwrap());
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let app = coordinator_app.layer(middleware::from_fn({
+        let attempts = attempts.clone();
+        move |request: Request, next: Next| {
+            let post =
+                request.method() == Method::POST && request.uri().path() == peer_messages::PATH;
+            let attempts = attempts.clone();
+            async move {
+                let response = next.run(request).await;
+                if post
+                    && response.status() == StatusCode::OK
+                    && attempts.fetch_add(1, Ordering::AcqRel) == 0
+                {
+                    // The coordinator stored the batch, but the reply lost its receipt.
+                    return StatusCode::OK.into_response();
+                }
+                response
+            }
+        }
+    }));
+    let http_shutdown = crate::Shutdown::new();
+    let server = tokio::spawn({
+        let shutdown = http_shutdown.clone();
+        async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown.cancelled_owned())
+                .await
+                .unwrap()
+        }
+    });
+    let response = call(
+        &member_app,
+        "POST",
+        "/api/server-membership/connection",
+        Some(&member_owner),
+        json!({"coordinator_url":coordinator_url,"code":invite["code"],"name":"Live server"}),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    crate::integration_tests::enable(&member_host, &["alpha"]).await;
+    let instance = member_host.services.lock().unwrap().instances["alpha"].clone();
+    let donation = json!({"type":"donation","donation":{"id":"journal-donation","channel_id":"channel",
+        "display_name":"Viewer","amount_minor":4200,"currency":"EUR","message":"Thanks","occurred_at_ms":now()}});
+    for _ in 0..2 {
+        member_host
+            .publish_from(&workspace.id, "alpha", &instance, donation.clone(), 1)
+            .await
+            .unwrap();
+    }
+    let mut effects = member_host.events.subscribe();
+    for (channel, revision, amount) in [
+        ("channel", 2, 5500),
+        ("channel", 1, 5000),
+        ("channel", 2, 5500),
+        ("other-channel", 2, 8000),
+    ] {
+        let mut correction = donation.clone();
+        correction["source_revision"] = json!(revision);
+        correction["donation"]["amount_minor"] = json!(amount);
+        correction["donation"]["channel_id"] = json!(channel);
+        correction["donation"]["extension_id"] = json!("foreign-provider");
+        member_host
+            .publish_from(&workspace.id, "alpha", &instance, correction, 1)
+            .await
+            .unwrap();
+    }
+    let mut invalid = donation.clone();
+    invalid["source_revision"] = json!(0);
+    assert!(member_host.publish_from(&workspace.id, "alpha", &instance, invalid, 1).await.is_err());
+    assert!(effects.try_recv().is_err());
+    let live_donations = member_host.snapshot(0, 20).donations;
+    let live_donations: Vec<_> = live_donations.iter().filter(|donation| donation.id == "journal-donation").collect();
+    assert_eq!(live_donations.len(), 1);
+    assert_eq!(live_donations[0].amount_minor, 4200);
+    crate::integration_tests::execute(
+        &member_host,
+        ControlAction::SetInteraction {
+            interaction: Interaction {
+                id: "archive".into(),
+                label: "Archive".into(),
+                action: None,
+                enabled: true,
+            },
+        },
+    )
+    .await;
+    let trigger = ControlRequest {
+        workspace_id: workspace.id.clone(),
+        request_id: format!("{}:archive", now()),
+        expected_revision: member_host.snapshot(0, 1).revision,
+        action: ControlAction::TriggerInteraction {
+            id: "acheflow:archive".into(),
+        },
+    };
+    member_host.execute(trigger.clone()).await.unwrap();
+    member_host.execute(trigger).await.unwrap();
+    crate::integration_tests::execute(
+        &member_host,
+        ControlAction::CreatePoll {
+            poll: PollRequest {
+                question: "Choose an option".into(),
+                options: vec!["First".into(), "Second".into()],
+                channels: vec!["alpha:channel".into()],
+                duration_seconds: 60,
+            },
+        },
+    )
+    .await;
+    let active = crate::integration_tests::wait(&member_host, |snapshot| {
+        snapshot
+            .polls
+            .iter()
+            .any(|poll| poll.targets.iter().any(|target| target.state == "active"))
+    })
+    .await;
+    let poll = &active.polls[0];
+    let target = &poll.targets[0];
+    for votes in [
+        target.votes.as_slice(),
+        target.votes.as_slice(),
+        &[7, 8],
+        &[7, 8],
+    ] {
+        let report = json!({"type":"poll","update":{
+            "poll_id":poll.id,"channel_id":"channel","external_id":target.external_id,
+            "state":"active","votes":votes,"error":null,
+        }});
+        member_host
+            .publish_from(&workspace.id, "alpha", &instance, report, 1)
+            .await
+            .unwrap();
+    }
+    crate::integration_tests::execute(
+        &member_host,
+        ControlAction::ClosePoll {
+            id: poll.id,
+            cancel: false,
+        },
+    )
+    .await;
+    crate::integration_tests::wait(&member_host, |snapshot| snapshot.polls[0].closed).await;
+    let late = json!({"type":"poll","update":{
+        "poll_id":poll.id,"channel_id":"channel","external_id":target.external_id,
+        "state":"active","votes":[99,99],"error":null,
+    }});
+    member_host
+        .publish_from(&workspace.id, "alpha", &instance, late, 1)
+        .await
+        .unwrap();
+    let mut coordinator_effects = coordinator_host.events.subscribe();
+    server_membership::refresh(&member).await;
+    let network = coordinator.server_id();
+    let pending = member.registry.staged_project_events(&workspace.id, &network).unwrap();
+    assert!(!pending.is_empty());
+    project_events::flush(&member).await;
+    assert_eq!(attempts.load(Ordering::Acquire), 1);
+    let unacknowledged = member.registry.staged_project_events(&workspace.id, &network).unwrap();
+    assert_eq!(unacknowledged.len(), pending.len());
+    assert!(pending.iter().zip(&unacknowledged).all(|(before, after)| before.ticket == after.ticket));
+    project_events::flush(&member).await;
+    assert_eq!(attempts.load(Ordering::Acquire), 2);
+    assert!(member.registry.staged_project_events(&workspace.id, &network).unwrap().is_empty());
+    let path = format!("/api/project-events?workspace_id={}", workspace.id);
+    assert_eq!(
+        call(
+            &member_app,
+            "GET",
+            &path,
+            Some(&chat_only),
+            json!(null),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &member_app,
+            "GET",
+            "/api/project-events?workspace_id=other-project",
+            Some(&visitor),
+            json!(null),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let page = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = call(&member_app, "GET", &path, Some(&visitor), json!(null), None).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let page: EventPage = serde_json::from_value(value(response).await).unwrap();
+            if attempts.load(Ordering::Acquire) >= 2 && page.records.iter().any(|record| matches!(&record.input.event,
+                ProjectEvent::Interaction { interaction_id, outcome: InteractionOutcome::Completed, .. } if interaction_id == "acheflow:archive"))
+                && page.records.iter().any(|record| matches!(&record.input.event,
+                    ProjectEvent::Poll { update } if update.state == "completed"))
+            {
+                break page;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(page.records.iter().filter(|record| matches!(&record.input.event,
+        ProjectEvent::Donation { donation } if donation.id == "journal-donation" && donation.amount_minor == 4200)).count(), 1);
+    let interactions = page.records.iter().filter_map(|record| match &record.input.event {
+        ProjectEvent::InteractionRequested { event_id, interaction_id }
+            if interaction_id == "acheflow:archive" => Some((event_id, None)),
+        ProjectEvent::Interaction { event_id, interaction_id, outcome }
+            if interaction_id == "acheflow:archive" => Some((event_id, Some(*outcome))),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let [(request_id, None), (outcome_id, Some(InteractionOutcome::Completed))] =
+        interactions.as_slice()
+    else {
+        panic!("expected exactly one interaction request followed by its result");
+    };
+    assert_eq!(request_id, outcome_id);
+    let timeline = page
+        .records
+        .iter()
+        .filter_map(|record| match &record.input.event {
+            ProjectEvent::Poll { update } => Some((update.state.as_str(), update.votes.as_slice())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        timeline,
+        [
+            ("active", target.votes.as_slice()),
+            ("active", &[7, 8]),
+            ("completed", &[4, 4])
+        ]
+    );
+    assert!(
+        page.records
+            .iter()
+            .all(|record| record.server_id == member.server_id())
+    );
+    assert!(coordinator_effects.try_recv().is_err());
+    let cursor = page.cursor;
+    let peer = member.registry.upstream().unwrap().token;
+    http_shutdown.cancel();
+    server.await.unwrap();
+    drop(coordinator);
+    drop(coordinator_host);
+
+    let (restarted_host, _) = crate::integration_tests::host(&[]);
+    *restarted_host.runtime.workspace.write().unwrap() = Some(workspace.clone());
+    let restarted = Access::open(coordinator_dir.path(), restarted_host.clone()).unwrap();
+    let restored = restarted
+        .registry
+        .project_events(
+            Some(&peer),
+            Some(&workspace.id),
+            EventQuery {
+                workspace_id: workspace.id.clone(),
+                kind: Some(EventKind::Donation),
+                after: None,
+                before: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(restored.cursor, cursor);
+    assert_eq!(
+        restored
+            .records
+            .iter()
+            .filter(|record| matches!(&record.input.event,
+        ProjectEvent::Donation { donation } if donation.id == "journal-donation"))
+            .count(),
+        1
+    );
+    let corrections: Vec<_> = restored.records.iter().filter_map(|record| {
+        match &record.input.event {
+            ProjectEvent::DonationCorrection { donation, source_revision } => {
+                assert_eq!(donation.id, "journal-donation");
+                assert_eq!(donation.extension_id, "alpha");
+                Some((donation.channel_id.as_str(), *source_revision, donation.amount_minor))
+            }
+            _ => None,
+        }
+    }).collect();
+    assert_eq!(corrections, [("channel", 2, 5500), ("channel", 1, 5000), ("other-channel", 2, 8000)]);
+    assert!(restarted_host.snapshot(0, 20).donations.is_empty());
+    let restored_poll = restarted
+        .registry
+        .project_events(
+            Some(&peer),
+            Some(&workspace.id),
+            EventQuery {
+                workspace_id: workspace.id.clone(),
+                kind: Some(EventKind::Poll),
+                after: None,
+                before: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(restored_poll.records.len(), 3);
+    assert!(matches!(&restored_poll.records.last().unwrap().input.event,
+        ProjectEvent::Poll { update } if update.question == "Choose an option" && update.state == "completed" && update.votes == [4, 4]));
+    assert!(restarted_host.snapshot(0, 20).polls.is_empty());
+}
+
+#[tokio::test]
+async fn chat_collector_moves_between_real_provider_workers_without_duplicate_messages() {
+    use acheflow_media_api::peer_messages::{CHAT_MESSAGE, PeerBatch};
+    use acheflow_media_api::server_membership::{
+        ChatCollectorRequest, ChatHistoryEvent, ChatHistoryPage, ServerConnection, SharedChatEvent,
+        SharedChatItem, SharedChatPage, SharedChatPublish, SharedChatQuery,
+    };
+    use serde_json::json;
+    use std::{
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        time::Duration,
+    };
+    const AFTER_HANDOFF: &str = "fresh-after-handoff";
+
+    async fn wait_for(
+        host: &crate::control::ControlHost,
+        provider: &str,
+        state: &str,
+        timeout: Duration,
+    ) {
+        tokio::time::timeout(timeout, async {
+            loop {
+                let snapshot = host.snapshot(0, 20);
+                if snapshot
+                    .server_providers
+                    .iter()
+                    .any(|entry| entry.provider == provider && entry.state == state)
+                    && (state != "running"
+                        || snapshot
+                            .chat
+                            .entries
+                            .iter()
+                            .any(|entry| entry.message.platform == provider))
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "Expected {provider} in state {state}: {:?}",
+                host.snapshot(0, 20).server_providers
+            )
+        });
+    }
+
+    async fn wait_for_message(host: &crate::control::ControlHost, message_id: &str) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if host.snapshot(0, 20).chat.entries.iter().any(|entry| {
+                    entry.message.platform == "alpha" && entry.message.message_id == message_id
+                }) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn assignment(access: &Access, workspace: &str) -> ChatCollectorRequest {
+        let worker_id = access
+            .host
+            .client_execution
+            .lock()
+            .unwrap()
+            .connections(workspace, now())
+            .into_iter()
+            .find(|status| {
+                status
+                    .connections
+                    .iter()
+                    .any(|connection| connection.provider == "alpha")
+            })
+            .unwrap()
+            .client_id;
+        let mut request = ChatCollectorRequest {
+            provider: "alpha".into(),
+            channel_id: "channel".into(),
+            worker_id,
+            generation: None,
+        };
+        request.generation = Some(
+            access
+                .claim_chat_collector(request.clone())
+                .await
+                .unwrap()
+                .unwrap()
+                .generation,
+        );
+        request
+    }
+
+    let coordinator_dir = Directory::new();
+    let member_dir = Directory::new();
+    let (coordinator_host, coordinator_workspace) = crate::providers::tests::fixture();
+    let (member_host, mut member_workspace) = crate::providers::tests::fixture();
+    member_workspace.id = coordinator_workspace.id.clone();
+    *member_host.runtime.workspace.write().unwrap() = Some(member_workspace);
+    coordinator_host
+        .runtime
+        .update_workspace(&coordinator_workspace.id, |workspace| {
+            workspace
+                .server_integrations
+                .get_mut("beta")
+                .unwrap()
+                .enabled = false;
+            Ok(())
+        })
+        .unwrap();
+    let coordinator = Access::open(coordinator_dir.path(), coordinator_host.clone()).unwrap();
+    let member = Access::open(member_dir.path(), member_host.clone()).unwrap();
+    let coordinator_app = coordinator.protect(coordinator.routes());
+    let member_app = member.protect(member.routes());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coordinator_url = format!("http://{}", listener.local_addr().unwrap());
+    let invite = value(
+        call(
+            &coordinator_app,
+            "POST",
+            "/api/server-membership/invitations",
+            Some(&coordinator_dir.owner()),
+            json!({"role":"live"}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let disconnected = Arc::new(AtomicBool::new(true));
+    let subscription_reads = Arc::new(AtomicUsize::new(0));
+    let delivery_attempts = Arc::new(AtomicUsize::new(0));
+    let app = coordinator_app.layer(middleware::from_fn({
+        let disconnected = disconnected.clone();
+        let subscription_reads = subscription_reads.clone();
+        let delivery_attempts = delivery_attempts.clone();
+        move |request: Request, next: Next| {
+            let subscription = request.uri().path() == peer_subscriptions::PATH;
+            let feed = request.uri().path() == "/api/server-membership/chat-feed" || subscription;
+            let peer_post =
+                request.method() == Method::POST && request.uri().path() == peer_messages::PATH;
+            let disconnected = disconnected.load(Ordering::Acquire);
+            let subscription_reads = subscription_reads.clone();
+            let delivery_attempts = delivery_attempts.clone();
+            async move {
+                if feed && disconnected {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                if peer_post {
+                    let (parts, body) = request.into_parts();
+                    let bytes = to_bytes(body, 512 * 1024).await.unwrap();
+                    let batch: PeerBatch = serde_json::from_slice(&bytes).unwrap();
+                    let response = next
+                        .run(Request::from_parts(parts, Body::from(bytes)))
+                        .await;
+                    if response.status() == StatusCode::OK
+                        && batch.messages.iter().any(|item| {
+                            item.topic == CHAT_MESSAGE
+                                && item.payload["event"]["message"]["message_id"] == AFTER_HANDOFF
+                        })
+                        && delivery_attempts.fetch_add(1, Ordering::AcqRel) == 0
+                    {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    return response;
+                }
+                let response = next.run(request).await;
+                if subscription && response.status() == StatusCode::OK {
+                    subscription_reads.fetch_add(1, Ordering::AcqRel);
+                }
+                response
+            }
+        }
+    }));
+    let http_shutdown = crate::Shutdown::new();
+    let task = tokio::spawn({
+        let http_shutdown = http_shutdown.clone();
+        async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(http_shutdown.cancelled_owned())
+                .await
+                .unwrap();
+        }
+    });
+    coordinator_host
+        .providers
+        .reconcile(&coordinator_host)
+        .await;
+    wait_for(
+        &coordinator_host,
+        "alpha",
+        "running",
+        Duration::from_secs(3),
+    )
+    .await;
+    let first_message = coordinator_host
+        .snapshot(0, 20)
+        .chat
+        .entries
+        .into_iter()
+        .find(|entry| entry.message.platform == "alpha")
+        .unwrap()
+        .message;
+    let old_assignment = assignment(&coordinator, &coordinator_workspace.id).await;
+    let connected = call(
+        &member_app,
+        "POST",
+        "/api/server-membership/connection",
+        Some(&member_dir.owner()),
+        json!({"coordinator_url":coordinator_url,"code":invite["code"],"name":"Live server"}),
+        None,
+    )
+    .await;
+    assert_eq!(connected.status(), StatusCode::OK);
+    let connected: ServerConnection = serde_json::from_value(value(connected).await).unwrap();
+    assert_eq!(
+        connected.roster.as_ref().unwrap().members[0].id,
+        member.server_id()
+    );
+    let shutdown = crate::Shutdown::new();
+    let coordinator_sync =
+        tokio::spawn(coordinator.clone().sync_server_membership(shutdown.clone()));
+    let member_sync = tokio::spawn(member.clone().sync_server_membership(shutdown.clone()));
+    wait_for(
+        &member_host,
+        "alpha",
+        "waiting_for_assignment",
+        Duration::from_secs(3),
+    )
+    .await;
+    // Independent providers do not contend for this channel assignment.
+    wait_for(&member_host, "beta", "running", Duration::from_secs(4)).await;
+    assert!(
+        !member_host
+            .snapshot(0, 20)
+            .chat
+            .entries
+            .iter()
+            .any(|entry| entry.message.platform == "alpha")
+    );
+    disconnected.store(false, Ordering::Release);
+    wait_for_message(&member_host, &first_message.message_id).await;
+    assert!(subscription_reads.load(Ordering::Acquire) > 0);
+
+    let request = ChatCollectorRequest {
+        provider: "alpha".into(),
+        channel_id: "channel".into(),
+        worker_id: format!("server-{}", "cc".repeat(16)),
+        generation: None,
+    };
+    assert!(
+        member
+            .claim_chat_collector(request)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    coordinator_host
+        .runtime
+        .update_workspace(&coordinator_workspace.id, |workspace| {
+            workspace
+                .server_integrations
+                .get_mut("alpha")
+                .unwrap()
+                .enabled = false;
+            Ok(())
+        })
+        .unwrap();
+    coordinator_host
+        .providers
+        .reconcile(&coordinator_host)
+        .await;
+    assert!(
+        !coordinator_host
+            .snapshot(0, 20)
+            .channels
+            .iter()
+            .any(|channel| channel.extension_id == "alpha")
+    );
+    wait_for(&member_host, "alpha", "running", Duration::from_secs(16)).await;
+    let new_assignment = assignment(&member, &coordinator_workspace.id).await;
+    assert_ne!(old_assignment.generation, new_assignment.generation);
+    let stale = coordinator.registry.publish_shared_chat(
+        None,
+        Some(&coordinator_workspace.id),
+        SharedChatPublish {
+            workspace_id: coordinator_workspace.id.clone(),
+            assignment: old_assignment,
+            items: vec![SharedChatItem {
+                id: "late-item".into(),
+                occurred_at_ms: None,
+                event: SharedChatEvent::Message {
+                    message: first_message.clone(),
+                },
+            }],
+        },
+    );
+    assert_eq!(stale.unwrap_err().status(), 409);
+
+    member.share_chat(
+        &coordinator_workspace.id,
+        &new_assignment,
+        SharedChatEvent::Message {
+            message: first_message.clone(),
+        },
+    );
+    let mut next_message = first_message.clone();
+    next_message.message_id = AFTER_HANDOFF.into();
+    // Escaping quotes in the wire format takes the event over 16 KiB.
+    next_message.text = "\"".repeat(8192);
+    member.share_chat(
+        &coordinator_workspace.id,
+        &new_assignment,
+        SharedChatEvent::Message {
+            message: next_message.clone(),
+        },
+    );
+    wait_for_message(&coordinator_host, &next_message.message_id).await;
+    wait_for_message(&member_host, &next_message.message_id).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while delivery_attempts.load(Ordering::Acquire) < 2 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let token = member.registry.upstream().unwrap().token;
+    let endpoint = format!("{coordinator_url}/api/server-membership/chat-feed");
+    let mut query = SharedChatQuery {
+        workspace_id: coordinator_workspace.id.clone(),
+        epoch: None,
+        after: 0,
+    };
+    let client = acheflow_client::access::client().unwrap();
+    let mut journal = Vec::new();
+    loop {
+        let page = client
+            .get(&endpoint)
+            .query(&query)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<SharedChatPage>()
+            .await
+            .unwrap();
+        let Some(last) = page.records.last() else {
+            break;
+        };
+        query.after = last.cursor;
+        query.epoch = Some(page.epoch);
+        journal.extend(page.records);
+    }
+    for msg in [&first_message, &next_message] {
+        assert_eq!(journal.iter().filter(|record| matches!(&record.event,
+            SharedChatEvent::Message { message } if message.platform == msg.platform && message.channel_id == msg.channel_id && message.message_id == msg.message_id)).count(), 1);
+        for host in [&coordinator_host, &member_host] {
+            assert_eq!(
+                host.snapshot(0, 20)
+                    .chat
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.message.platform == msg.platform
+                        && entry.message.channel_id == msg.channel_id
+                        && entry.message.message_id == msg.message_id)
+                    .count(),
+                1
+            );
+        }
+    }
+
+    let previous_epoch = query.epoch.clone().unwrap();
+    let wrong_workspace = SharedChatQuery {
+        workspace_id: "other-project".into(),
+        ..query
+    };
+    let response = client
+        .get(&endpoint)
+        .query(&wrong_workspace)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    member.share_chat(
+        &coordinator_workspace.id,
+        &new_assignment,
+        SharedChatEvent::Delete {
+            message_id: next_message.message_id.clone(),
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if [&coordinator_host, &member_host].iter().all(|host| {
+                host.snapshot(0, 20).chat.entries.iter().any(|entry| {
+                    entry.message.message_id == next_message.message_id && entry.deleted
+                })
+            }) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    member.share_chat(
+        &coordinator_workspace.id,
+        &new_assignment,
+        SharedChatEvent::Clear {},
+    );
+    let mut after_clear = first_message.clone();
+    after_clear.message_id = "fresh-after-channel-clear".into();
+    member.share_chat(
+        &coordinator_workspace.id,
+        &new_assignment,
+        SharedChatEvent::Message {
+            message: after_clear.clone(),
+        },
+    );
+    for host in [&coordinator_host, &member_host] {
+        wait_for_message(host, &after_clear.message_id).await;
+        let messages = host.snapshot(0, 20).chat.entries;
+        assert!(
+            messages
+                .iter()
+                .any(|entry| entry.message.platform == "alpha"
+                    && entry.message.message_id == first_message.message_id
+                    && entry.deleted)
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|entry| entry.message.platform == "alpha"
+                    && entry.message.message_id == after_clear.message_id
+                    && !entry.deleted)
+        );
+    }
+
+    let history_path = format!(
+        "/api/project-chat-history?workspace_id={}",
+        coordinator_workspace.id
+    );
+    let member_owner = member_dir.owner();
+    let chat_reader = paired(&member_app, &member_owner, &[P::ChatRead]).await;
+    let interactive_reader = paired(&member_app, &member_owner, &[P::InteractiveView]).await;
+    assert_eq!(
+        call(
+            &member_app,
+            "GET",
+            &history_path,
+            interactive_reader.token.as_deref(),
+            json!(null),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let reply = call(
+        &member_app,
+        "GET",
+        &history_path,
+        chat_reader.token.as_deref(),
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let history: ChatHistoryPage = serde_json::from_value(value(reply).await).unwrap();
+    for msg in [&first_message, &next_message] {
+        let position = journal
+            .iter()
+            .find(|row| {
+                matches!(&row.event,
+                    SharedChatEvent::Message { message } if message.message_id == msg.message_id
+                )
+            })
+            .unwrap()
+            .cursor;
+        assert!(history.records.iter().any(
+            |row| row.cursor == position && matches!(row.event, ChatHistoryEvent::Redacted {})
+        ));
+    }
+    assert!(matches!(
+        history.records[0].event,
+        ChatHistoryEvent::Message { .. }
+    ));
+    assert!(matches!(
+        history.records[1].event,
+        ChatHistoryEvent::Clear {}
+    ));
+    assert!(history.records.iter().any(|row| matches!(&row.event,
+        ChatHistoryEvent::Delete { message_id } if message_id == &next_message.message_id
+    )));
+
+    shutdown.cancel();
+    coordinator_sync.await.unwrap();
+    member_sync.await.unwrap();
+    member_host.providers.suspend(&member_host).await;
+    coordinator_host.providers.suspend(&coordinator_host).await;
+    http_shutdown.cancel();
+    task.await.unwrap();
+    drop(coordinator);
+    drop(coordinator_host);
+
+    let (restarted_host, _) = crate::providers::tests::fixture();
+    *restarted_host.runtime.workspace.write().unwrap() = Some(coordinator_workspace.clone());
+    let restarted = Access::open(coordinator_dir.path(), restarted_host.clone()).unwrap();
+    let restored = restarted
+        .registry
+        .shared_chat_page(
+            Some(&token),
+            Some(&coordinator_workspace.id),
+            SharedChatQuery {
+                workspace_id: coordinator_workspace.id.clone(),
+                epoch: Some(previous_epoch.clone()),
+                after: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(restored.epoch, previous_epoch);
+    let shutdown = crate::Shutdown::new();
+    let restored_sync = tokio::spawn(restarted.sync_server_membership(shutdown.clone()));
+    wait_for_message(&restarted_host, &after_clear.message_id).await;
+    let history = restarted_host.snapshot(0, 20).chat.entries;
+    assert!(history.iter().any(|entry| entry.message.platform == "alpha"
+        && entry.message.message_id == first_message.message_id
+        && entry.deleted));
+    assert!(history.iter().any(|entry| entry.message.platform == "alpha"
+        && entry.message.message_id == after_clear.message_id
+        && !entry.deleted));
+    shutdown.cancel();
+    restored_sync.await.unwrap();
+}
+
+#[tokio::test]
+async fn anchor_replica_tracks_revocations_and_survives_restart_without_serving_as_authority() {
+    use crate::access::registry::server_membership::directory_replica::DirectoryReplica;
+    use acheflow_media_api::server_membership::{
+        ServerConnection, ServerJoinRequest, ServerRole, SetWorkspaceVoters,
+    };
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_directory, coordinator, coordinator_app, owner) = fixture();
+    let (anchor_dir, anchor, anchor_app, anchor_owner) = fixture();
+    let admin = coordinator.registry.authenticate(&owner, now()).unwrap();
+    let anchor_admin = anchor.registry.authenticate(&anchor_owner, now()).unwrap();
+    let anchor_id = anchor.server_id();
+    let member_id = "af".repeat(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let link = anchor
+        .registry
+        .prepare_upstream(&anchor_admin, url, now())
+        .unwrap();
+
+    let join = |id: String, preferred: Option<&str>| {
+        let invitation = coordinator
+            .registry
+            .invite_server(&admin, ServerRole::Live, now())
+            .unwrap();
+        coordinator
+            .registry
+            .join_server(
+                ServerJoinRequest {
+                    code: invitation.code,
+                    server_id: id,
+                    name: "Fixture server".into(),
+                },
+                preferred,
+                now(),
+            )
+            .unwrap()
+    };
+    join(anchor_id.clone(), Some(&link.token));
+    let member = join(member_id.clone(), None);
+    coordinator
+        .registry
+        .set_server_anchor(&admin, &anchor_id, Some("https://anchor.invalid"), now())
+        .unwrap();
+
+    let path = server_membership::DIRECTORY_REPLICA_PATH;
+    for (token, status) in [
+        (owner.as_str(), StatusCode::UNAUTHORIZED),
+        (member.token.as_str(), StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(
+            call(
+                &coordinator_app,
+                "GET",
+                path,
+                Some(token),
+                json!(null),
+                None
+            )
+            .await
+            .status(),
+            status
+        );
+    }
+    let replica_offline = Arc::new(AtomicBool::new(false));
+    let transport = coordinator_app.layer(middleware::from_fn({
+        let replica_offline = replica_offline.clone();
+        move |request: Request, next: Next| {
+            let blocked = replica_offline.load(Ordering::Acquire) && request.uri().path() == path;
+            async move {
+                if blocked {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    next.run(request).await
+                }
+            }
+        }
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, transport).await.unwrap() });
+
+    let status_path = "/api/server-membership/connection";
+    let status = async |app: &Router| {
+        let response = call(
+            app,
+            "GET",
+            status_path,
+            Some(&anchor_owner),
+            json!(null),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = value(response).await;
+        assert!(body["directory_replica"].get("credentials").is_none());
+        serde_json::from_value::<ServerConnection>(body).unwrap()
+    };
+    server_membership::refresh(&anchor).await;
+    server_membership::refresh(&anchor).await;
+    let original = status(&anchor_app).await;
+    assert!(original.directory_replica.as_ref().unwrap().caught_up);
+    assert!(original.roster.as_ref().unwrap().quorum_keys.contains_key(&anchor_id));
+    let previous = value(
+        call(
+            &coordinator.protect(coordinator.routes()),
+            "GET",
+            path,
+            Some(&link.token),
+            json!(null),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert!(previous["credentials"][&member_id].is_string());
+    assert!(!previous.to_string().contains(&member.token));
+    assert!(!previous.to_string().contains(&link.token));
+    assert!(!previous.to_string().contains(&owner));
+
+    let mut conflicting = previous.clone();
+    conflicting["credentials"][&member_id] = json!("01".repeat(32));
+    let conflicting: DirectoryReplica = serde_json::from_value(conflicting).unwrap();
+    assert!(
+        anchor
+            .registry
+            .accept_directory_replica(&link.token, conflicting)
+            .is_err()
+    );
+
+    let workspace_id = coordinator.host.runtime.saved_project().summary.unwrap().id;
+    coordinator
+        .registry
+        .set_workspace_voters(
+            &admin,
+            &workspace_id,
+            Some(&workspace_id),
+            SetWorkspaceVoters {
+                expected_revision: 0,
+                server_ids: vec![coordinator.server_id()],
+            },
+            now(),
+        )
+        .unwrap();
+    server_membership::refresh(&anchor).await;
+    let with_voters = status(&anchor_app).await;
+    assert_eq!(with_voters.directory_replica, original.directory_replica);
+    let saved = || {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(anchor_dir.path()).unwrap())
+            .unwrap()
+    };
+    assert_eq!(
+        saved()["server_membership"]["upstream"]["directory_replica"]["workspace_voters"]
+            [&workspace_id]["revision"],
+        1
+    );
+
+    coordinator
+        .registry
+        .revoke_server(&admin, &member_id, now())
+        .unwrap();
+    replica_offline.store(true, Ordering::Release);
+    server_membership::refresh(&anchor).await;
+    let stale = status(&anchor_app).await.directory_replica.unwrap();
+    assert!(!stale.caught_up);
+    assert_eq!(stale.roster_revision, original.roster.unwrap().revision);
+
+    drop(anchor_app);
+    drop(anchor);
+    let (host, _) = crate::control::tests::host();
+    let restarted = Access::open(anchor_dir.path(), host).unwrap();
+    let restarted_app = restarted.protect(restarted.routes());
+    assert_eq!(status(&restarted_app).await.directory_replica, Some(stale));
+
+    replica_offline.store(false, Ordering::Release);
+    server_membership::refresh(&restarted).await;
+    let current = status(&restarted_app).await;
+    let replica = current.directory_replica.unwrap();
+    assert!(replica.caught_up);
+    assert_eq!(replica.roster_revision, current.roster.unwrap().revision);
+    assert!(
+        saved()["server_membership"]["upstream"]["directory_replica"]["credentials"]
+            .get(&member_id)
+            .is_none()
+    );
+    let previous: DirectoryReplica = serde_json::from_value(previous).unwrap();
+    assert!(
+        restarted
+            .registry
+            .accept_directory_replica(&link.token, previous)
+            .is_err()
+    );
+    assert_eq!(
+        call(
+            &restarted_app,
+            "POST",
+            "/api/server-membership/invitations",
+            Some(&anchor_owner),
+            json!({"role":"live"}),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
+
+    coordinator
+        .registry
+        .set_server_anchor(&admin, &anchor_id, None, now())
+        .unwrap();
+    server_membership::refresh(&restarted).await;
+    assert!(status(&restarted_app).await.directory_replica.is_none());
+    assert!(
+        saved()["server_membership"]["upstream"]
+            .get("directory_replica")
+            .is_none()
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn server_membership_recovers_lost_join_reply_and_syncs_independent_servers() {
+    use acheflow_media_api::server_membership::{
+        ServerConnection, ServerConnectionState as State, ServerRole,
+    };
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::net::TcpListener;
+
+    let (_coordinator_dir, _coordinator, coordinator_app, coordinator_owner) = fixture();
+    let (peer_dir, peer, peer_app, peer_owner) = fixture();
+    let admin_invitation = value(
+        call(
+            &coordinator_app,
+            "POST",
+            "/api/access/invitations",
+            Some(&coordinator_owner),
+            json!({"permissions":[P::AccessManage]}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let local_project = acheflow_media_api::workspace::Workspace {
+        name: "Local live project".into(),
+        ..Default::default()
+    };
+    let mut shared_project = acheflow_media_api::workspace::Workspace {
+        name: "Coordinator project".into(),
+        callback_proxy_url: "https://private-workspace-fixture.example".into(),
+        ..Default::default()
+    };
+    for (app, owner, workspace) in [
+        (&peer_app, &peer_owner, &local_project),
+        (&coordinator_app, &coordinator_owner, &shared_project),
+    ] {
+        let response = call(
+            app,
+            "POST",
+            "/api/workspace/import",
+            Some(owner),
+            json!({"expected_revision":0, "workspace":workspace}),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let peer_id = peer.server_id();
+    let coordinator_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coordinator_url = format!("http://{}", coordinator_listener.local_addr().unwrap());
+    let peer_url = format!("http://{}", peer_listener.local_addr().unwrap());
+    let unavailable = Arc::new(AtomicBool::new(false));
+    let lose_join_reply = Arc::new(AtomicBool::new(true));
+    let legacy_discovery = Arc::new(AtomicBool::new(true));
+    let coordinator_task = tokio::spawn({
+        let unavailable = unavailable.clone();
+        let lose_join_reply = lose_join_reply.clone();
+        let legacy_discovery = legacy_discovery.clone();
+        let app =
+            coordinator_app.layer(middleware::from_fn(move |request: Request, next: Next| {
+                let down = unavailable.load(Ordering::Acquire);
+                let join = request.uri().path() == "/api/server-membership/join";
+                let old = legacy_discovery.load(Ordering::Acquire)
+                    && request.uri().path() == server_membership::DISCOVERY_PATH;
+                let lose_join_reply = lose_join_reply.clone();
+                async move {
+                    if down {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    if old {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    let response = next.run(request).await;
+                    if join && lose_join_reply.swap(false, Ordering::AcqRel) {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    response
+                }
+            }));
+        async move { axum::serve(coordinator_listener, app).await.unwrap() }
+    });
+    let peer_task = tokio::spawn(async move {
+        axum::serve(peer_listener, peer_app).await.unwrap();
+    });
+    let client = acheflow_client::access::client().unwrap();
+    let invitation_url = format!("{coordinator_url}/api/server-membership/invitations");
+    let members_url = format!("{coordinator_url}/api/server-membership/members/{peer_id}");
+    let connection_url = format!("{peer_url}/api/server-membership/connection");
+
+    let invitation = client
+        .post(&invitation_url)
+        .bearer_auth(&coordinator_owner)
+        .header("x-acheflow-request", "1")
+        .json(&json!({"role":"live"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<acheflow_media_api::access::Invitation>()
+        .await
+        .unwrap();
+    let response = client
+        .post(&connection_url)
+        .bearer_auth(&peer_owner)
+        .header("x-acheflow-request", "1")
+        .json(&json!({
+            "coordinator_url": &coordinator_url, "code": invitation.code, "name": "Live server",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let status = || async {
+        client
+            .get(&connection_url)
+            .bearer_auth(&peer_owner)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<ServerConnection>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(status().await.state, State::Pending);
+    let persisted = peer.registry.upstream().unwrap();
+    assert!(persisted.roster.is_none());
+    assert!(
+        !std::fs::read_to_string(peer_dir.path())
+            .unwrap()
+            .contains(&invitation.code)
+    );
+
+    super::server_membership::refresh(&peer).await;
+    let legacy = status().await;
+    assert_eq!(legacy.state, State::Connected);
+    assert_eq!(legacy.roster.as_ref().unwrap().revision, 1);
+    assert!(legacy.roster.as_ref().unwrap().quorum_keys.is_empty());
+    assert_eq!(legacy.message_support.len(), 1);
+    assert_eq!(legacy.message_support[0].server_id, peer_id);
+    legacy_discovery.store(false, Ordering::Release);
+    super::server_membership::refresh(&peer).await;
+    let initial = status().await;
+    assert_eq!(initial.state, State::Connected);
+    assert!(initial.message_support.iter().any(|entry|
+        entry.server_id == initial.roster.as_ref().unwrap().coordinator_id
+        && entry.support.topics.iter().any(|topic| topic == "chat.message")));
+    let original_roster = initial.roster.unwrap();
+    assert_eq!(original_roster.revision, 2);
+    assert_eq!(original_roster.members[0].id, peer_id);
+    assert!(original_roster.quorum_keys.contains_key(&peer_id));
+    let response = client
+        .post(format!("{coordinator_url}/api/access/pair"))
+        .header("x-acheflow-request", "1")
+        .header("x-acheflow-client", "bearer")
+        .json(&json!({"code":admin_invitation["code"],"name":"Coordinator admin"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    let paired = response.json::<PairResponse>().await.unwrap();
+    assert_eq!(paired.session.server_id, original_roster.coordinator_id);
+    let remote_admin = paired.token.unwrap();
+    let original_project = initial.coordinator_project.unwrap();
+    assert_eq!(original_project.revision, 1);
+    assert_eq!(
+        original_project.summary.as_ref().unwrap().id,
+        shared_project.id
+    );
+    assert_eq!(
+        initial.local_project.unwrap().summary.unwrap().id,
+        local_project.id
+    );
+
+    let wire = client
+        .get(format!(
+            "{coordinator_url}/api/server-membership/peer-roster"
+        ))
+        .bearer_auth(&persisted.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!wire.contains("private-workspace-fixture"));
+    shared_project.name = "Revised coordinator project".into();
+    let workspace_url = format!("{coordinator_url}/api/workspace/import");
+    client
+        .post(&workspace_url)
+        .bearer_auth(&coordinator_owner)
+        .header("x-acheflow-request", "1")
+        .json(&json!({"expected_revision":1,"workspace":shared_project}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    super::server_membership::refresh(&peer).await;
+    let refreshed = status().await;
+    assert_eq!(refreshed.roster, Some(original_roster.clone()));
+    assert_eq!(refreshed.local_project.unwrap().revision, 1);
+    let revised = refreshed.coordinator_project.unwrap();
+    assert_eq!(revised.revision, 2);
+    assert_eq!(revised.summary.unwrap().name, shared_project.name);
+
+    for unauthorized in [&peer_owner, &persisted.token] {
+        let response = client
+            .put(&members_url)
+            .bearer_auth(unauthorized)
+            .header("x-acheflow-request", "1")
+            .json(&ServerRole::Relay)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    client
+        .put(&members_url)
+        .bearer_auth(&remote_admin)
+        .header("x-acheflow-request", "1")
+        .json(&ServerRole::Relay)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    unavailable.store(true, Ordering::Release);
+    super::server_membership::refresh(&peer).await;
+    let offline = status().await;
+    assert_eq!(offline.state, State::Unreachable);
+    assert_eq!(offline.roster, Some(original_roster.clone()));
+    assert_eq!(offline.coordinator_project.unwrap().revision, 2);
+
+    unavailable.store(false, Ordering::Release);
+    super::server_membership::refresh(&peer).await;
+    let caught_up = status().await;
+    assert_eq!(caught_up.state, State::Connected);
+    let roster = caught_up.roster.unwrap();
+    assert_eq!(roster.revision, original_roster.revision + 1);
+    assert_eq!(roster.members[0].role, ServerRole::Relay);
+    assert!(
+        peer.registry
+            .accept_upstream_roster(original_roster)
+            .is_err()
+    );
+
+    let coordinator_anchor = format!("{coordinator_url}/api/server-membership/anchors/{}", roster.coordinator_id);
+    let peer_anchor = format!("{coordinator_url}/api/server-membership/anchors/{peer_id}");
+    for (endpoint, address) in [(&coordinator_anchor, &coordinator_url), (&peer_anchor, &peer_url)] {
+        client.put(endpoint).bearer_auth(&remote_admin).header("x-acheflow-request", "1")
+            .json(&json!({"state":"enabled","url":address}))
+            .send().await.unwrap().error_for_status().unwrap();
+    }
+    super::server_membership::refresh(&peer).await;
+    let anchored = status().await.roster.unwrap();
+    assert_eq!(anchored.anchors.len(), 2);
+    assert_eq!(anchored.anchors[&anchored.coordinator_id], coordinator_url);
+    assert_eq!(anchored.anchors[&peer_id], peer_url);
+    client.put(&coordinator_anchor).bearer_auth(&remote_admin).header("x-acheflow-request", "1")
+        .json(&json!({"state":"disabled"}))
+        .send().await.unwrap().error_for_status().unwrap();
+    super::server_membership::refresh(&peer).await;
+    let anchored = status().await.roster.unwrap();
+    assert_eq!(anchored.anchors.len(), 1);
+    assert_eq!(anchored.anchors[&peer_id], peer_url);
+
+    client
+        .delete(&members_url)
+        .bearer_auth(&remote_admin)
+        .header("x-acheflow-request", "1")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    super::server_membership::refresh(&peer).await;
+    let revoked = status().await;
+    assert_eq!(revoked.state, State::Revoked);
+    assert!(revoked.roster.is_none());
+    assert!(revoked.coordinator_project.is_none());
+    assert!(peer.registry.accept_upstream_roster(roster).is_err());
+    peer_task.abort();
+    coordinator_task.abort();
+}
+
+#[tokio::test]
+async fn server_membership_is_scoped_versioned_and_revocable() {
+    use acheflow_media_api::server_membership::{ServerJoinResponse, ServerRole, ServerRoster};
+    use serde_json::json;
+
+    let (_directory, _access, app, owner) = fixture();
+    let viewer = paired(&app, &owner, &[P::StudioView]).await.token.unwrap();
+    let invitations = "/api/server-membership/invitations";
+    let join = "/api/server-membership/join";
+    let peer_roster = "/api/server-membership/peer-roster";
+    let registry = "/api/server-membership/roster";
+    let role = json!({"role":"live"});
+    let empty = json!(null);
+    assert_eq!(
+        call(&app, "POST", invitations, Some(&viewer), role.clone(), None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let invite = call(&app, "POST", invitations, Some(&owner), role.clone(), None).await;
+    assert_eq!(invite.status(), StatusCode::OK);
+    let invite = value(invite).await;
+    let code = invite["code"].as_str().unwrap();
+    let id = "11".repeat(16);
+    let join_request = json!({"code":code,"server_id":id,"name":"Live server"});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/access/pair",
+            None,
+            json!({"code":code,"name":"Device"}),
+            None,
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let device_invite = value(
+        call(
+            &app,
+            "POST",
+            "/api/access/invitations",
+            Some(&owner),
+            json!({"permissions":[P::StudioView]}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            join,
+            None,
+            json!({"code":device_invite["code"],"server_id":id,"name":"Peer"}),
+            None,
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = call(&app, "POST", join, None, join_request.clone(), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let peer: ServerJoinResponse = serde_json::from_value(value(response).await).unwrap();
+    assert_eq!(peer.roster.revision, 1);
+    assert_eq!(peer.roster.members[0].role, ServerRole::Live);
+    assert_eq!(
+        call(&app, "POST", join, None, join_request, None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for (path, token) in [
+        (registry, peer.token.as_str()),
+        (peer_roster, viewer.as_str()),
+        ("/api/access/session", peer.token.as_str()),
+    ] {
+        assert_eq!(
+            call(&app, "GET", path, Some(token), empty.clone(), None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    let second_invite =
+        value(call(&app, "POST", invitations, Some(&owner), role, None).await).await;
+    let second: ServerJoinResponse = serde_json::from_value(value(call(
+        &app, "POST", join, None,
+        json!({"code":second_invite["code"],"server_id":"22".repeat(16),"name":"Second server"}), None,
+    ).await).await).unwrap();
+    let from_first: ServerRoster = serde_json::from_value(
+        value(
+            call(
+                &app,
+                "GET",
+                peer_roster,
+                Some(&peer.token),
+                empty.clone(),
+                None,
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(from_first, second.roster);
+    assert_eq!(from_first.revision, 2);
+
+    let member = format!("/api/server-membership/members/{id}");
+    for (token, status) in [
+        (viewer.as_str(), StatusCode::FORBIDDEN),
+        (owner.as_str(), StatusCode::NO_CONTENT),
+        (owner.as_str(), StatusCode::NO_CONTENT),
+    ] {
+        assert_eq!(
+            call(&app, "DELETE", &member, Some(token), empty.clone(), None)
+                .await
+                .status(),
+            status
+        );
+    }
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            peer_roster,
+            Some(&peer.token),
+            empty.clone(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let roster: ServerRoster = serde_json::from_value(
+        value(call(&app, "GET", peer_roster, Some(&second.token), empty, None).await).await,
+    )
+    .unwrap();
+    assert_eq!(roster.revision, 3);
+    assert_eq!(roster.members.len(), 1);
+}
+
 async fn paired(app: &Router, owner: &str, permissions: &[P]) -> PairResponse {
     let invitation = value(
         call(
@@ -967,6 +4871,12 @@ async fn revocation_immediately_rejects_a_previously_valid_device_and_logout_wor
 
 #[tokio::test]
 async fn executor_identity_is_device_bound_and_revocation_withdraws_its_registrations() {
+    use acheflow_extension_api::client_execution::{
+        Capability, ClaimedInstruction, ClientAction, ExecutionOutcome, InstructionRequest,
+    };
+    use acheflow_media_api::project_events::{EventPage, ProjectEvent};
+    use serde_json::json;
+
     let (_directory, access, app, owner) = fixture();
     let rights = [P::ExtensionsRun, P::ServerChatSend];
     let first = paired(&app, &owner, &rights).await;
@@ -1043,6 +4953,65 @@ async fn executor_identity_is_device_bound_and_revocation_withdraws_its_registra
         .status(),
         StatusCode::CONFLICT
     );
+    let first_actor = actors.iter().find(|actor| actor.connections.iter().any(|c| {
+        c.channel_id == "channel-a"
+    })).unwrap();
+    let issued_at = now();
+    let instruction_id = format!("{issued_at}:journal");
+    access.host.client_execution.lock().unwrap().enqueue(&workspace, InstructionRequest {
+        id: instruction_id.clone(),
+        request_id: None,
+        client_id: first_actor.client_id.clone(),
+        generation: first_actor.generation,
+        connection_id: "fixture".into(),
+        action: ClientAction::SendChat { text: "private-message-fixture".into() },
+        expires_at_ms: issued_at + 10_000,
+    }, issued_at).unwrap();
+    let executor = |token, body| call(&app, "POST", "/api/control/executor", token, body, None);
+    let claim = executor(first.token.as_deref(), json!({
+        "workspace_id":workspace, "client_id":"studio-same",
+        "operation":{"type":"claim","generation":1,"limit":1}
+    })).await;
+    assert_eq!(claim.status(), StatusCode::OK);
+    let claims: Vec<ClaimedInstruction> = serde_json::from_value(value(claim).await).unwrap();
+    assert_eq!(claims.len(), 1);
+    let report = json!({
+        "workspace_id":workspace, "client_id":"studio-same",
+        "operation":{"type":"report","generation":1,"receipt":{
+            "instruction_id":instruction_id, "lease":claims[0].lease, "outcome":"unknown",
+            "external_id":"private-receipt-fixture"
+        }}
+    });
+    assert_eq!(executor(second.token.as_deref(), report.clone()).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(executor(run_only.token.as_deref(), report.clone()).await.status(), StatusCode::FORBIDDEN);
+    let mut foreign = report.clone();
+    foreign["workspace_id"] = json!("foreign-workspace");
+    assert_eq!(executor(first.token.as_deref(), foreign).await.status(), StatusCode::CONFLICT);
+    let mut wrong_lease = report.clone();
+    wrong_lease["operation"]["receipt"]["lease"] = json!(claims[0].lease + 1);
+    assert_eq!(executor(first.token.as_deref(), wrong_lease).await.status(), StatusCode::FORBIDDEN);
+    let network = access.server_id();
+    assert!(access.registry.staged_project_events(&workspace, &network).unwrap().is_empty());
+    for _ in 0..2 {
+        assert_eq!(executor(first.token.as_deref(), report.clone()).await.status(), StatusCode::OK);
+    }
+    let staged = access.registry.staged_project_events(&workspace, &network).unwrap();
+    assert_eq!(staged.len(), 1);
+    project_events::flush(&access).await;
+    let path = format!("/api/project-events?workspace_id={workspace}&kind=client_execution");
+    let result = call(&app, "GET", &path, Some(&owner), json!(null), None).await;
+    assert_eq!(result.status(), StatusCode::OK);
+    let document = value(result).await;
+    let serialized = document.to_string();
+    for private in ["private-message-fixture", "private-receipt-fixture", "account_id"] {
+        assert!(!serialized.contains(private));
+    }
+    let page: EventPage = serde_json::from_value(document).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].input.source, "executor-fixture");
+    assert_eq!(page.records[0].input.event, ProjectEvent::ClientExecution {
+        event_id: instruction_id, action: Capability::ChatSend, outcome: ExecutionOutcome::Unknown,
+    });
     let path = format!("/api/access/devices/{}", first.session.device.id);
     assert_eq!(
         call(
@@ -1057,6 +5026,7 @@ async fn executor_identity_is_device_bound_and_revocation_withdraws_its_registra
         .status(),
         StatusCode::NO_CONTENT
     );
+    assert_eq!(executor(first.token.as_deref(), report).await.status(), StatusCode::UNAUTHORIZED);
     let remaining = access
         .host
         .client_execution

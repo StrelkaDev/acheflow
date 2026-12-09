@@ -14,9 +14,12 @@ acheflow-launcher = { path = "../acheflow-launcher" }
 rmcp = { version = "=3.8.0", features = ["transport-streamable-http-server", "schemars"] }
 axum.workspace = true
 axum-server = { version = "0.8", default-features = false, features = ["tls-openssl"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 clap = { version = "4", features = ["derive", "env"] }
 serde.workspace = true
 openssl = "0.10"
+openraft = { version = "=0.10.2", features = ["serde", "tokio-rt"] }
+redb = "4.6"
 tokio-openssl = "0.6"
 serde_json = "1"
 rml_rtmp = "0.8"
@@ -33,9 +36,10 @@ sysinfo = { version = "0.40", default-features = false, features = ["system", "n
 acheflow-camera = { path = "../acheflow-camera" }
 
 [dev-dependencies]
+openraft-memstore = "=0.10.2"
+tempfile = "3"
 zip = { version = "=9.7.3", default-features = false, features = ["deflate"] }
 tower = { version = "0.5", features = ["util"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 rmcp = { version = "=3.8.0", features = ["client", "transport-streamable-http-client-reqwest"] }
 
 [lints]

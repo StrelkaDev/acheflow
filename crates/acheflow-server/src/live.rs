@@ -13,6 +13,7 @@ use acheflow_media_api::{
         SourceSettingsAck, SourceSettingsRequest, StartRequest, StartSavedRequest,
         StopFormatRequest, TakeSceneAck, TakeSceneRequest,
     },
+    project_events::{EventInput, RunTransition, ProjectEvent},
     workspace::{Output, Resolution, Workspace},
 };
 use axum::{
@@ -43,6 +44,7 @@ pub struct Runtime {
     pub visual_services: RwLock<Option<Arc<Mutex<crate::control::Services>>>>,
     pub control_revision: std::sync::atomic::AtomicU64,
     pub workspace: RwLock<Option<Workspace>>,
+    pub(crate) workspace_changed: tokio::sync::Notify,
     pub inputs: Mutex<HashMap<u32, Arc<Input>>>,
     source_previews: Mutex<HashMap<u32, tokio::time::Instant>>,
     pub formats: AsyncMutex<Vec<RunningFormat>>,
@@ -55,6 +57,7 @@ pub struct Runtime {
     pub activated: std::sync::atomic::AtomicBool,
     pub(crate) monitor: crate::media_monitor::ServerMonitor,
     saved: Mutex<(u64, Option<crate::workspace_store::Store>)>,
+    access: Mutex<Weak<crate::access::Access>>,
 }
 
 impl Runtime {
@@ -68,6 +71,7 @@ impl Runtime {
             visual_services: RwLock::new(None),
             control_revision: std::sync::atomic::AtomicU64::new(0),
             workspace: RwLock::new(None),
+            workspace_changed: tokio::sync::Notify::new(),
             inputs: Mutex::new(HashMap::new()),
             source_previews: Mutex::new(HashMap::new()),
             formats: AsyncMutex::new(vec![]),
@@ -80,7 +84,33 @@ impl Runtime {
             activated: std::sync::atomic::AtomicBool::new(false),
             monitor: Default::default(),
             saved: Mutex::new((0, None)),
+            access: Mutex::new(Weak::new()),
         })
+    }
+
+    pub(crate) fn attach_access(&self, access: Weak<crate::access::Access>) {
+        *self.access.lock().unwrap() = access;
+    }
+
+    pub(crate) fn access(&self) -> Option<Arc<crate::access::Access>> {
+        self.access.lock().unwrap().upgrade()
+    }
+
+    fn record_live_format(&self, format: &RunningFormat, transition: RunTransition) {
+        if let Some(access) = self.access() {
+            access.queue_project_event(
+                &format.workspace_id,
+                EventInput {
+                    source: "live".into(),
+                    occurred_at_ms: crate::control::now_ms(),
+                    event: ProjectEvent::LiveFormat {
+                        run_id: format.run_id.clone(),
+                        orientation: format.orientation,
+                        transition,
+                    },
+                },
+            );
+        }
     }
 
     fn preview_link_busy(&self) -> bool {
@@ -203,7 +233,7 @@ impl Runtime {
         self.activated.store(false, Ordering::Release);
         Ok(())
     }
-    fn revision_for(&self, current: &Option<Workspace>) -> u64 {
+    pub(crate) fn revision_for(&self, current: &Option<Workspace>) -> u64 {
         self.saved
             .lock()
             .unwrap()
@@ -213,6 +243,24 @@ impl Runtime {
     pub fn saved_state(&self) -> (u64, Option<Workspace>) {
         let current = self.workspace.read().unwrap();
         (self.revision_for(&current), current.clone())
+    }
+    pub(crate) fn saved_project(&self) -> acheflow_media_api::server_workspace::SavedProject {
+        self.saved_project_and_rules().0
+    }
+
+    pub(crate) fn saved_project_and_rules(&self) -> (
+        acheflow_media_api::server_workspace::SavedProject,
+        Option<acheflow_media_api::server_workspace::SharedExecutorRules>,
+    ) {
+        use acheflow_media_api::server_workspace::{SavedProject, WorkspaceSummary};
+        let current = self.workspace.read().unwrap();
+        (SavedProject {
+            revision: self.revision_for(&current),
+            summary: current.as_ref().map(|workspace| WorkspaceSummary {
+                id: workspace.id.clone(),
+                name: workspace.name.chars().take(160).collect(),
+            }),
+        }, current.as_ref().map(|workspace| workspace.executor_rules.clone()))
     }
     fn commit(
         &self,
@@ -233,7 +281,12 @@ impl Runtime {
             store.save(revision, next.as_ref())?;
         }
         saved.0 = revision;
+        let changed = current.as_ref().map(|workspace| &workspace.id)
+            != next.as_ref().map(|workspace| &workspace.id);
         *current = next;
+        if changed {
+            self.workspace_changed.notify_one();
+        }
         self.control_revision.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
@@ -246,7 +299,7 @@ impl Runtime {
             .map(|_| ())
     }
 
-    fn update_workspace_checked(
+    pub(crate) fn update_workspace_checked(
         &self,
         owner: &str,
         expected: Option<u64>,
@@ -273,6 +326,7 @@ impl Runtime {
         mut workspace: Workspace,
         activate: bool,
     ) -> Result<(), String> {
+        workspace.executor_rules = Default::default();
         workspace.migrate_spatial();
         validate(&workspace)?;
         let srt_available = self.capabilities.lock().await.srt_input;
@@ -456,13 +510,17 @@ impl Runtime {
 
     fn install_inputs(
         &self,
-        workspace: Workspace,
+        mut workspace: Workspace,
         activate: bool,
         formats: &[RunningFormat],
     ) -> Result<InputChanges, String> {
         let mut current = self.workspace.write().unwrap();
         if workspace.edit_revision != self.revision_for(&current) {
             return Err("conflict: Workspace changed on the server. Refresh or explicitly resolve your local edits before applying.".into());
+        }
+        if let Some(previous) = current.as_ref().filter(|previous| previous.id == workspace.id)
+        {
+            workspace.executor_rules.clone_from(&previous.executor_rules);
         }
         if !formats.is_empty() {
             let old = current
@@ -568,6 +626,9 @@ impl Runtime {
         let formats = std::mem::take(&mut *self.formats.lock().await);
         for format in &formats {
             format.cancel.cancel();
+        }
+        for format in &formats {
+            self.record_live_format(format, RunTransition::Stopped);
         }
         for format in formats {
             format.join().await;
@@ -1071,7 +1132,13 @@ async fn launch_formats(
             }
         }
     }
-    runtime.formats.lock().await.extend(started);
+    {
+        let mut formats = runtime.formats.lock().await;
+        for format in &started {
+            runtime.record_live_format(format, RunTransition::Started);
+        }
+        formats.extend(started);
+    }
     if let Some(target) = output {
         let outputs = current_outputs(runtime, target.orientation);
         let mut formats = runtime.formats.lock().await;
@@ -1120,6 +1187,7 @@ pub async fn stop_format(
     };
     if let Some(format) = stopped {
         format.cancel.cancel();
+        runtime.record_live_format(&format, RunTransition::Stopped);
         format.join().await;
     }
     Ok(Json(runtime.status().await))

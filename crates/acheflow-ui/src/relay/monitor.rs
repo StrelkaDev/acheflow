@@ -16,29 +16,31 @@ use futures_util::StreamExt;
 use web_time::Duration;
 
 #[component]
-pub(super) fn Monitor(project: Signal<Workspace>) -> Element {
+pub(crate) fn Monitor(project: Signal<Workspace>, #[props(default)] hide_chat: bool) -> Element {
     let endpoint =
         use_memo(move || crate::media::server_url(&project.read(), "/api/relay/preview"));
     let identity = server_access::identity();
     let key = format!("{:?}:{identity:?}", endpoint());
     match endpoint() {
-        Ok(endpoint) => rsx! {MonitorSources {key:"{key}", endpoint}},
+        Ok(endpoint) => rsx! {MonitorSources {key:"{key}", endpoint, hide_chat}},
         Err(error) => rsx! {p {role:"alert",{tr_text(&error)}}},
     }
 }
 
 #[component]
-fn MonitorSources(endpoint: String) -> Element {
+pub(crate) fn MonitorSources(endpoint: String, hide_chat: bool, workspace_id: Option<String>) -> Element {
     let mut routes = use_signal(Vec::<RelayPreviewSource>::new);
     let mut error = use_signal(String::new);
     let mut selected = use_signal(|| None::<RelayPreviewSource>);
     let mut reduced = use_signal(|| false);
     let source_endpoint = endpoint.clone();
+    let source_workspace = workspace_id.clone();
     use_future(move || {
         let endpoint = source_endpoint.clone();
+        let workspace_id = source_workspace.clone();
         async move {
             loop {
-                match sources(&endpoint).await {
+                match sources(&endpoint, workspace_id.as_deref()).await {
                     Ok(found) => {
                         let current = *selected.peek();
                         let next = current
@@ -76,7 +78,7 @@ fn MonitorSources(endpoint: String) -> Element {
         options.push((String::new(), tr("Relay input").to_owned()));
     }
     rsx! {
-        div {class:"relay-monitor",
+        div {class:if hide_chat {"relay-monitor single-preview"} else {"relay-monitor"},
             section {class:"panel relay-monitor-preview",
                 div {class:"panel-heading",h2 {{tr("Preview")}}}
                 div {class:"padded",
@@ -103,14 +105,14 @@ fn MonitorSources(endpoint: String) -> Element {
                         p {role:"alert",{tr_text(error.read().as_str())}}
                     } else if let Some(source) = selection {
                         {let url = format!("{endpoint}/{}", source_key(source));
-                        rsx! {PlaybackView {key:"{url}:{reduced()}", url, reduced:reduced()}}}
+                        rsx! {PlaybackView {key:"{url}:{reduced()}", url, reduced:reduced(), workspace_id:workspace_id.clone()}}}
                     } else {
                         p {role:"status",{tr("No active Relay inputs.")}}
                     }
                     }
                 }
             }
-            if server_access::section_allowed(&[Permission::ChatRead, Permission::ChatSend]) {
+            if !hide_chat && server_access::section_allowed(&[Permission::ChatRead, Permission::ChatSend]) {
                 ChatPanel {}
             }
         }
@@ -129,9 +131,10 @@ fn source_label(source: RelayPreviewSource) -> String {
     )
 }
 
-async fn sources(endpoint: &str) -> Result<Vec<RelayPreviewSource>, String> {
-    let response = server_access::request(reqwest::Method::GET, endpoint)?
-        .timeout(Duration::from_secs(5))
+async fn sources(endpoint: &str, workspace_id: Option<&str>) -> Result<Vec<RelayPreviewSource>, String> {
+    let response = server_access::request(reqwest::Method::GET, endpoint)?;
+    let response = if let Some(id) = workspace_id { response.query(&[("workspace", id)]) } else { response };
+    let response = response.timeout(Duration::from_secs(5))
         .send()
         .await
         .map_err(|_| "Cannot reach the relay server.")?;
@@ -145,7 +148,7 @@ async fn sources(endpoint: &str) -> Result<Vec<RelayPreviewSource>, String> {
 }
 
 #[component]
-fn PlaybackView(url: String, reduced: bool) -> Element {
+fn PlaybackView(url: String, reduced: bool, workspace_id: Option<String>) -> Element {
     let (playback, surface) = use_playback();
     #[cfg(not(target_arch = "wasm32"))]
     let ffmpeg_path = try_consume_context::<Signal<crate::workspaces::Catalog>>()
@@ -154,6 +157,7 @@ fn PlaybackView(url: String, reduced: bool) -> Element {
     let mut fallback = use_signal(|| false);
     use_future(move || {
         let url = url.clone();
+        let workspace_id = workspace_id.clone();
         let mut playback = playback.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let ffmpeg_path = ffmpeg_path.clone();
@@ -161,7 +165,7 @@ fn PlaybackView(url: String, reduced: bool) -> Element {
             let mut last = None;
             let mut displayed = web_time::Instant::now();
             loop {
-                match fragment(&url, last, reduced).await {
+                match fragment(&url, last, reduced, workspace_id.as_deref()).await {
                     Ok(Some(clip)) => {
                         last = Some(clip.id);
                         fallback.set(clip.original_fallback);
@@ -226,11 +230,15 @@ async fn fragment(
     url: &str,
     after: Option<u64>,
     reduced: bool,
+    workspace_id: Option<&str>,
 ) -> Result<Option<Clip>, &'static str> {
     const LIMIT: usize = 64 * 1024 * 1024;
     let mut query = vec![("reduced", reduced.to_string())];
     if let Some(after) = after {
         query.push(("after", after.to_string()));
+    }
+    if let Some(id) = workspace_id {
+        query.push(("workspace", id.to_owned()));
     }
     let response = server_access::request(reqwest::Method::GET, url)
         .map_err(|_| "Access to this preview was denied.")?

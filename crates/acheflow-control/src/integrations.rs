@@ -61,20 +61,11 @@ impl Integrations {
         self.channels.retain(|_, c| c.extension_id != origin);
     }
     pub fn donation(&mut self, origin: &str, mut donation: Donation) -> Result<bool, String> {
-        if !valid_id(&donation.id, 256)
-            || !valid_id(&donation.channel_id, 128)
-            || donation.decimal_places > 6
-            || donation.currency.len() != 3
-            || !donation.currency.bytes().all(|b| b.is_ascii_uppercase())
-            || donation.message.len() > 8192
-            || donation.display_name.len() > 256
-        {
-            return Err("invalid donation".into());
-        }
+        validate_donation(&donation)?;
         if self
             .donations
             .iter()
-            .any(|d| d.extension_id == origin && d.id == donation.id)
+            .any(|d| d.extension_id == origin && d.channel_id == donation.channel_id && d.id == donation.id)
         {
             return Ok(false);
         }
@@ -151,6 +142,19 @@ impl Integrations {
             .then(|| interaction.action.clone())
             .flatten())
     }
+}
+pub fn validate_donation(donation: &Donation) -> Result<(), String> {
+    if !valid_id(&donation.id, 256)
+        || !valid_id(&donation.channel_id, 128)
+        || donation.decimal_places > 6
+        || donation.currency.len() != 3
+        || !donation.currency.bytes().all(|b| b.is_ascii_uppercase())
+        || donation.message.len() > 8192
+        || donation.display_name.len() > 256
+    {
+        return Err("invalid donation".into());
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

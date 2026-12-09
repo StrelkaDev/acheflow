@@ -305,6 +305,12 @@ There is no hidden replacement of native polls by chat commands.
 Interactions may be registered by users or extensions and trigger the same
 validated host scene/action API. Donation providers publish normalized monetary
 amounts as integer minor units plus currency; the host does not infer exchanges.
+If the provider supplies a correction, send the corrected donation in a
+`donation` effect with a positive integer `source_revision` alongside the
+normal `donation` object. Reuse the donation ID, channel ID and revision on
+retry. The project journal retains each revision separately, including revisions
+received out of order. Corrections enter history without emitting
+`donation.received` or triggering donation actions.
 
 ## Development and compatibility
 

@@ -82,6 +82,7 @@ fn ServerCard(source: String) -> Element {
     let state = provider_state(client, &manifest.id).unwrap_or_default();
     let label = match state.as_str() {
         "running" => "Connected",
+        "waiting_for_assignment" => "Waiting for channel assignment",
         "needs_authorization" => "Sign-in required",
         "storage_unavailable" => "Credential storage unavailable",
         "not_authorized" => "Channel permission required",

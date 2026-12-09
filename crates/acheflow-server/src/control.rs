@@ -2,6 +2,7 @@
 use crate::live::RuntimeState;
 use acheflow_control::{analytics::Analytics, interaction::Interaction};
 use acheflow_media_api::control::*;
+use acheflow_media_api::project_events::{EventInput, InteractionOutcome, ProjectEvent};
 use axum::{
     Json,
     extract::{Query, State},
@@ -62,6 +63,56 @@ pub struct ControlHost {
     pub providers: crate::providers::Manager,
 }
 impl ControlHost {
+    pub(crate) fn access(&self) -> Option<Arc<crate::access::Access>> {
+        self.runtime.access()
+    }
+
+    pub(crate) fn record_project_event(&self, workspace: &str, source: &str, event: ProjectEvent) {
+        let access = self.access();
+        if let Some(access) = access {
+            access.queue_project_event(workspace, EventInput {
+                source: source.into(),
+                occurred_at_ms: now_ms(),
+                event,
+            });
+        }
+    }
+
+    pub(crate) fn mirror_shared_chat(
+        &self,
+        workspace_id: &str,
+        epoch: &str,
+        records: &[acheflow_media_api::server_membership::SharedChatRecord],
+    ) -> bool {
+        use acheflow_media_api::server_membership::SharedChatEvent;
+        if records.is_empty() {
+            return true;
+        }
+        self.snapshot(0, 1);
+        let workspace = self.runtime.workspace.read().unwrap();
+        if !workspace.as_ref().is_some_and(|workspace| workspace.id == workspace_id) {
+            return false;
+        }
+        let mut services = self.services.lock().unwrap();
+        if services.owner.as_deref() != Some(workspace_id) {
+            return false;
+        }
+        for record in records {
+            match &record.event {
+                SharedChatEvent::Message { message } => {
+                    let _ = services.interaction.mirror_message(message, epoch, record.cursor);
+                }
+                SharedChatEvent::Delete { message_id } => {
+                    services.interaction.delete(&record.provider, &record.channel_id, Some(message_id));
+                }
+                SharedChatEvent::Clear {} => {
+                    services.interaction.mirror_clear(&record.provider, &record.channel_id, epoch, record.cursor);
+                }
+            }
+        }
+        true
+    }
+
     pub fn new(runtime: RuntimeState) -> Arc<Self> {
         let host = Arc::new(Self {
             provider_catalog: std::sync::RwLock::new(
@@ -164,9 +215,20 @@ impl ControlHost {
                     .collect(),
                 ..Default::default()
             };
+            if let Some(workspace) = &owner
+                && let Some(access) = self.access()
+            {
+                access.restore_remote_chat(workspace, &mut state.interaction);
+            }
         }
         let executors =
             crate::client_bridge::refresh(self, workspace.as_ref(), &mut state, now_ms());
+        let mut chat_senders = crate::client_bridge::chat_senders(&executors);
+        if let Some(workspace) = &owner
+            && let Some(access) = self.access()
+        {
+            chat_senders.extend(access.remote_chat_senders(workspace));
+        }
         ControlSnapshot {
             server_providers: self
                 .providers
@@ -199,6 +261,7 @@ impl ControlHost {
                 .map(|w| w.client_capabilities.clone())
                 .unwrap_or_default(),
             client_executors: executors,
+            chat_senders,
             extension_settings: workspace
                 .as_ref()
                 .map(|w| w.extensions.clone())
@@ -301,8 +364,8 @@ impl ControlHost {
     ) -> Result<(), String> {
         let _control = if matches!(
             effect["type"].as_str(),
-            Some("chat" | "interaction" | "source")
-        ) {
+            Some("chat" | "interaction" | "poll" | "source")
+        ) || (effect["type"] == "donation" && effect.get("source_revision").is_some()) {
             Some(self.runtime.control.lock().await)
         } else {
             None
@@ -499,16 +562,65 @@ impl ControlHost {
                         .map(|s| s.chars().take(128).collect());
                 }
             }
-            Some("channel" | "poll" | "donation" | "interaction" | "delivery") => {
-                let (action, changed) =
-                    crate::integration_host::publish(&mut state, origin, &effect, now_ms())?;
+            Some("poll") => {
+                let update = serde_json::from_value(effect["update"].clone())
+                    .map_err(|_| "invalid poll update")?;
+                let event = crate::integration_host::poll_history(&mut state, origin, update, now_ms())?;
                 drop(state);
+                if let Some(event) = event {
+                    self.record_project_event(owner, origin, event);
+                }
+            }
+            Some("donation") if effect.get("source_revision").is_some() => {
+                if client_authorized {
+                    return Err("forbidden: donation corrections require server logic".into());
+                }
+                let source_revision = effect["source_revision"].as_u64().filter(|revision| *revision > 0)
+                    .ok_or("invalid_argument: donation source revision")?;
+                let donation = serde_json::from_value(effect["donation"].clone())
+                    .map_err(|_| "invalid donation")?;
+                drop(state);
+                return self.access().ok_or("unavailable: project event journal")?
+                    .stage_project_event(owner, EventInput {
+                        source: origin.into(),
+                        occurred_at_ms: now_ms(),
+                        event: ProjectEvent::DonationCorrection { donation, source_revision },
+                    });
+            }
+            Some("channel" | "donation" | "interaction" | "delivery") => {
+                let (action, changed) =
+                    crate::integration_host::publish(&mut state, origin, &effect)?;
+                drop(state);
+                if effect["type"] == "donation" {
+                    let donation = serde_json::from_value(effect["donation"].clone())
+                        .map_err(|_| "invalid donation")?;
+                    self.record_project_event(owner, origin, ProjectEvent::Donation { donation });
+                }
                 if !changed {
                     return Ok(());
                 }
-                if let Some(action) = action {
-                    self.apply_rotation(owner, &action)?;
+                let interaction = if effect["type"] == "interaction" && effect["action"] == "trigger" {
+                    effect["id"].as_str().zip(effect["event_id"].as_str()).map(
+                        |(local_id, event_id)| (event_id.to_owned(), format!("{origin}:{local_id}")),
+                    )
+                } else {
+                    None
+                };
+                if let Some((event_id, interaction_id)) = &interaction {
+                    self.record_project_event(owner, origin, ProjectEvent::InteractionRequested {
+                        event_id: event_id.clone(),
+                        interaction_id: interaction_id.clone(),
+                    });
                 }
+                let result = action.as_ref().map_or(Ok(()), |action| self.apply_rotation(owner, action));
+                if let Some((event_id, interaction_id)) = interaction {
+                    self.record_project_event(owner, origin, ProjectEvent::Interaction {
+                        event_id,
+                        interaction_id,
+                        outcome: if result.is_ok() { InteractionOutcome::Completed } else { InteractionOutcome::Failed },
+                    });
+                }
+                result?;
             }
             _ => return Err("unsupported host effect".into()),
         }
@@ -631,8 +743,31 @@ impl ControlHost {
         if !self.reserve(&request)? {
             return Ok(self.snapshot(0, 200));
         }
+        let interaction = match &request.action {
+            ControlAction::TriggerInteraction { id }
+                if acheflow_extension_api::integration::valid_id(id, 256) =>
+            {
+                let event_id = openssl::sha::sha256(request.request_id.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                self.record_project_event(&request.workspace_id, "ui", ProjectEvent::InteractionRequested {
+                    event_id: event_id.clone(),
+                    interaction_id: id.clone(),
+                });
+                Some((event_id, id.clone()))
+            }
+            _ => None,
+        };
         let result = self.apply(&request, &is_live).await;
         self.complete(&request, &result);
+        if let Some((event_id, interaction_id)) = interaction {
+            self.record_project_event(&request.workspace_id, "ui", ProjectEvent::Interaction {
+                event_id,
+                interaction_id,
+                outcome: if result.is_ok() { InteractionOutcome::Completed } else { InteractionOutcome::Failed },
+            });
+        }
         result?;
         Ok(self.snapshot(0, 200))
     }
@@ -743,9 +878,12 @@ impl ControlHost {
                         workspace.client_capabilities = grants.clone();
                         Ok(())
                     })?;
-                self.client_execution.lock().unwrap().set_policy(
+                let shared = self.runtime.workspace.read().unwrap().as_ref()
+                    .and_then(|workspace| workspace.executor_rules.grants().map(<[_]>::to_vec));
+                self.client_execution.lock().unwrap().set_channel_policies(
                     &request.workspace_id,
                     grants.clone(),
+                    shared,
                     now_ms(),
                 )?;
                 self.providers.reconcile(self).await;
@@ -791,6 +929,7 @@ impl ControlHost {
             ControlAction::CreatePoll { .. }
             | ControlAction::ClosePoll { .. }
             | ControlAction::SendChat { .. }
+            | ControlAction::SendChatAs { .. }
             | ControlAction::SetInteraction { .. }
             | ControlAction::TriggerInteraction { .. } => {
                 let _control = self.runtime.control.lock().await;
