@@ -244,6 +244,7 @@ impl Manager {
         {
             eprintln!("Workspace credential label: {error}");
         }
+        let shared_rules = host.workspace_executor_rules(&workspace);
         let desired: BTreeMap<_, _> = workspace
             .server_integrations
             .iter()
@@ -251,7 +252,7 @@ impl Manager {
             .map(|(id, b)| {
                 let policy = effective_channel_policy(
                     &workspace.client_capabilities,
-                    workspace.executor_rules.grants(),
+                    shared_rules.grants(),
                     id,
                     &b.account_id,
                     &b.channel_id,

@@ -358,7 +358,7 @@ impl Interaction {
             .iter_mut()
             .find(|t| t.channel == key)
             .ok_or("forbidden: delivery channel is not targeted")?;
-        if target.state != "pending" {
+        if target.state != "pending" && !(target.state == "unknown" && sent.is_some()) {
             return Ok(());
         }
         target.state = match sent {
@@ -691,6 +691,14 @@ mod tests {
                 .iter()
                 .any(|e| e.delivery.iter().any(|d| d.state == "unknown"))
         );
+        let unknown_cursor = service.cursor();
+        service
+            .delivery("twitch", "a", "pending", Some(true), Some("late".into()), None)
+            .unwrap();
+        let entries = service.messages(unknown_cursor, 200).entries;
+        assert!(entries.iter().any(|entry| {
+            entry.message.message_id == "pending" && entry.delivery[0].state == "sent"
+        }));
         assert!(service.cursor() > cursor);
     }
     #[test]

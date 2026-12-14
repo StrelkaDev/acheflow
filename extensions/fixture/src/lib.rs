@@ -70,6 +70,9 @@ impl Fixture {
             ];
         }
         match input["type"].as_str().unwrap_or_default() {
+            "command" if input["name"] == "interaction.trigger" && input["interaction_id"] == "launch" => vec![
+                json!({"type":"delivery","request_id":input["request_id"],"channel_id":input["channel_id"],"sent":true,"external_id":"fixture-interaction"}),
+            ],
             "start" if input["config"]["server_fixture"] == "true" => vec![
                 json!({"type":"channel","channel":{"id":"channel","label":origin,"player_url":format!("https://{origin}.example.invalid/live"),"capabilities":["chat.read","chat.send"]}}),
             ],

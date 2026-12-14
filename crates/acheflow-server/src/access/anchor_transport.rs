@@ -13,9 +13,10 @@ use std::{
     time::Duration,
 };
 
+pub(super) mod chat;
 mod crypto;
-mod probes;
 pub(super) mod journal;
+mod probes;
 #[cfg(test)]
 mod tests;
 use crypto::Identity;
@@ -41,6 +42,7 @@ pub(super) struct Transport {
     mailbox: Mutex<Mailbox>,
     received_probes: Mutex<VecDeque<PacketHeader>>,
     journal_cursor: std::sync::atomic::AtomicUsize,
+    chat_reply: Mutex<Option<chat::PendingReply>>,
 }
 
 struct CachedDirectory {
@@ -89,6 +91,7 @@ impl Transport {
             mailbox: Mutex::default(),
             received_probes: Mutex::default(),
             journal_cursor: Default::default(),
+            chat_reply: Mutex::default(),
         })
     }
 
@@ -149,7 +152,12 @@ async fn credentials(
     let (server_id, roster) = access
         .registry
         .anchor_proof_context(token, request.workspace_id.as_deref())?;
-    if roster.anchors.is_empty() {
+    if roster.anchors.is_empty()
+        && request
+            .workspace_id
+            .as_deref()
+            .is_none_or(|workspace| access.registry.workspace_group(workspace).is_none())
+    {
         return Err(unavailable());
     }
     let time = now();
@@ -175,11 +183,7 @@ async fn credentials(
 }
 
 async fn refresh(access: &Access) {
-    let Some(roster) = access
-        .registry
-        .anchor_roster()
-        .filter(|roster| !roster.anchors.is_empty())
-    else {
+    let Some(roster) = access.registry.anchor_roster() else {
         return;
     };
     let local = access.server_id();
@@ -189,6 +193,13 @@ async fn refresh(access: &Access) {
         .saved_project()
         .summary
         .map(|summary| summary.id);
+    if roster.anchors.is_empty()
+        && workspace_id
+            .as_deref()
+            .is_none_or(|workspace| access.registry.workspace_group(workspace).is_none())
+    {
+        return;
+    }
     if roster.coordinator_id == local {
         let transport = &access.anchor_transport;
         let time = now();
@@ -269,9 +280,7 @@ async fn submit(
 fn relay_trust(access: &Access) -> Result<Trust, Error> {
     let trust = access.anchor_transport.trust(access)?;
     let local = access.server_id();
-    if trust.roster.anchors.contains_key(&local)
-        || (trust.roster.coordinator_id == local && !trust.roster.anchors.is_empty())
-    {
+    if trust.roster.anchors.contains_key(&local) || trust.roster.coordinator_id == local {
         Ok(trust)
     } else {
         Err(Error(403, "This server is not a relay for this network."))
@@ -423,9 +432,6 @@ fn configured_hops(roster: &ServerRoster) -> impl Iterator<Item = RelayHop> + '_
 }
 
 fn coordinator_hop(access: &Access, roster: &ServerRoster) -> Option<RelayHop> {
-    if roster.anchors.is_empty() {
-        return None;
-    }
     let url = if roster.coordinator_id == access.server_id() {
         None
     } else {

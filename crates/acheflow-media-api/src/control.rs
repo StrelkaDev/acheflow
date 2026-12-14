@@ -44,6 +44,10 @@ pub struct ControlSnapshot {
     pub client_executors: Vec<acheflow_extension_api::client_execution::ExecutorStatus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat_senders: Vec<ChatSender>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interaction_executors: Vec<crate::remote_chat::InteractionExecutor>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_command_routing: bool,
     #[serde(default)]
     pub extension_settings: std::collections::BTreeMap<String, crate::workspace::ExtensionSettings>,
     pub panels: Vec<acheflow_extension_api::ExtensionPanel>,
@@ -143,6 +147,10 @@ pub enum ControlAction {
     },
     TriggerInteraction {
         id: String,
+    },
+    TriggerInteractionOn {
+        id: String,
+        executor: crate::remote_chat::InteractionTarget,
     },
     SetInteraction {
         interaction: acheflow_extension_api::integration::Interaction,

@@ -499,15 +499,13 @@ authorized endpoints and can execute assigned interaction commands.
   interaction status and previews. Verify with a running Live stream, with
   and without a Relay node, and confirm the stream continues when Moderation
   disconnects.
-- [ ] **Route interaction to servers and clients.** Extend the existing executor
-  registration, grants and receipt flow with remote capability discovery,
-  explicit targets, generation-fenced assignments and durable command and
-  receipt state. Discover capabilities from the extensions installed and
-  enabled on each executor. Keep platform credentials on the executing host.
-  Verify execution on both a remote server and a client, authorization after
-  revocation and reconciliation after restart.
-  Keep an uncertain external result for reconciliation without replaying the
-  action automatically.
+- [x] **Verify interaction revocation and client reconnect on an isolated live setup.**
+  Run two servers and a native WASM client through the anchor transport.
+  Revoke the grant during a provider connection, then interrupt a separate
+  command before its receipt. Both outcomes become unknown. Retrying after
+  reconnecting yields no claim, and the next distinct command completes.
+  Repeat across macOS and Linux through a separate Linux anchor. Verify traffic
+  in both directions and recovery after restarting the anchor at the same address.
 
 ### Workspace leadership and dynamic voters
 
@@ -545,20 +543,31 @@ authorized endpoints and can execute assigned interaction commands.
 - [x] **Transfer network authority to a prepared anchor.** Verify the current
   replica and its reachable address before fencing the old coordinator. Issue
   a signed delegation and reconnect members using their existing credentials.
-- [ ] **Recover network authority after an unplanned outage.** Establish a
-  voting configuration for the network directory with a majority required
-  for takeover. Prefer eligible anchors and verify recovery if the issuer
-  fails before delegating. Keep this independent of workspace elections.
+- [x] **Configure network directory voters.** Persist a dedicated voter list
+  and revision, publish them in signed discovery and retain the configuration
+  during planned transfers. Voters can be in different workspaces.
+- [ ] **Recover network authority after an unplanned outage.** Require a
+  majority of configured directory voters for takeover. Prefer eligible
+  anchors and verify recovery if the issuer fails before delegating.
 - [x] **Deliver project observations through anchors.** Send donations,
   interaction outcomes and poll updates to participating servers in the same
   active workspace. Retry until recipients confirm a journal write, deduplicate
   after restart and keep earlier coordinator history readable.
-- [ ] **Connect targeted commands to the anchor transport.** Add durable
-  execution receipts and verify failover without repeating accepted commands.
-- [ ] **Move project authority to each workspace group.** Keep network
-  membership independent of project leadership. Scope decisions, executor
-  rules, assignments and journals by workspace ID. Allow two workspace groups
-  to operate simultaneously even if neither contains the network coordinator.
+- [x] **Apply the workspace assignment to remote chat dispatch.** Read the
+  committed `chat.send` assignment before advertising remote senders, admitting
+  commands and handing them off. Reject queued commands for a previous assignee.
+- [x] **Route remote chat to the leader of the active workspace through anchors.**
+  Support separate leaders for two active workspaces without depending on the
+  network coordinator. Include the workspace and assignment revision in each
+  handoff. The receiving server verifies them with the current leader before
+  issuing a local send instruction.
+- [x] **Preserve remote chat receipts through leadership changes.** Replicate
+  command identity, acceptance and outcomes. Verify recovery after a handoff
+  and preserve an unknown outcome when an external send cannot be confirmed.
+- [x] **Use workspace command delivery for interactions.** Select an authorized
+  server or client, bind the handoff to the executor generation and recover the
+  result after a leadership change. Verify workspace isolation and that a
+  successor does not hand off an interaction twice.
 
 - [ ] **Transfer journal ownership with history.** Replicate committed event
   history, cursors and recent event identities before enabling takeover. Grant
@@ -610,33 +619,112 @@ authorized endpoints and can execute assigned interaction commands.
   in a bounded queue separate from election traffic. Verify log and snapshot
   frame delivery without the coordinator, isolated acknowledgments and
   retransmission without duplicate delivery.
-- [ ] **Complete the quorum transport and recovery tests.** Bind signing
-  identities to committed membership. Connect the encrypted relay to the
-  Raft append and snapshot RPCs. Add a separate network
-  group. Test partition, restart and reconfiguration before allowing
-  authority changes.
-- [ ] **Replicate authoritative state and elect a leader.** Use the saved voter
-  configuration to initialize each group. Replicate permissions and command
-  assignments independently for each workspace. With a majority of that
-  workspace's configured voters reachable, elect a leader automatically from
-  eligible voting members. Prefer anchors among otherwise eligible voters with a
-  current log. Without a majority, pause changes that require consensus
-  while local streaming continues and cached views show their status. Verify
-  takeover after a leader crash, recovery after restart, and that only the
-  majority side of a network partition can commit changes.
-- [ ] **Support manual leadership transfer and voter changes.** Let an
-  administrator transfer leadership to a reachable, caught-up voter. Provide
-  separate controls for promoting and demoting voters. Join a new server as
-  non-voting, catch it up, then apply membership changes using the consensus
-  implementation's safe reconfiguration protocol. Verify interrupted
-  transfers, concurrent membership requests and removal of the current leader.
-- [ ] **Add automatic voter replacement.** Allow administrators to authorize
-  standby candidates and select an automatic policy. Promote a caught-up
-  candidate through the same reconfiguration protocol while the current
-  configuration still has quorum. Keep workspace switches and temporary
-  disconnects from directly changing the voting configuration. Verify that
-  an unreachable server does not reduce the
-  required quorum and that an unauthorized standby cannot be promoted.
+- [x] **Bind relay keys to committed workspace voters.** Store signing and
+  key agreement identities in Raft membership. Reject a key mismatch even
+  when the server IDs match.
+- [x] **Relay Raft log and snapshot RPCs through anchors.** Transfer bounded
+  chunks between committed workspace voters. Verify log replication and
+  snapshot installation with the directory offline, reject foreign snapshots,
+  and reopen the receiving store with the installed state.
+- [x] **Route the directory Raft group separately.** Relay votes, logs and
+  snapshots using the signed directory voter list, including servers without an
+  active workspace. Verify replication and reopening the receiving store with
+  the directory offline.
+- [x] **Verify directory elections and quorum loss through anchors.** With
+  the directory issuer offline, elect a replacement after the leader stops,
+  reject commits without a majority, and catch restarted voters up from disk.
+- [x] **Start the directory Raft group with the server.** Publish the initial
+  voter configuration in the signed directory, persist the membership and
+  reopen the same log after restart.
+- [x] **Verify a live directory network partition.** Isolate the leader while
+  all voters remain running. Only the majority side commits, and the isolated
+  voter catches up after the link recovers.
+- [x] **Replicate the directory log to learners.** Authenticate admission
+  with the signed directory, add learners through Raft and replicate through
+  anchors while keeping the voting set fixed.
+- [x] **Apply an authorized directory voter change through Raft.** Wait for
+  promoted learners to catch up and use joint consensus to replace a disjoint
+  voting set. Verify that the promoted voter becomes leader and commits entries.
+- [x] **Support subsequent directory voter changes.** Publish each new
+  configuration after a majority of its voters sign matching commit receipts.
+  Keep the history available for lagging nodes. Verify consecutive changes
+  and catch-up from the new leader through an anchor.
+- [x] **Replicate signed network directory checkpoints.** Store the membership,
+  anchors and workspace voter configurations in the directory Raft state machine.
+  Bind each checkpoint to the credential verifiers held by the directory anchors.
+  Verify that a replacement leader reads the committed checkpoint with the
+  original directory issuer offline and that restarted voters recover it.
+- [x] **Commit recovery readiness for an elected anchor.** Bind the candidate
+  and its new directory key to the committed checkpoint and Raft term. Require
+  a matching private replica and a stable voting configuration. Verify that
+  missing or stale replicas are rejected and a ready anchor can commit while
+  the original coordinator is offline.
+- [x] **Publish a quorum certificate for recovery.** Collect distinct receipts
+  signed by the committed voters over the same readiness entry. Commit the
+  certificate before making it available to authenticated servers. Verify
+  receipt deduplication, entry binding and recovery with a voter offline.
+- [x] **Seal legacy directory writes.** Require administrator authorization and
+  a quorum certificate for the exact current directory. Persist the seal
+  before signing the sealed roster. Verify that peers can read it, that a new
+  certificate binds to it, and that restarting the issuer keeps writes blocked.
+- [x] **Recover the read-only directory through an anchor.** When the issuer is
+  unreachable, retrieve a certificate for the sealed registry from a known
+  anchor. Verify the pinned issuer, network and quorum signatures before saving
+  the roster. Verify rejection of pre-seal and altered certificates and recovery
+  after a restart.
+- [x] **Prefer the verified recovery address after reconnecting.** Reuse the
+  selected anchor after restarts, try other known anchors if it becomes
+  unavailable, and report a live read-only route in server settings.
+- [x] **Commit server role changes on the certified directory leader.** Use the
+  sealed registry certificate to authorize writes. Publish the committed role
+  view to peers and verify the previous coordinator rejects a role change after
+  restart. Check that the successor cannot confirm a write without a majority.
+- [x] **Commit server enrollment and revocation.** Issue and consume
+  invitations through the elected directory leader. Publish the committed
+  membership to connected peers and deny revoked credentials at the leader.
+  Keep invite and credential hashes out of the signed public directory.
+- [x] **Commit anchor changes and workspace voter withdrawals.** Publish both
+  through the elected directory leader. Remove retired voters after withdrawing
+  their anchor and workspace voting assignments. Keep historical Raft keys for
+  replay and exclude removed servers from relay routes.
+- [x] **Reconfigure directory voters through the certified leader after fencing.**
+  Commit the target voting set in OpenRaft before changing membership. Publish the
+  final voting set after the membership entry commits. Verify the remaining
+  voters and other connected servers receive the update, and the original issuer
+  still rejects changes after restarting.
+- [x] **Renew directory write authority across leadership terms.** Record
+  authorization from the previous majority before changing the voting set.
+  Certify the next eligible leader with the current committed voters. Verify a
+  new election after reconfiguration, registry writes through the newly
+  certified leader and rejection of writes through the former leader.
+- [x] **Resume an interrupted directory reconfiguration.** Stop the leader's
+  process after joint membership commits. Verify the successor completes the
+  authorized transition while the former leader is offline. Restart the former
+  leader from its saved joint configuration and verify it adopts the same final
+  Raft entry and published directory as the surviving peers.
+- [x] **Replicate executor permissions and command assignments per workspace.**
+  Bootstrap from the initial voter configuration and store changes in its
+  Raft log. Verify a successor retains the policy and accepts changes after
+  the former leader stops. Verify a second workspace keeps its own rules and
+  assignments and rejects writes aimed at the other group.
+- [x] **Reconfigure the workspace voting set through OpenRaft.** Record the
+  intent in the workspace log, catch new voters up as learners and commit the
+  new membership. Verify an addition and withdrawal preserve rules and
+  assignments, including on the returning server, and leave the other
+  workspace unchanged.
+- [x] **Support manual workspace leadership transfer.** Confirm the selected
+  voter commits an entry as leader before acknowledging the transfer. Verify
+  it can remove the former leader while preserving rules and assignments.
+- [x] **Recover from an interrupted workspace handoff.** Reject a concurrent
+  transfer while the first is in progress. Stop the elected successor
+  before it commits its first entry and verify the surviving majority
+  restores writes with the same rules and assignments.
+- [x] **Replace unavailable workspace voters automatically.** Replicate an
+  administrator-approved reserve list and offline interval. Follow the
+  workspace log as a learner before promotion. Verify loss of the current
+  majority, a lagging reserve and an unapproved server all leave the voting
+  set intact. Restore the majority and let the approved reserve catch up to
+  verify the replacement commits with rules and assignments preserved.
 - [ ] **Qualify both deployment shapes.** Exercise Live plus Moderation, optionally
   with a Relay, and separately test three voters through partition, restart,
   removal and rejoin. Two configured voters require both to commit. Three

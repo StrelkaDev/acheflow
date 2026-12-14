@@ -460,23 +460,33 @@ impl ProviderRuntime {
             outcome: ExecutionOutcome::Rejected,
             external_id: None,
         };
-        let ClientAction::SendChat { text } = &i.action else {
-            return Ok((receipt, vec![]));
-        };
-        if !authorized
-            || !self.manifest.subscriptions.iter().any(|s| s == "chat.send")
-            || text.trim().is_empty()
-            || text.len() > 8192
-        {
+        let name = i.action.name();
+        if !authorized || !self.manifest.subscriptions.iter().any(|subscription| subscription == name) {
             return Ok((receipt, vec![]));
         }
+        let channel = &self.identity.connection.channel_id;
+        let input = match &i.action {
+            ClientAction::SendChat { text } if !text.trim().is_empty() && text.len() <= 8192 =>
+                json!({"type":"command","name":name,"channel_id":channel,"request_id":i.id,"text":text}),
+            ClientAction::TriggerInteraction { id } => {
+                let Some((provider, interaction)) = id.split_once(':') else {
+                    return Ok((receipt, vec![]));
+                };
+                if provider != self.identity.connection.provider
+                    || !acheflow_extension_api::integration::valid_id(interaction, 128)
+                {
+                    return Ok((receipt, vec![]));
+                }
+                json!({"type":"command","name":name,"channel_id":channel,"request_id":i.id,"interaction_id":interaction})
+            }
+            _ => return Ok((receipt, vec![])),
+        };
         receipt.outcome = ExecutionOutcome::Unknown;
         self.receipts
             .insert(i.id.clone(), (claim.clone(), receipt.clone()));
         if self.action_phase != 0 {
             self.action_phase = 2;
         }
-        let input = json!({"type":"command","name":"chat.send","channel_id":self.identity.connection.channel_id,"request_id":i.id,"text":text});
         let remaining = std::time::Duration::from_millis(
             i.expires_at_ms
                 .saturating_sub(now)

@@ -113,18 +113,20 @@ pub(super) fn CoordinatorControls(
             super::workspace_voters::WorkspaceGroups {
                 local_id,connection,
                 edit_endpoint:manager.map(|_|format!("{url}/api/server-membership")),
+                workspace_leader_endpoint:None,
                 onchanged,
             }
         }
         if let Some(manager) = manager {
             MembershipControls {
                 key:"{manager.server_id}/{manager.device.id}",
+                role_endpoint:None,
                 endpoint:Some(format!("{url}/api/server-membership")),
                 roster:Some(roster),
                 onchanged,
             }
         } else {
-            MembershipControls {endpoint:None, roster:Some(roster), onchanged}
+            MembershipControls {endpoint:None, role_endpoint:None, roster:Some(roster), onchanged}
             div {class:"access-connect-form",
                 h4 {{tr("Manage servers through the coordinator")}}
                 if !finished_probe() {

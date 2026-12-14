@@ -246,31 +246,66 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                 .configure_interaction(origin, value)?;
         }
         ControlAction::TriggerInteraction { id } => {
-            let (origin, local) = id.split_once(':').ok_or("invalid interaction id")?;
-            {
-                let state = host.services.lock().unwrap();
-                if !state.integrations.interaction_enabled(origin, local)? {
-                    return Err("unavailable: interaction is disabled".into());
+            if let Some(access) = host.access().filter(|access| access.workspace_command_routing(&request.workspace_id)) {
+                let executors = access.remote_interaction_executors(&request.workspace_id);
+                let mut available = executors.iter().filter(|offer| offer.supports(id));
+                let target = available.next().ok_or("unavailable: no authorized interaction executor")?;
+                if available.next().is_some() {
+                    return Err("conflict: choose an interaction executor".into());
                 }
-                if origin != "acheflow" && !state.instances.contains_key(origin) {
-                    return Err("unavailable: interaction extension is not active".into());
-                }
+                access.queue_remote_interaction(&request.workspace_id,
+                    acheflow_media_api::remote_chat::InteractionRequest {
+                        request_id: request.request_id.clone(),
+                        interaction_id: id.clone(),
+                        executor: target.target.clone(),
+                    },
+                )?;
+            } else {
+                trigger_interaction(host, &request.workspace_id, id, &request.request_id, "ui")?;
             }
-            let action = host
-                .services
-                .lock()
-                .unwrap()
-                .integrations
-                .interaction(origin, local)?;
-            if let Some(action) = action {
-                host.apply_rotation(&request.workspace_id, &action)?;
-            }
-            let _=host.events.send(json!({"type":"event","name":"interaction.triggered","origin":"ui","workspace_id":request.workspace_id,"event":{"type":"interaction","action":"trigger","id":id},"request_id":request.request_id}));
+        }
+        ControlAction::TriggerInteractionOn { id, executor } => {
+            let access = host.access().ok_or("unavailable: workspace interaction routing is unavailable")?;
+            access.queue_remote_interaction(&request.workspace_id,
+                acheflow_media_api::remote_chat::InteractionRequest {
+                    request_id: request.request_id.clone(),
+                    interaction_id: id.clone(),
+                    executor: executor.clone(),
+                },
+            )?;
         }
         _ => return Err("unsupported integration command".into()),
     }
     Ok(())
 }
+pub(crate) fn trigger_interaction(
+    host: &ControlHost,
+    workspace: &str,
+    id: &str,
+    request_id: &str,
+    source: &str,
+) -> Result<(), String> {
+    let (origin, local) = id.split_once(':').ok_or("invalid interaction id")?;
+    let action = {
+        let state = host.services.lock().unwrap();
+        if !state.integrations.interaction_enabled(origin, local)? {
+            return Err("unavailable: interaction is disabled".into());
+        }
+        if origin != "acheflow" && !state.instances.contains_key(origin) {
+            return Err("unavailable: interaction extension is not active".into());
+        }
+        state.integrations.interaction(origin, local)?
+    };
+    if let Some(action) = action {
+        host.apply_rotation(workspace, &action)?;
+    }
+    let _ = host.events.send(json!({
+        "type":"event","name":"interaction.triggered","origin":source,"workspace_id":workspace,
+        "event":{"type":"interaction","action":"trigger","id":id},"request_id":request_id,
+    }));
+    Ok(())
+}
+
 pub fn validate_action(host: &ControlHost, action: Option<&SceneAction>) -> Result<(), String> {
     if let Some(action) = action {
         let workspace = host.runtime.workspace.read().unwrap();

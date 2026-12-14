@@ -86,12 +86,20 @@ pub(super) fn Servers(endpoint: String) -> Element {
                 p {class:"access-error", role:"alert", {tr("Cannot refresh the server list.")}}
             }
             if let Some(current) = current.as_ref() {
-                if let Some(url) = current.coordinator_url.as_ref() {
+                if current.directory_roles_writable && !stale() {
+                    p {role:"status", {tr("Server membership changes are committed through OpenRaft")}}
+                } else if let Some(recovery) = current.directory_recovery.as_ref().filter(|_| !stale()) {
+                    p {role:"status", {trf("Network directory via {0} · read-only",
+                        &[&server_label(&local_id, current.roster.as_ref(), &recovery.anchor_id)])}}
+                    p {class:"access-footnote", "{recovery.endpoint}"}
+                } else if let Some(url) = current.coordinator_url.as_ref() {
                     p {class:"access-footnote", "{url}"}
                     p {role:"status", {
                         match current.state {
                             State::Standalone => "",
                             State::Pending => tr("Server connection pending"),
+                            State::Connected if current.roster.as_ref().is_some_and(|roster| roster.directory_writes_sealed) =>
+                                tr("Network directory is read-only"),
                             State::Connected => tr("Connected to coordinator"),
                             State::Unreachable => tr("Coordinator unavailable. Showing the saved server list."),
                             State::Revoked => tr("Server access revoked by the coordinator"),
@@ -121,11 +129,15 @@ pub(super) fn Servers(endpoint: String) -> Element {
                         ProjectVersion {label:"Coordinator saved project", project:project.clone()}
                     }
                 }
-                if !stale() && !current.message_support.is_empty() {
-                    if current.state != State::Connected {
+                if !stale() && (!current.message_support.is_empty() || current.directory_roles_writable || current.workspace_rules_writable == Some(true)) {
+                    if current.state != State::Connected || current.directory_roles_writable || current.workspace_rules_writable == Some(true) {
                         workspace_voters::WorkspaceGroups {
                             local_id:local_id.clone(), connection:current.clone(),
-                            edit_endpoint:(current.state == State::Standalone && current.directory_handoff.is_none()).then(||endpoint.clone()),
+                            edit_endpoint:((current.state == State::Standalone && current.directory_handoff.is_none()
+                                && !current.roster.as_ref().is_some_and(|roster| roster.directory_writes_sealed))
+                                || current.directory_roles_writable)
+                                .then(||endpoint.clone()),
+                            workspace_leader_endpoint:(current.workspace_rules_writable == Some(true)).then(||endpoint.clone()),
                             onchanged:reload,
                         }
                     }
@@ -144,7 +156,9 @@ pub(super) fn Servers(endpoint: String) -> Element {
                                 executor_rules::ExecutorRulesPanel {
                                     key:"{summary.id}",
                                     endpoint:format!("{endpoint}/executor-rules"),
-                                    editable:current.state == State::Standalone && current.directory_handoff.is_none(),
+                                    editable:!stale() && current.workspace_rules_writable.unwrap_or(
+                                        current.state == State::Standalone && current.directory_handoff.is_none()
+                                    ),
                                     onchanged:reload,
                                 }
                             }
@@ -159,11 +173,15 @@ pub(super) fn Servers(endpoint: String) -> Element {
                 }
                 if current.state == State::Standalone {
                     MembershipControls {
-                        endpoint:current.directory_handoff.is_none().then(||endpoint.clone()),
+                        role_endpoint:None,
+                        endpoint:(current.directory_handoff.is_none()
+                            && !current.roster.as_ref().is_some_and(|roster| roster.directory_writes_sealed))
+                            .then(||endpoint.clone()),
                         roster:current.roster.clone(),
                         onchanged:reload,
                     }
-                } else if current.state == State::Connected {
+                } else if current.state == State::Connected
+                    && !current.roster.as_ref().is_some_and(|roster| roster.directory_writes_sealed) {
                     if let (Some(url), Some(roster)) = (&current.coordinator_url, &current.roster) {
                         coordinator::CoordinatorControls {
                             key:"{url}/{roster.coordinator_id}",
@@ -175,7 +193,12 @@ pub(super) fn Servers(endpoint: String) -> Element {
                         }
                     }
                 } else if current.roster.is_some() {
-                    MembershipControls {endpoint:None, roster:current.roster.clone(), onchanged:reload}
+                    MembershipControls {
+                        endpoint:None,
+                        role_endpoint:(!stale() && current.directory_roles_writable).then(||endpoint.clone()),
+                        roster:current.roster.clone(),
+                        onchanged:reload,
+                    }
                 }
             }
             if let Some(current) = current.filter(|current| current.can_connect) {
@@ -266,18 +289,21 @@ fn ProjectVersion(
 #[component]
 fn MembershipControls(
     endpoint: Option<String>,
+    role_endpoint: Option<String>,
     roster: Option<ServerRoster>,
     onchanged: Callback<()>,
 ) -> Element {
-    let coordinator = endpoint.is_some();
+    let member_endpoint = endpoint.clone().or(role_endpoint);
+    let edit_members = member_endpoint.is_some();
     let mut role = use_signal(|| ServerRole::Live);
     let mut action_error = use_signal(String::new);
     let mut invitation = use_signal(|| None::<String>);
     let mut show_code = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let clipboard = try_consume_context::<crate::live_client::LiveClient>();
-    let invite_target = endpoint.clone();
-    let anchor_endpoint = endpoint.clone();
+    let invite_target = member_endpoint.clone();
+    let can_plan_handoff = endpoint.is_some();
+    let anchor_endpoint = member_endpoint.clone();
     let create = move |_| {
         if *busy.peek() {
             return;
@@ -314,7 +340,7 @@ fn MembershipControls(
         if *busy.peek() {
             return;
         }
-        let Some(endpoint) = &endpoint else {
+        let Some(endpoint) = &member_endpoint else {
             return;
         };
         busy.set(true);
@@ -351,7 +377,7 @@ fn MembershipControls(
             p {class:"access-error", role:"alert", {tr_text(action_error())}}
         }
             if let Some(current) = roster {
-                if let Some(endpoint) = &anchor_endpoint
+                if can_plan_handoff && let Some(endpoint) = &anchor_endpoint
                     && current.members.iter().any(|member|current.anchors.contains_key(&member.id))
                 {
                     directory_handoff::DirectoryTransfer {
@@ -378,7 +404,7 @@ fn MembershipControls(
                 for member in current.members.iter().cloned() {
                     div {key:"{member.id}", class:"access-device-row",
                         div {class:"access-device-copy", strong {"{member.name}"}
-                            if coordinator {
+                            if edit_members {
                                 MemberRole {
                                     id:member.id.clone(),
                                     name:member.name.clone(),
@@ -396,7 +422,7 @@ fn MembershipControls(
                                 onchanged,
                             }
                         }
-                        if coordinator {
+                        if edit_members {
                             ActionButton {class:"access-revoke", disabled:busy(),
                                 onclick:move |_|update_member.call((member.id.clone(), None)), {tr("Remove")}
                             }
@@ -404,7 +430,7 @@ fn MembershipControls(
                     }
                 }
             }
-            if coordinator {
+            if edit_members {
                 if let Some(code) = invitation() {
                     div {class:"access-invitation-ready",
                         div {class:"access-invitation-code",

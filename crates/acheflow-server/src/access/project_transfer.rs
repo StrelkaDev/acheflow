@@ -24,6 +24,7 @@ pub(super) const COPIES: &str = "/api/server-membership/project-copies";
 pub(super) const RESTORE: &str = "/api/server-membership/project-copies/restore";
 pub(super) const APPLY: &str = "/api/server-membership/project-copies/apply";
 pub(super) const BINDINGS: &str = "/api/server-membership/project-copies/bindings";
+pub(super) const ASSIGNMENTS: &str = "/api/server-membership/command-assignments";
 pub(super) const RULES: &str = "/api/server-membership/executor-rules";
 const MAX_EXPORT_BYTES: usize = 2 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Error>;
@@ -51,6 +52,10 @@ pub(super) fn routes() -> Router<Arc<Access>> {
         .route(
             RULES,
             get(executor_rules::get_rules).put(executor_rules::save_rules),
+        )
+        .route(
+            ASSIGNMENTS,
+            get(executor_rules::get_assignments).put(executor_rules::save_assignments),
         )
 }
 

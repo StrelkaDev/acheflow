@@ -9,12 +9,13 @@ use acheflow_media_api::server_workspace::{SavedExecutorRules, SharedExecutorRul
 use dioxus_native::prelude::*;
 use std::time::Duration;
 
-const CAPABILITIES: [(Capability, &str); 5] = [
+const CAPABILITIES: [(Capability, &str); 6] = [
     (Capability::ChatRead, "Read chat"),
     (Capability::ChatSend, "Send chat"),
     (Capability::AudienceRead, "Read audience"),
     (Capability::ChatDelete, "Delete chat messages"),
     (Capability::UserTimeout, "Timeout chat users"),
+    (Capability::InteractionTrigger, "Trigger interaction"),
 ];
 
 #[component]

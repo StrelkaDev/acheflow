@@ -11,7 +11,7 @@ fn runtime_with_actions(
     network: Option<String>,
     actions: Option<Vec<&str>>,
 ) -> ProviderRuntime {
-    let manifest:GuestManifest=serde_json::from_value(json!({"id":id,"name":id,"api_version":2,"module":"fixture.wasm","execution_side":"client","capabilities":if network.is_some(){vec!["http"]}else{vec!["channel","chat","delivery","poll","donation","interaction"]},"services":network.iter().collect::<Vec<_>>(),"subscriptions":["chat.send"],"supported_actions":actions})).unwrap();
+    let manifest:GuestManifest=serde_json::from_value(json!({"id":id,"name":id,"api_version":2,"module":"fixture.wasm","execution_side":"client","capabilities":if network.is_some(){vec!["http"]}else{vec!["channel","chat","delivery","poll","donation","interaction"]},"services":network.iter().collect::<Vec<_>>(),"subscriptions":["chat.send","interaction.trigger"],"supported_actions":actions})).unwrap();
     let connection = Connection {
         channel_label: None,
         player_url: None,
@@ -20,7 +20,7 @@ fn runtime_with_actions(
         provider: id.into(),
         account_id: "bot".into(),
         channel_id: "channel".into(),
-        capabilities: [Capability::ChatSend].into(),
+        capabilities: [Capability::ChatSend, Capability::InteractionTrigger].into(),
     };
     let config = network
         .map(|url| BTreeMap::from([("transport_url".into(), url)]))
@@ -199,4 +199,36 @@ async fn a_part_cannot_execute_an_action_it_did_not_declare() {
             assert_eq!(receipt.outcome, ExecutionOutcome::Sent);
         }
     }
+}
+
+#[tokio::test]
+async fn client_executes_only_its_declared_interaction_once() {
+    let mut runtime = runtime_with_actions("alpha", None, Some(vec!["interaction.trigger"]));
+    let claim = ClaimedInstruction {
+        lease: 1,
+        instruction: Instruction {
+            connection: runtime.identity().connection.clone(),
+            id: "1000:interaction".into(),
+            request_id: None,
+            workspace_id: "workspace".into(),
+            client_id: "client".into(),
+            generation: 1,
+            connection_id: "local".into(),
+            action: ClientAction::TriggerInteraction { id: "alpha:launch".into() },
+            created_at_ms: 1000,
+            expires_at_ms: 2000,
+            state: InstructionState::InFlight,
+            external_id: None,
+        },
+    };
+    let mut foreign = claim.clone();
+    foreign.instruction.action = ClientAction::TriggerInteraction { id: "beta:launch".into() };
+    assert_eq!(runtime.execute(foreign, 1001).await.unwrap().0.outcome, ExecutionOutcome::Rejected);
+    let (receipt, effects) = runtime.execute(claim.clone(), 1001).await.unwrap();
+    assert_eq!(receipt.outcome, ExecutionOutcome::Sent);
+    assert_eq!(receipt.external_id.as_deref(), Some("fixture-interaction"));
+    assert_eq!(effects.len(), 1);
+    let (same, effects) = runtime.execute(claim, 1002).await.unwrap();
+    assert_eq!(same, receipt);
+    assert!(effects.is_empty());
 }

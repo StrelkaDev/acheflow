@@ -1,7 +1,7 @@
 //! Authenticated encryption for one bounded quorum replication frame.
 pub use crate::access::quorum_relay::ReceivedFrame;
 
-use super::relay::{MESSAGE_TTL_MS, Poll, Signed, WorkspaceGroup};
+use super::relay::{MESSAGE_TTL_MS, Poll, Signed, QuorumGroup};
 use acheflow_media_api::server_membership::DirectoryAttestation;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -9,19 +9,21 @@ use std::io;
 pub const MAX_REPLICATION_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_FRAME_WIRE_BYTES: usize = 4 * MAX_REPLICATION_BYTES + 8 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplicationKind {
     AppendEntries,
     AppendReply,
     SnapshotChunk,
     SnapshotReply,
+    TransferLeader,
+    TransferLeaderReply,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Header {
-    pub group: WorkspaceGroup,
+    pub group: QuorumGroup,
     pub id: String,
     pub sender_id: String,
     pub recipient_id: String,
@@ -61,6 +63,21 @@ pub(crate) fn signing_bytes(
 }
 
 impl Header {
+    pub(crate) fn route_allowed(
+        &self, is_voter: impl Fn(&str) -> bool, is_learner: impl Fn(&str) -> bool,
+    ) -> bool {
+        let sender = &self.sender_id;
+        let recipient = &self.recipient_id;
+        match self.kind {
+            ReplicationKind::AppendEntries | ReplicationKind::SnapshotChunk =>
+                is_voter(sender) && (is_voter(recipient) || is_learner(recipient)),
+            ReplicationKind::AppendReply | ReplicationKind::SnapshotReply =>
+                (is_voter(sender) || is_learner(sender)) && is_voter(recipient),
+            ReplicationKind::TransferLeader | ReplicationKind::TransferLeaderReply =>
+                self.group.workspace_raft() && is_voter(sender) && is_voter(recipient),
+        }
+    }
+
     pub(crate) fn valid_at(&self, len: usize, now: u64) -> bool {
         self.id.len() == 32
             && self.id.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -97,7 +114,7 @@ pub enum ReplicationRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplicationDelivery {
-    pub group: WorkspaceGroup,
+    pub group: QuorumGroup,
     pub anchor_id: String,
     pub recipient_id: String,
     pub nonce: String,
@@ -121,5 +138,5 @@ impl ReplicationDelivery {
 
 pub trait ReplicationPeer {
     fn seal_frame(&self, header: Header, data: &[u8]) -> io::Result<SealedFrame>;
-    fn open_frame(&self, expected: &WorkspaceGroup, frame: &SealedFrame) -> io::Result<Vec<u8>>;
+    fn open_frame(&self, expected: &QuorumGroup, frame: &SealedFrame) -> io::Result<Vec<u8>>;
 }

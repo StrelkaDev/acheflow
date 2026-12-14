@@ -39,6 +39,43 @@ pub struct ServerRoster {
     /// X25519 public keys for encrypted quorum replication.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub quorum_agreement_keys: BTreeMap<String, [u8; 32]>,
+    /// Voting configuration for the network directory, independent of workspaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_voters: Option<DirectoryVoters>,
+    /// Once published, this roster's voting configuration is bound to the Raft log.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub directory_quorum_active: bool,
+    /// Identities admitted to replicate the directory log without a vote.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub directory_learners: BTreeMap<String, QuorumNode>,
+    /// Authorized target for changing the active Raft voting configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_voter_change: Option<DirectoryVoters>,
+    /// Confirmed changes in order, while the initial voters identify the log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directory_voter_history: Vec<DirectoryVoterCommit>,
+    /// Commitment to the credential verifiers held by the coordinator and anchors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_credentials_digest: Option<String>,
+    /// The issuer has permanently stopped accepting legacy directory mutations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub directory_writes_sealed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuorumNode {
+    pub signing_key: [u8; 32],
+    pub agreement_key: [u8; 32],
+}
+
+impl QuorumNode {
+    pub fn from_roster(roster: &ServerRoster, id: &str) -> Option<Self> {
+        Some(Self {
+            signing_key: *roster.quorum_keys.get(id)?,
+            agreement_key: *roster.quorum_agreement_keys.get(id)?,
+        })
+    }
 }
 
 impl ServerRoster {
@@ -107,20 +144,59 @@ pub struct DirectoryHandoffStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WorkspaceVoters {
+pub struct QuorumVoters {
     pub revision: u64,
     pub server_ids: Vec<String>,
 }
 
-impl WorkspaceVoters {
+impl QuorumVoters {
     pub fn majority(&self) -> usize {
         self.server_ids.len() / 2 + 1
     }
 }
 
+pub type WorkspaceVoters = QuorumVoters;
+pub type DirectoryVoters = QuorumVoters;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryVoterCommit {
+    pub voters: DirectoryVoters,
+    pub log_index: u64,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetWorkspaceVoters {
+    pub expected_revision: u64,
+    pub server_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceVoterReplacement {
+    pub revision: u64,
+    pub offline_after_secs: u64,
+    /// Authorized standbys in preference order. An empty list turns replacement off.
+    pub standby_ids: Vec<String>,
+}
+
+impl Default for WorkspaceVoterReplacement {
+    fn default() -> Self {
+        Self { revision: 0, offline_after_secs: 30, standby_ids: Vec::new() }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferWorkspaceLeadership {
+    pub expected_revision: u64,
+    pub server_id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetDirectoryVoters {
     pub expected_revision: u64,
     pub server_ids: Vec<String>,
 }
@@ -182,6 +258,21 @@ pub struct ServerConnection {
     pub directory_replica: Option<DirectoryReplicaStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory_handoff: Option<DirectoryHandoffStatus>,
+    /// Live read-only directory route verified through a recovery certificate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_recovery: Option<DirectoryRecoveryStatus>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub directory_roles_writable: bool,
+    /// Present when the local workspace uses a separate Raft authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_rules_writable: Option<bool>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DirectoryRecoveryStatus {
+    pub anchor_id: String,
+    pub endpoint: String,
+    pub roster_revision: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -371,6 +462,13 @@ mod tests {
         let roster = ServerRoster {
             quorum_keys: Default::default(),
             quorum_agreement_keys: Default::default(),
+            directory_voters: None,
+            directory_quorum_active: false,
+            directory_learners: Default::default(),
+            directory_voter_change: None,
+            directory_voter_history: Vec::new(),
+            directory_credentials_digest: None,
+            directory_writes_sealed: false,
             network_id: None,
             coordinator_id: "network".into(),
             revision: 1,
@@ -409,6 +507,9 @@ mod tests {
             can_connect: false,
             directory_replica: None,
             directory_handoff: None,
+            directory_recovery: None,
+            directory_roles_writable: false,
+            workspace_rules_writable: None,
             message_support: vec![
                 report("network", "other", 1000),
                 report("live", "stream", 1000),

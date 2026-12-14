@@ -59,8 +59,8 @@ Each part independently declares `module`, `entry_point` (default `handle`),
 `authentication`, `application_setup`, `forwarding`, `subscriptions`, `source_types`,
 `chat_presentation` and `unique_viewers`. There is no root/sibling inheritance.
 Service origins, settings and captured secret slots are validated separately.
-Actions are bounded to `chat.send`, `chat.delete`, `user.timeout`, `poll.create`
-and `poll.close`; declaration alone does not implement an action, authorize an
+Actions are bounded to `chat.send`, `chat.delete`, `user.timeout`, `poll.create`,
+`poll.close` and `interaction.trigger`. A declaration does not implement an action, authorize an
 account or grant platform rights. The native provider instruction path rejects
 personal writes absent from the selected part's declared actions. Channel/domain
 capabilities still describe current availability and permissions.
@@ -392,3 +392,12 @@ external write, then dispatches typed `command` with a correlated request ID.
 No collector registration, server personal secret storage or server-account fallback
 participates. Lost/uncertain receipts are terminal; never repeat the write. Future
 moderation needs separately declared actions and platform checks.
+
+A client part that can run workspace interactions declares
+`interaction.trigger` in its subscriptions and supported actions. It advertises
+the capability on the selected channel connection. Once the operator grants
+it, the host delivers a leased `command` with `name: "interaction.trigger"`,
+`request_id`, `channel_id` and the extension-local `interaction_id`. Return a
+`delivery` effect with the same request and channel IDs. The client handles
+only interactions in its own extension namespace and keeps the receipt when
+the same lease is delivered again.

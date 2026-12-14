@@ -23,6 +23,7 @@ pub enum EventKind {
 pub enum InteractionOutcome {
     Completed,
     Failed,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

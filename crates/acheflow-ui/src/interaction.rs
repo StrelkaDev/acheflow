@@ -293,14 +293,16 @@ pub fn InteractivePage(#[props(default)] relay_mode: bool, #[props(default)] rea
                     for poll in state.polls.iter().rev().take(5).cloned(){div{class:"poll-result",strong{"{poll.question}"}for (index,option) in poll.options.iter().enumerate(){p{"{index+1}. {option} — {poll.votes[index]}"}}for target in poll.targets.clone() {p{class:"form-help","{target.channel}: "{tr_text(&target.state)}}if let Some(error)=target.error{p{class:"field-error",{tr_text(&error)}}}}if poll.closed {p{class:"form-help",if poll.cancelled{{tr("Cancelled")}}else{{tr("Closed")}}}} else if poll.targets.iter().all(|t| t.state=="closing") {p{class:"form-help",{tr("Collecting final results…")}}} else if can_manage {div{class:"row",button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:false}),{tr("Close")}}button{onclick:move |_|client.command(ControlAction::ClosePoll{id:poll.id,cancel:true}),{tr("Cancel")}}}}}}
                 }
             if can_edit_rules && relay_mode {
-                if state.interactions.iter().any(|interaction| interaction.action.is_none()) {
+                if state.interactions.iter().any(|interaction| interaction.action.is_none())
+                    || state.interaction_executors.iter().any(|offer| !offer.interactions.is_empty()) {
                     section {class:"panel",
                         div {class:"panel-heading",h2 {{tr("Interactions")}}}
                         div {class:"padded",
                             {interaction_triggers(
-                                client,
                                 state.interactions.iter().filter(|interaction| interaction.action.is_none()).cloned(),
                                 &state.extensions,
+                                &state.interaction_executors,
+                                state.workspace_command_routing,
                             )}
                         }
                     }
@@ -374,17 +376,26 @@ fn CommandEditor(channel: String) -> Element {
         button{disabled:channel.is_empty() || object_id==0 || (client.busy)(),onclick:move |_|client.command(ControlAction::SetCommand{command:CommandRule{name:name(),channel:channel.clone(),roles:if role().is_empty(){vec![]}else{vec![role()]},cooldown_ms:5000,scene_id,object_id,rotation:[0.,45.,0.],enabled:true}}),{tr("Bind to 45° Y rotation")}}
         crate::live::Choice{label:tr("Interaction"),value:interaction_key.clone(),choices:std::iter::once("New interaction".into()).chain(state.interactions.iter().map(|i|i.label.clone())).collect::<Vec<_>>(),values:Some(std::iter::once(String::new()).chain(state.interactions.iter().map(|i|i.id.clone())).collect::<Vec<_>>()),change:move|id|interaction_id.set(id)}
         button{disabled:object_id==0 || (client.busy)(),onclick:move |_|client.command(ControlAction::SetInteraction{interaction:acheflow_extension_api::integration::Interaction {id:if interaction_key.is_empty(){name()}else{interaction_key.clone()},label:interaction_label.clone(),action:Some(acheflow_extension_api::integration::SceneAction {scene_id,object_id,rotation:[0.,45.,0.]}),enabled:true}}),{tr("Save interaction binding")}}
-        {interaction_triggers(client,state.interactions,&state.extensions)}
+        {interaction_triggers(state.interactions,&state.extensions,&state.interaction_executors,state.workspace_command_routing)}
         p{class:"form-help",{tr("Five-second cooldown. Select a 3D object to enable the binding.")}}
         for rule in state.commands.clone(){div{class:"row command-row",span{"!{rule.name}"}button{onclick:{let mut rule=rule.clone();rule.enabled = !rule.enabled;move |_|client.command(ControlAction::SetCommand{command:rule.clone()})},if rule.enabled{{tr("Disable")}}else{{tr("Enable")}}}}}
     }}}
 }
 
 fn interaction_triggers(
-    client: ControlClient,
     interactions: impl IntoIterator<Item = acheflow_extension_api::integration::Interaction>,
     extensions: &[acheflow_media_api::control::ExtensionStatus],
+    executors: &[acheflow_media_api::remote_chat::InteractionExecutor],
+    routed: bool,
 ) -> Element {
+    let mut interactions: Vec<_> = interactions.into_iter().collect();
+    for interaction in executors.iter().flat_map(|offer| &offer.interactions) {
+        if !interactions.iter().any(|entry| entry.id == *interaction) {
+            interactions.push(acheflow_extension_api::integration::Interaction {
+                id: interaction.clone(), label: interaction.clone(), action: None, enabled: true,
+            });
+        }
+    }
     rsx! {
         for interaction in interactions {
             {
@@ -393,16 +404,60 @@ fn interaction_triggers(
                         extension.id==origin && !matches!(extension.state.as_str(),"stopped"|"failed")
                     })
                 });
-                rsx! {div {class:"row",key:"{interaction.id}",
-                    span {"{interaction.label}"}
-                    button {disabled:!interaction.enabled||inactive||(client.busy)(),
-                        onclick:move |_|client.command(ControlAction::TriggerInteraction {id:interaction.id.clone()}),{tr("Trigger")}}
-                }}
+                let targets = executors.iter().filter(|executor| executor.supports(&interaction.id)).cloned().collect();
+                rsx! {InteractionTrigger{key:"{interaction.id}", interaction, inactive, routed, targets}}
             }
         }
     }
 }
 
+#[component]
+fn InteractionTrigger(
+    interaction: acheflow_extension_api::integration::Interaction,
+    inactive: bool,
+    routed: bool,
+    targets: Vec<acheflow_media_api::remote_chat::InteractionExecutor>,
+) -> Element {
+    let client = use_context::<ControlClient>();
+    let mut selected = use_signal(String::new);
+    let options: Vec<_> = targets.iter().filter_map(|offer| {
+        let route = offer.target.route.as_ref()?;
+        let server = offer.server_name.as_deref().unwrap_or(&route.server_id);
+        let label = offer.target.client.as_ref().map_or_else(
+            || server.to_owned(),
+            |client| format!("{server} / {}", client.client_id),
+        );
+        Some((serde_json::to_string(&offer.target).ok()?, label, offer.target.clone()))
+    }).collect();
+    let target = options.iter().find(|(value, _, _)| value == &selected())
+        .or_else(|| if selected().is_empty() && options.len() == 1 { options.first() } else { None });
+    let value = target.map(|(value, _, _)| value.clone()).unwrap_or_default();
+    let action = if routed {
+        target.map(|(_, _, executor)| ControlAction::TriggerInteractionOn {
+            id: interaction.id.clone(), executor: executor.clone(),
+        })
+    } else {
+        interaction.enabled.then(|| ControlAction::TriggerInteraction { id: interaction.id.clone() })
+            .filter(|_| !inactive)
+    };
+    rsx! {
+        div {class:"row",
+            span {"{interaction.label}"}
+            if routed && (options.len() > 1 || !selected().is_empty()) {
+                select {value, aria_label:tr("Interaction executor"), onchange:move |event| selected.set(event.value()),
+                    option {value:"",{tr("Choose executor")}}
+                    for (value,label,_) in options {
+                        option {key:"{value}",value,"{label}"}
+                    }
+                }
+            }
+            button {disabled:!interaction.enabled || action.is_none() || (client.busy)(),
+                onclick:move |_| {if let Some(action) = action.clone() { client.command(action); }},
+                {tr("Trigger")}
+            }
+        }
+    }
+}
 #[component]
 pub fn ExtensionsPage() -> Element {
     let client = use_context::<ControlClient>();

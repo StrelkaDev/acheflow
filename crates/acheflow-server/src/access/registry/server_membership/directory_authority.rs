@@ -77,7 +77,7 @@ pub(super) fn verify_directory(
     voters: &BTreeMap<String, WorkspaceVoters>,
 ) -> Result<Option<[u8; 32]>> {
     let Some(attestation) = attestation else {
-        return if pinned.is_none() {
+        return if pinned.is_none() && roster.directory_voters.is_none() {
             Ok(None)
         } else {
             Err(Error(502, "Coordinator directory signature is invalid."))

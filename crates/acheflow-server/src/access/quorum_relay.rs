@@ -1,9 +1,9 @@
 use super::{registry::server_membership::quorum_identity::verify_relay_signature, *};
 use crate::quorum::relay::{
     Delivery, Election, MESSAGE_TTL_MS, Packet, Poll, RelayRequest, Signed, VoteConfig,
-    WorkspaceGroup,
+    QuorumGroup,
 };
-use acheflow_media_api::server_membership::{DirectoryAttestation, ServerRoster, WorkspaceVoters};
+use acheflow_media_api::server_membership::{DirectoryAttestation, ServerRoster, QuorumVoters};
 use axum::extract::DefaultBodyLimit;
 use openraft::type_config::alias::LogIdOf;
 use openraft::vote::RaftLeaderId;
@@ -13,7 +13,7 @@ mod client;
 mod election;
 mod replication;
 pub use client::{Client, Receipt, Received, ReceivedFrame, Voter};
-pub use election::{ElectionLink, ElectionRelay};
+pub use election::{ElectionLink, ElectionRelay, RelayNetworkFactory};
 pub(super) use replication::REPLICATION_PATH;
 
 pub(super) const PATH: &str = "/api/server-membership/quorum-relay";
@@ -42,7 +42,7 @@ struct Queue<T> {
 
 struct Acknowledged {
     id: String,
-    group: WorkspaceGroup,
+    group: QuorumGroup,
     recipient: String,
     expires: u64,
     proof: DirectoryAttestation,
@@ -50,7 +50,7 @@ struct Acknowledged {
 
 struct Route<'a> {
     id: &'a str,
-    group: &'a WorkspaceGroup,
+    group: &'a QuorumGroup,
     sender: &'a str,
     recipient: &'a str,
     expires: u64,
@@ -62,6 +62,9 @@ trait Queued: Clone {
     const POLL_LIMIT: usize;
     fn route(&self) -> Route<'_>;
     fn proof(&self) -> &DirectoryAttestation;
+    fn sender_key<'a>(&self, scope: &'a Scope) -> Option<&'a [u8; 32]> {
+        scope.voter_key(self.route().group, self.route().sender)
+    }
 }
 
 impl Queued for Signed<Packet> {
@@ -87,21 +90,24 @@ impl Queued for Signed<Packet> {
 
 struct Scope {
     roster: ServerRoster,
-    voters: WorkspaceVoters,
+    voters: QuorumVoters,
 }
 
 impl Scope {
-    fn load(access: &Access, group: &WorkspaceGroup) -> Result<Self, Error> {
+    fn load(access: &Access, group: &QuorumGroup) -> Result<Self, Error> {
         let (roster, voters) = access.registry.quorum_routing(group)?;
         Ok(Self { roster, voters })
     }
 
-    fn voter_key(&self, id: &str) -> Option<&[u8; 32]> {
-        self.voters
-            .server_ids
-            .binary_search_by(|server| server.as_str().cmp(id))
-            .ok()?;
-        self.roster.quorum_keys.get(id)
+    fn voter_key(&self, group: &QuorumGroup, id: &str) -> Option<&[u8; 32]> {
+        group.permits_voter(&self.roster, &self.voters, id).then(|| self.roster.quorum_keys.get(id)).flatten()
+    }
+
+    fn replication_key(&self, group: &QuorumGroup, id: &str) -> Option<&[u8; 32]> {
+        self.voter_key(group, id).or_else(|| {
+            group.active_learner(&self.roster, id)?;
+            self.roster.quorum_keys.get(id)
+        })
     }
 
     fn anchor_key(&self, id: &str) -> Result<&[u8; 32], Error> {
@@ -140,8 +146,8 @@ impl Scope {
         {
             return Err(invalid());
         }
-        self.voter_key(&body.recipient_id).ok_or_else(forbidden)?;
-        let key = self.voter_key(&body.sender_id).ok_or_else(forbidden)?;
+        self.voter_key(&body.group, &body.recipient_id).ok_or_else(forbidden)?;
+        let key = self.voter_key(&body.group, &body.sender_id).ok_or_else(forbidden)?;
         verify_relay_signature(
             key,
             &packet.proof,
@@ -155,7 +161,7 @@ impl Scope {
         proof: &DirectoryAttestation,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        let key = self.voter_key(&poll.recipient_id).ok_or_else(forbidden)?;
+        let key = self.voter_key(&poll.group, &poll.recipient_id).ok_or_else(forbidden)?;
         verify_relay_signature(key, proof, bytes)
     }
 }
@@ -284,7 +290,7 @@ impl<T> Mailbox<T> {
             let body = packet.route();
             if body.group != &poll.group
                 || body.recipient != poll.recipient_id
-                || scope.voter_key(body.sender) != Some(&packet.proof().public_key)
+                || packet.sender_key(scope) != Some(&packet.proof().public_key)
             {
                 return true;
             }

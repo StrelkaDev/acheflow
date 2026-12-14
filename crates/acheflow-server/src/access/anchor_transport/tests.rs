@@ -27,12 +27,16 @@ fn coordinator_with_network(workspace: &str, network: &str) -> (Directory, Arc<A
 }
 
 fn open(dir: &Directory, workspace: &str) -> (Arc<Access>, Router) {
+    open_catalog(&dir.path(), workspace)
+}
+
+fn open_catalog(path: &std::path::Path, workspace: &str) -> (Arc<Access>, Router) {
     let (host, _) = crate::control::tests::host();
     *host.runtime.workspace.write().unwrap() = Some(acheflow_media_api::workspace::Workspace {
         id: workspace.into(),
         ..Default::default()
     });
-    let access = Access::open(dir.path(), host).unwrap();
+    let access = Access::open(path.to_path_buf(), host).unwrap();
     let app = access.protect(access.routes());
     (access, app)
 }
@@ -812,7 +816,7 @@ async fn configured_anchor_takes_priority_over_the_network_coordinator_fallback(
 #[tokio::test]
 async fn project_observations_follow_the_workspace_and_retry_without_duplicate_records() {
     use acheflow_media_api::{
-        project_events::{EventInput, EventPage, RunTransition, ProjectEvent},
+        project_events::{EventInput, EventPage, ProjectEvent, RunTransition},
         relay::RelayInput,
         workspace::Orientation,
     };
@@ -916,14 +920,31 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     for input in &inputs {
         sender.queue_project_event(WORKSPACE, input.clone());
     }
-    let staged = sender.registry.staged_project_events(WORKSPACE, &network).unwrap();
+    let staged = sender
+        .registry
+        .staged_project_events(WORKSPACE, &network)
+        .unwrap();
     assert_eq!(staged.len(), inputs.len());
     drop(sender);
     let (sender, _) = open(&sender_dir, "another-workspace");
     super::super::project_events::flush(&sender).await;
-    assert!(sender.registry.pending_deliveries(WORKSPACE, &network).unwrap().is_empty());
-    let restored = sender.registry.staged_project_events(WORKSPACE, &network).unwrap();
-    assert!(staged.iter().zip(&restored).all(|(before, after)| before.ticket == after.ticket));
+    assert!(
+        sender
+            .registry
+            .pending_deliveries(WORKSPACE, &network)
+            .unwrap()
+            .is_empty()
+    );
+    let restored = sender
+        .registry
+        .staged_project_events(WORKSPACE, &network)
+        .unwrap();
+    assert!(
+        staged
+            .iter()
+            .zip(&restored)
+            .all(|(before, after)| before.ticket == after.ticket)
+    );
     assert_eq!(restored.len(), staged.len());
     switch(&sender, WORKSPACE);
     server_membership::refresh(&sender).await;
@@ -931,7 +952,13 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
         refresh(peer).await;
     }
     super::super::project_events::flush(&sender).await;
-    assert!(sender.registry.staged_project_events(WORKSPACE, &network).unwrap().is_empty());
+    assert!(
+        sender
+            .registry
+            .staged_project_events(WORKSPACE, &network)
+            .unwrap()
+            .is_empty()
+    );
     let pending = sender
         .registry
         .pending_deliveries(WORKSPACE, &network)
@@ -967,7 +994,12 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     let first = read_page(recipient_app.clone(), CURRENT).await;
     assert_eq!(first.records.len(), inputs.len());
     for interaction in &inputs[..2] {
-        assert!(first.records.iter().any(|record| &record.input == interaction));
+        assert!(
+            first
+                .records
+                .iter()
+                .any(|record| &record.input == interaction)
+        );
     }
     assert!(
         first
@@ -1024,15 +1056,19 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
         source: "relay".into(),
         occurred_at_ms: 3,
         event: ProjectEvent::RelayRoute {
-            run_id: "relay-run".into(), input: RelayInput::Rtmp, port: 1935,
+            run_id: "relay-run".into(),
+            input: RelayInput::Rtmp,
+            port: 1935,
             transition: RunTransition::Started,
         },
     };
-    let correction = event(json!({"type":"donation_correction", "source_revision":1, "donation":{
-        "id":"donation", "extension_id":"fixture-provider", "channel_id":"channel",
-        "display_name":"Viewer", "amount_minor":110, "currency":"EUR", "message":"Corrected",
-        "occurred_at_ms":1
-    }}));
+    let correction = event(
+        json!({"type":"donation_correction", "source_revision":1, "donation":{
+            "id":"donation", "extension_id":"fixture-provider", "channel_id":"channel",
+            "display_name":"Viewer", "amount_minor":110, "currency":"EUR", "message":"Corrected",
+            "occurred_at_ms":1
+        }}),
+    );
     for input in [&receipt, &live_start, &relay_start, &correction] {
         sender.queue_project_event(WORKSPACE, input.clone());
     }
@@ -1042,7 +1078,11 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     let page = read_page(recipient_app, CURRENT).await;
     assert_eq!(page.records.len(), first.records.len() + 4);
     for input in [&receipt, &live_start, &relay_start, &correction] {
-        assert!(page.records.iter().any(|record| &record.input == input && record.server_id == origin));
+        assert!(
+            page.records
+                .iter()
+                .any(|record| &record.input == input && record.server_id == origin)
+        );
     }
     poll_inbox(&sender).await;
 
@@ -1087,7 +1127,7 @@ async fn planned_handoff_fences_the_old_coordinator_and_preserves_chat_delivery(
     const WORKSPACE: &str = "stream-workspace";
     const CHAT: &str = "/api/project-team-chat";
     const CURRENT: &str = "/api/project-events?workspace_id=stream-workspace&kind=team_chat";
-    use server_membership::HANDOFF_PATH;
+    use server_membership::{DIRECTORY_VOTERS_PATH, HANDOFF_PATH};
 
     let (old_dir, old, old_app) = node("old-workspace");
     let (anchor_dir, anchor, anchor_app) = node("anchor-workspace");
@@ -1151,6 +1191,22 @@ async fn planned_handoff_fences_the_old_coordinator_and_preserves_chat_delivery(
     old.registry
         .set_server_anchor(&admin, &successor, Some(&anchor_url), now())
         .unwrap();
+    // Catalog voters are independent of active workspace membership.
+    *late.host.runtime.workspace.write().unwrap() = None;
+    server_membership::refresh(&late).await;
+    let response = request(
+        &old_app,
+        Method::PUT,
+        DIRECTORY_VOTERS_PATH,
+        json!({"expected_revision":0,"server_ids":[network,successor,late.server_id()]}),
+        Some(&old_token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let voters: acheflow_media_api::server_membership::DirectoryVoters =
+        serde_json::from_value(read(response).await).unwrap();
+    assert_eq!(voters.revision, 1);
+    assert!(voters.server_ids.contains(&late.server_id()));
     let revision = old.registry.server_roster(&admin, now()).unwrap().revision;
     let prepared = old.registry.anchor_roster().unwrap();
     let quorum_keys = prepared.quorum_keys;
@@ -1244,6 +1300,7 @@ async fn planned_handoff_fences_the_old_coordinator_and_preserves_chat_delivery(
     assert_eq!(activated.network_id(), network);
     assert_eq!(activated.coordinator_id, successor);
     assert_eq!(activated.revision, revision + 1);
+    assert_eq!(activated.directory_voters.as_ref(), Some(&voters));
     assert_eq!(activated.quorum_keys[&successor], quorum_keys[&successor]);
     assert_eq!(
         activated.quorum_keys[&sender.server_id()],
@@ -1320,6 +1377,7 @@ async fn planned_handoff_fences_the_old_coordinator_and_preserves_chat_delivery(
     assert_eq!(roster.network_id(), network);
     assert_eq!(roster.coordinator_id, second.server_id());
     assert_eq!(roster.revision, activated.revision + 1);
+    assert_eq!(roster.directory_voters.as_ref(), Some(&voters));
 
     second_task.abort();
     anchor_task.abort();
@@ -1490,7 +1548,7 @@ async fn workspace_voters_relay_signed_election_messages_after_directory_outage(
         access::quorum_relay::PATH,
         access::registry::server_membership::quorum_identity::verify_relay_signature,
         quorum::relay::{
-            Delivery, Election, Packet, Poll, RelayRequest, Signed, VoteConfig, WorkspaceGroup,
+            Delivery, Election, Packet, Poll, QuorumGroup, RelayRequest, Signed, VoteConfig,
         },
     };
     use acheflow_media_api::server_membership::SetWorkspaceVoters;
@@ -1559,9 +1617,9 @@ async fn workspace_voters_relay_signed_election_messages_after_directory_outage(
     for member in [&anchor, &sender, &receiver] {
         server_membership::refresh(member).await;
     }
-    let group = WorkspaceGroup {
+    let group = QuorumGroup {
         network_id: coordinator.server_id(),
-        workspace_id: WORKSPACE.into(),
+        workspace_id: Some(WORKSPACE.into()),
         voters_revision: voters.revision,
     };
     let roster = receiver.registry.quorum_routing(&group).unwrap().0;
@@ -1615,7 +1673,7 @@ async fn workspace_voters_relay_signed_election_messages_after_directory_outage(
         StatusCode::CONFLICT
     );
     let mut foreign = candidate.clone();
-    foreign.group.workspace_id = "other-workspace".into();
+    foreign.group.workspace_id = Some("other-workspace".into());
     let foreign = Signed {
         proof: proof(&sender, foreign.signing_bytes().unwrap()),
         body: foreign,
@@ -1747,7 +1805,7 @@ async fn workspace_voters_relay_signed_election_messages_after_directory_outage(
 async fn quorum_client_fails_over_and_fences_poll_results_on_workspace_switch() {
     use crate::{
         access::quorum_relay::PATH,
-        quorum::relay::{Client, Election, Packet, VoteConfig, WorkspaceGroup},
+        quorum::relay::{Client, Election, Packet, QuorumGroup, VoteConfig},
     };
     use acheflow_media_api::server_membership::SetWorkspaceVoters;
     use axum::middleware::Next;
@@ -1860,9 +1918,9 @@ async fn quorum_client_fails_over_and_fences_poll_results_on_workspace_switch() 
     }
     coord_task.abort();
     let _ = coord_task.await;
-    let group = WorkspaceGroup {
+    let group = QuorumGroup {
         network_id: coordinator.server_id(),
-        workspace_id: WORKSPACE.into(),
+        workspace_id: Some(WORKSPACE.into()),
         voters_revision: voters.revision,
     };
     let packet = |tag: &str| Packet {
@@ -1956,70 +2014,4015 @@ async fn quorum_client_fails_over_and_fences_poll_results_on_workspace_switch() 
 }
 
 #[tokio::test]
-async fn openraft_processes_relayed_pre_vote_and_durably_grants_vote() {
-    use crate::quorum::{
-        GroupIdentity, LogStore, ReplicatedState,
-        relay::{ElectionRelay, VoteConfig, WorkspaceGroup},
+async fn openraft_processes_relayed_votes_log_and_snapshot() {
+    check_relayed_raft_replication(Some("live-workspace")).await;
+}
+
+#[tokio::test]
+async fn directory_openraft_processes_relayed_votes_log_and_snapshot_without_workspace() {
+    check_relayed_raft_replication(None).await;
+}
+
+#[tokio::test]
+async fn directory_openraft_elects_a_replacement_and_requires_a_majority() {
+    check_directory_elections(false).await;
+}
+
+#[tokio::test]
+async fn directory_openraft_only_commits_on_the_majority_side_of_a_live_partition() {
+    check_directory_elections(true).await;
+}
+
+#[tokio::test]
+async fn directory_anchor_publishes_majority_recovery_certificate_with_coordinator_offline() {
+    use super::super::{
+        directory_quorum, registry::server_membership::directory_recovery::RecoveryPublication,
     };
-    use acheflow_media_api::server_membership::SetWorkspaceVoters;
-    use openraft::entry::RaftEntry;
-    use openraft::errors::{RPCError, ReplicationClosed, StreamingError, Unreachable};
-    use openraft::network::{NetVote, RPCOption};
-    use openraft::raft::{
-        AppendEntriesRequest, AppendResult, SnapshotResponse, VoteRequest, VoteResponse,
+    use acheflow_media_api::server_membership::{
+        PeerSnapshot, ServerConnection, ServerConnectionState, SetDirectoryVoters,
+        SetWorkspaceVoters,
     };
-    use openraft::storage::{RaftLogStorage, RaftLogStorageExt};
-    use openraft::testing::membership_ent;
-    use openraft::type_config::alias::{EntryOf, SnapshotOf, VoteOf};
-    use openraft::{Config, Raft, RaftLogReader, RaftNetworkFactory, RaftNetworkV2};
-    use std::io::Cursor;
+    use openraft::async_runtime::watch::WatchReceiver;
     use tokio_util::sync::CancellationToken;
 
-    #[derive(Clone, serde::Serialize, serde::Deserialize)]
-    struct NoApplicationState;
-    impl ReplicatedState<VoteConfig> for NoApplicationState {
-        fn apply(&mut self, _: &EntryOf<VoteConfig>) {}
+    let (coord_dir, coordinator, coord_app) = node("coordinator");
+    let (anchor_dir, anchor, anchor_app) = node("anchor");
+    let (witness_dir, witness, witness_app) = node("witness");
+    let (standby_dir, standby, standby_app) = node("recovery-workspace");
+    let (joined_dir, joined, joined_app) = node("new member");
+    let (standby_url, standby_task) = serve(standby_app).await;
+    let network_app = coord_app.clone().layer(axum::middleware::from_fn(
+        |request: Request, next: axum::middleware::Next| async move {
+            let mut response = next.run(request).await;
+            response.headers_mut().insert(
+                axum::http::header::CONNECTION,
+                axum::http::HeaderValue::from_static("close"),
+            );
+            response
+        },
+    ));
+    // Wait for accepted HTTP connections to close before reopening either
+    // node's access store. Aborting axum's listener leaves those tasks alive.
+    let serve_until = async |app: Router, stop: CancellationToken| {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(stop.cancelled_owned())
+                .await
+                .unwrap();
+        });
+        (url, task)
+    };
+    let coord_http = CancellationToken::new();
+    let witness_http = CancellationToken::new();
+    let (coord_url, coord_task) = serve_until(network_app, coord_http.clone()).await;
+    let (anchor_url, anchor_task) = serve(anchor_app).await;
+    let (witness_url, witness_task) = serve_until(witness_app, witness_http.clone()).await;
+    let owner = coordinator
+        .registry
+        .authenticate(&coord_dir.owner(), now())
+        .unwrap();
+    join(&coordinator, &owner, &coord_url, &anchor_dir, &anchor).await;
+    join(&coordinator, &owner, &coord_url, &witness_dir, &witness).await;
+    join(&coordinator, &owner, &coord_url, &standby_dir, &standby).await;
+    for member in [&anchor, &witness, &standby] {
+        server_membership::refresh(member).await;
+    }
+    coordinator
+        .registry
+        .set_server_anchor(&owner, &anchor.server_id(), Some(&anchor_url), now())
+        .unwrap();
+    coordinator
+        .registry
+        .set_server_anchor(&owner, &witness.server_id(), Some(&witness_url), now())
+        .unwrap();
+    coordinator
+        .registry
+        .set_server_anchor(&owner, &standby.server_id(), Some(&standby_url), now())
+        .unwrap();
+    let bootstrap = coordinator
+        .registry
+        .set_directory_voters(
+            &owner,
+            SetDirectoryVoters {
+                expected_revision: 0,
+                server_ids: vec![anchor.server_id(), witness.server_id(), standby.server_id()],
+            },
+            now(),
+        )
+        .unwrap();
+    // Activating publishes the bootstrap group even though the issuer is not a voter.
+    assert!(
+        coordinator
+            .registry
+            .prepare_directory_quorum()
+            .unwrap()
+            .is_none()
+    );
+    let token = anchor.registry.upstream().unwrap().token;
+    let receive_public = |version| {
+        let (roster, workspace_voters, authority) =
+            coordinator.registry.peer_roster(&token, version).unwrap();
+        anchor.registry.accept_upstream_snapshot(
+            PeerSnapshot {
+                roster,
+                saved_project: None,
+                executor_rules: None,
+                message_support: Vec::new(),
+                workspace_voters,
+                directory_authority: Some(authority),
+            },
+            tokio::time::Instant::now(),
+        )
+    };
+    receive_public(8).unwrap();
+    let group = anchor.registry.prepare_directory_quorum().unwrap().unwrap();
+    let checkpoint = anchor
+        .registry
+        .directory_checkpoint(&group)
+        .unwrap()
+        .unwrap();
+    assert!(
+        anchor
+            .registry
+            .prepare_directory_recovery(&checkpoint, 1, &[])
+            .unwrap()
+            .is_none()
+    );
+
+    server_membership::refresh(&anchor).await;
+    assert!(
+        anchor
+            .registry
+            .prepare_directory_recovery(&checkpoint, 1, &[])
+            .unwrap()
+            .is_some()
+    );
+    let workspace = "recovery-workspace";
+    coordinator
+        .registry
+        .set_workspace_voters(
+            &owner,
+            workspace,
+            Some(workspace),
+            SetWorkspaceVoters {
+                expected_revision: 0,
+                server_ids: vec![coordinator.server_id(), standby.server_id()],
+            },
+            now(),
+        )
+        .unwrap();
+    receive_public(8).unwrap();
+    let checkpoint = anchor
+        .registry
+        .directory_checkpoint(&group)
+        .unwrap()
+        .unwrap();
+    assert!(
+        anchor
+            .registry
+            .prepare_directory_recovery(&checkpoint, 1, &[])
+            .unwrap()
+            .is_none()
+    );
+
+    server_membership::refresh(&anchor).await;
+    server_membership::refresh(&witness).await;
+    server_membership::refresh(&standby).await;
+    let witness_token = witness.registry.upstream().unwrap().token;
+    coord_http.cancel();
+    coord_task.await.unwrap();
+    let (raft, relay) = directory_quorum::open(anchor.clone(), group.clone())
+        .await
+        .unwrap();
+    let (follower, follower_relay) = directory_quorum::open(witness.clone(), group.clone())
+        .await
+        .unwrap();
+    follower.runtime_config().elect(false);
+    let start_follower = tokio::sync::Notify::new();
+    let stop = CancellationToken::new();
+    let stop_witness = CancellationToken::new();
+    let witness_down = tokio::sync::Notify::new();
+    let role_path = format!("/api/server-membership/members/{}", witness.server_id());
+    let verify =
+        async {
+            raft.trigger().elect(true).await.unwrap();
+            assert!(
+                raft.wait(Some(Duration::from_secs(2)))
+                    .current_leader(anchor.server_id(), "anchor alone cannot elect a leader")
+                    .await
+                    .is_err()
+            );
+            assert!(anchor.directory_recovery.publication().is_none());
+            start_follower.notify_one();
+            let endpoint = format!(
+                "{anchor_url}{}",
+                server_membership::DIRECTORY_RECOVERY_CERTIFICATE_PATH
+            );
+            let publication = tokio::time::timeout(Duration::from_secs(18), async {
+                loop {
+                    let response = witness
+                        .membership_link
+                        .client
+                        .get(&endpoint)
+                        .bearer_auth(&witness_token)
+                        .send()
+                        .await
+                        .unwrap();
+                    if response.status().is_success() {
+                        break response.json::<RecoveryPublication>().await.unwrap();
+                    }
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("remaining majority publishes the anchor's recovery certificate");
+            assert_eq!(publication.checkpoint, checkpoint);
+            assert_eq!(publication.readiness.candidate, anchor.server_id());
+            assert_eq!(
+                publication.readiness.term,
+                raft.metrics().borrow_watched().current_term
+            );
+            assert!(
+                publication
+                    .certificate
+                    .verifies(&checkpoint, &publication.readiness)
+            );
+            let receipts: BTreeSet<_> = publication
+                .certificate
+                .receipts
+                .iter()
+                .map(|receipt| receipt.voter.clone())
+                .collect();
+            assert_eq!(
+                receipts,
+                BTreeSet::from([anchor.server_id(), witness.server_id()])
+            );
+            let mut bad = publication.certificate.clone();
+            bad.receipts[1] = bad.receipts[0].clone();
+            assert!(!bad.verifies(&checkpoint, &publication.readiness));
+            let mut bad = publication.certificate.clone();
+            bad.index += 1;
+            assert!(!bad.verifies(&checkpoint, &publication.readiness));
+            let unauthorized = witness
+                .membership_link
+                .client
+                .get(&endpoint)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+            let unauthorized = witness
+                .membership_link
+                .client
+                .get(&endpoint)
+                .bearer_auth(coord_dir.owner())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+            // A certificate published before the write fence cannot substitute
+            // for the offline coordinator's directory.
+            server_membership::refresh(&witness).await;
+            assert_eq!(
+                witness.registry.upstream().unwrap().roster,
+                Some(checkpoint.roster.clone())
+            );
+            let seal = server_membership::DIRECTORY_WRITE_SEAL_PATH;
+            let owner_token = coord_dir.owner();
+            assert_eq!(
+                request(&coord_app, Method::PUT, seal, json!(publication), None)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+            );
+            let mut invalid = publication.clone();
+            invalid.certificate = bad;
+            assert_eq!(
+                request(
+                    &coord_app,
+                    Method::PUT,
+                    seal,
+                    json!(invalid),
+                    Some(&owner_token)
+                )
+                .await
+                .status(),
+                StatusCode::CONFLICT,
+            );
+            assert!(
+                !coordinator
+                    .registry
+                    .server_roster(&owner, now())
+                    .unwrap()
+                    .directory_writes_sealed
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    request(
+                        &coord_app,
+                        Method::PUT,
+                        seal,
+                        json!(publication),
+                        Some(&owner_token)
+                    )
+                    .await
+                    .status(),
+                    StatusCode::NO_CONTENT,
+                );
+            }
+            let sealed = coordinator.registry.server_roster(&owner, now()).unwrap();
+            assert!(sealed.directory_writes_sealed);
+            assert_eq!(sealed.revision, publication.checkpoint.roster.revision + 1);
+            assert_eq!(
+                coordinator
+                    .registry
+                    .set_workspace_voters(
+                        &owner,
+                        workspace,
+                        Some(workspace),
+                        SetWorkspaceVoters {
+                            expected_revision: 1,
+                            server_ids: vec![coordinator.server_id()]
+                        },
+                        now(),
+                    )
+                    .unwrap_err()
+                    .status(),
+                409,
+            );
+
+            // A peer can upgrade from the legacy projection at the new revision.
+            receive_public(7).unwrap();
+            receive_public(8).unwrap();
+            assert!(receive_public(7).is_err());
+            let private = coordinator
+                .registry
+                .export_directory_replica(&token)
+                .unwrap();
+            anchor
+                .registry
+                .accept_directory_replica(&token, private)
+                .unwrap();
+            let next = tokio::time::timeout(Duration::from_secs(12), async {
+                loop {
+                    let response = witness
+                        .membership_link
+                        .client
+                        .get(&endpoint)
+                        .bearer_auth(&witness_token)
+                        .send()
+                        .await
+                        .unwrap();
+                    if response.status().is_success() {
+                        let candidate = response.json::<RecoveryPublication>().await.unwrap();
+                        if candidate.checkpoint.roster.directory_writes_sealed {
+                            break candidate;
+                        }
+                    } else {
+                        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("majority publishes a certificate for the sealed directory");
+            assert_eq!(next.checkpoint.roster, sealed);
+            assert!(next.certificate.verifies(&next.checkpoint, &next.readiness));
+            let mut tampered = next.clone();
+            tampered.certificate.index += 1;
+            assert!(
+                witness
+                    .registry
+                    .accept_recovered_directory(
+                        &witness_token,
+                        &anchor.server_id(),
+                        &anchor_url,
+                        tampered,
+                    )
+                    .is_err()
+            );
+            assert!(
+                witness
+                    .registry
+                    .accept_recovered_directory(
+                        &witness_token,
+                        &standby.server_id(),
+                        &anchor_url,
+                        next.clone(),
+                    )
+                    .is_err()
+            );
+
+            server_membership::refresh(&witness).await;
+            let recovered = witness.registry.upstream().unwrap();
+            assert_eq!(recovered.roster.as_ref(), Some(&sealed));
+            assert_eq!(recovered.endpoint, coord_url);
+            assert!(
+                !witness
+                    .registry
+                    .accept_recovered_directory(
+                        &witness_token,
+                        &anchor.server_id(),
+                        &anchor_url,
+                        next.clone(),
+                    )
+                    .unwrap()
+            );
+            assert!(
+                witness
+                    .registry
+                    .accept_recovered_directory(
+                        &witness_token,
+                        &anchor.server_id(),
+                        &anchor_url,
+                        publication,
+                    )
+                    .is_err()
+            );
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_reuseaddr(true).unwrap();
+            socket
+                .bind(coord_url.strip_prefix("http://").unwrap().parse().unwrap())
+                .unwrap();
+            let listener = socket.listen(16).unwrap();
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let probe = calls.clone();
+            let old_endpoint = tokio::spawn(async move {
+                let router = Router::new().fallback(move || {
+                    let probe = probe.clone();
+                    async move {
+                        probe.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                });
+                axum::serve(listener, router).await.unwrap();
+            });
+            server_membership::refresh(&witness).await;
+            assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+            let witness_app = witness.protect(witness.routes());
+            let response = request(
+                &witness_app,
+                Method::GET,
+                "/api/server-membership/connection",
+                json!(null),
+                Some(&witness_dir.owner()),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let status: ServerConnection = serde_json::from_slice(
+                &axum::body::to_bytes(response.into_body(), 768 * 1024)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(status.state, ServerConnectionState::Unreachable);
+            let active = status.directory_recovery.unwrap();
+            assert_eq!(active.anchor_id, anchor.server_id());
+            assert_eq!(active.endpoint, anchor_url);
+            assert_eq!(active.roster_revision, sealed.revision);
+            old_endpoint.abort();
+            let _ = old_endpoint.await;
+            let anchor_app = anchor.protect(anchor.routes());
+            let anchor_token = anchor_dir.owner();
+            let mut voters = vec![anchor.server_id(), witness.server_id()];
+            voters.sort();
+            let change_path = server_membership::DIRECTORY_CHANGE_PATH;
+            let voter_request = json!({
+                "expected_revision": bootstrap.revision,
+                "server_ids": voters,
+            });
+            let response = request(
+                &anchor_app,
+                Method::PUT,
+                change_path,
+                voter_request.clone(),
+                Some(&anchor_token),
+            )
+            .await;
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "{}",
+                String::from_utf8_lossy(&body)
+            );
+
+            tokio::time::timeout(Duration::from_secs(22), async {
+                loop {
+                    for member in [&witness, &standby] {
+                        server_membership::refresh(member).await;
+                    }
+                    let committed = [&raft, &follower].iter().all(|node| {
+                        node.metrics()
+                            .borrow_watched()
+                            .committed_membership_config
+                            .voter_ids()
+                            .eq(voters.iter().cloned())
+                    });
+                    let published = [
+                        (&anchor, &anchor_dir),
+                        (&witness, &witness_dir),
+                        (&standby, &standby_dir),
+                    ]
+                    .iter()
+                    .all(|(node, dir)| {
+                        let owner = node.registry.authenticate(&dir.owner(), now()).unwrap();
+                        let roster = node.registry.server_roster(&owner, now()).unwrap();
+                        roster.directory_voter_change.is_none()
+                            && roster.directory_voter_history.last().is_some_and(|update| {
+                                update.voters.revision == bootstrap.revision + 1
+                                    && update.voters.server_ids == voters
+                            })
+                    });
+                    if committed && published {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("both Raft nodes commit the new membership and all peers see it");
+
+            assert_eq!(
+                request(&anchor_app, Method::PUT, &role_path, json!("relay"), None)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+            );
+            assert_eq!(
+                request(
+                    &anchor_app,
+                    Method::PUT,
+                    &role_path,
+                    json!("relay"),
+                    Some(&anchor_token)
+                )
+                .await
+                .status(),
+                StatusCode::NO_CONTENT,
+            );
+            let anchor_owner = anchor.registry.authenticate(&anchor_token, now()).unwrap();
+            let roster = anchor.registry.server_roster(&anchor_owner, now()).unwrap();
+            assert!(
+            roster
+                .members
+                .iter()
+                .any(|entry| entry.id == witness.server_id() && entry.role == ServerRole::Relay)
+        );
+            let witness_owner = witness
+                .registry
+                .authenticate(&witness_dir.owner(), now())
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    server_membership::refresh(&witness).await;
+                    let roster = witness
+                        .registry
+                        .server_roster(&witness_owner, now())
+                        .unwrap();
+                    if roster.members.iter().any(|entry| {
+                        entry.id == witness.server_id() && entry.role == ServerRole::Relay
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("peer receives the committed role through the certified anchor");
+
+            let invitation_response = request(
+                &anchor_app,
+                Method::POST,
+                "/api/server-membership/invitations",
+                json!({"role":"moderation"}),
+                Some(&anchor_token),
+            )
+            .await;
+            assert_eq!(invitation_response.status(), StatusCode::OK);
+            let invitation: acheflow_media_api::access::Invitation = serde_json::from_slice(
+                &axum::body::to_bytes(invitation_response.into_body(), 4096)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+
+            let joined_response = request(
+                &joined_app,
+                Method::POST,
+                "/api/server-membership/connection",
+                json!({"coordinator_url":anchor_url,"code":invitation.code,"name":"New member"}),
+                Some(&joined_dir.owner()),
+            )
+            .await;
+            assert_eq!(joined_response.status(), StatusCode::OK);
+            let joined_token = joined.registry.upstream().unwrap().token;
+            let joined_id = joined.server_id();
+            let check_membership = async |present| {
+                tokio::time::timeout(Duration::from_secs(8), async {
+                    loop {
+                        for member in [&witness, &standby] {
+                            server_membership::refresh(member).await;
+                        }
+                        let views = [
+                            (&anchor, &anchor_dir),
+                            (&witness, &witness_dir),
+                            (&standby, &standby_dir),
+                        ];
+                        if views.iter().all(|(member, directory)| {
+                            let owner = member
+                                .registry
+                                .authenticate(&directory.owner(), now())
+                                .unwrap();
+                            let roster = member.registry.server_roster(&owner, now()).unwrap();
+                            roster.members.iter().any(|entry| {
+                                entry.id == joined_id && entry.role == ServerRole::Moderation
+                            }) == present
+                        }) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await
+                .expect("all surviving nodes converge on the committed membership");
+            };
+            check_membership(true).await;
+
+            let forbidden_removal = request(
+                &anchor_app,
+                Method::DELETE,
+                &role_path,
+                json!(null),
+                Some(&anchor_token),
+            )
+            .await;
+            assert_eq!(forbidden_removal.status(), StatusCode::CONFLICT);
+            let removed = request(
+                &anchor_app,
+                Method::DELETE,
+                &format!("/api/server-membership/members/{joined_id}"),
+                json!(null),
+                Some(&anchor_token),
+            )
+            .await;
+            assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+            check_membership(false).await;
+            let joined_access = joined
+                .membership_link
+                .client
+                .get(&endpoint)
+                .bearer_auth(&joined_token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(joined_access.status(), StatusCode::UNAUTHORIZED);
+
+            let standby_id = standby.server_id();
+            let retire = format!("/api/server-membership/members/{standby_id}");
+            assert_eq!(
+                request(
+                    &anchor_app,
+                    Method::DELETE,
+                    &retire,
+                    json!(null),
+                    Some(&anchor_token)
+                )
+                .await
+                .status(),
+                StatusCode::CONFLICT
+            );
+            let standby_anchor = format!("/api/server-membership/anchors/{standby_id}");
+            assert_eq!(
+                request(
+                    &anchor_app,
+                    Method::PUT,
+                    &standby_anchor,
+                    json!({"state":"disabled"}),
+                    Some(&anchor_token)
+                )
+                .await
+                .status(),
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(
+                request(
+                    &anchor_app,
+                    Method::DELETE,
+                    &retire,
+                    json!(null),
+                    Some(&anchor_token)
+                )
+                .await
+                .status(),
+                StatusCode::CONFLICT
+            );
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    server_membership::refresh(&witness).await;
+                    let roster = witness
+                        .registry
+                        .server_roster(&witness_owner, now())
+                        .unwrap();
+                    if !roster.anchors.contains_key(&standby_id) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("witness uses the remaining anchor before the next change");
+            let response = request(
+                &anchor_app,
+                Method::PUT,
+                &format!("/api/server-membership/workspaces/{workspace}/voters"),
+                json!({"expected_revision":1,"server_ids":[coordinator.server_id()]}),
+                Some(&anchor_token),
+            )
+            .await;
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    server_membership::refresh(&witness).await;
+                    server_membership::refresh(&standby).await;
+                    let views = [
+                        (&anchor, &anchor_dir),
+                        (&witness, &witness_dir),
+                        (&standby, &standby_dir),
+                    ];
+                    if views.iter().all(|(node, dir)| {
+                        let owner = node.registry.authenticate(&dir.owner(), now()).unwrap();
+                        let connection = node
+                            .registry
+                            .server_connection(&owner, now(), false)
+                            .unwrap();
+                        !connection.roster.unwrap().anchors.contains_key(&standby_id)
+                            && connection.workspace_voters[workspace].server_ids
+                                == [coordinator.server_id()]
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("all connected nodes see both topology changes");
+
+            assert_eq!(
+                request(
+                    &anchor_app,
+                    Method::DELETE,
+                    &retire,
+                    json!(null),
+                    Some(&anchor_token)
+                )
+                .await
+                .status(),
+                StatusCode::NO_CONTENT
+            );
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    server_membership::refresh(&witness).await;
+                    let roster = witness
+                        .registry
+                        .server_roster(&witness_owner, now())
+                        .unwrap();
+                    if !roster.members.iter().any(|entry| entry.id == standby_id) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("remaining peer sees the retired server removed");
+            let standby_token = standby.registry.upstream().unwrap().token;
+            let response = witness
+                .membership_link
+                .client
+                .get(&endpoint)
+                .bearer_auth(standby_token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+            let (routes, genesis) = witness.registry.quorum_routing(&group).unwrap();
+            assert!(!group.permits_voter(&routes, &genesis, &standby_id));
+            assert!(group.active_learner(&routes, &standby_id).is_none());
+            assert_eq!(next.certificate.receipts.len(), 2);
+            let earlier_term = next.readiness.term;
+            raft.runtime_config().elect(false);
+            raft.runtime_config().heartbeat(false);
+            follower.runtime_config().elect(true);
+            follower
+                .wait(Some(Duration::from_secs(12)))
+                .current_leader(
+                    witness.server_id(),
+                    "the remaining anchor wins the next election",
+                )
+                .await
+                .unwrap();
+
+            let successor = tokio::time::timeout(Duration::from_secs(14), async {
+                loop {
+                    server_membership::refresh(&anchor).await;
+                    if let Some(publication) = witness.directory_recovery.publication()
+                        && publication.readiness.term > earlier_term
+                        && anchor.registry.upstream().unwrap().recovery_route()
+                            == Some((witness.server_id().as_str(), witness_url.as_str()))
+                    {
+                        break publication;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("the current voters certify the new leader and peers follow it");
+            assert!(
+                successor
+                    .certificate
+                    .verifies(&successor.checkpoint, &successor.readiness)
+            );
+            assert_eq!(successor.readiness.voter_authorizations.len(), 1);
+            let certified: std::collections::BTreeSet<_> = successor
+                .certificate
+                .receipts
+                .iter()
+                .map(|receipt| receipt.voter.clone())
+                .collect();
+            assert_eq!(certified, [anchor.server_id(), witness.server_id()].into());
+            let mut missing_voter = successor.certificate.clone();
+            missing_voter.receipts.pop();
+            assert!(!missing_voter.verifies(&successor.checkpoint, &successor.readiness));
+            let mut missing_transition = successor.readiness.clone();
+            missing_transition.voter_authorizations.clear();
+            assert!(
+                !successor
+                    .certificate
+                    .verifies(&successor.checkpoint, &missing_transition)
+            );
+
+            assert_eq!(
+                request(
+                    &anchor_app,
+                    Method::PUT,
+                    &role_path,
+                    json!("live"),
+                    Some(&anchor_token)
+                )
+                .await
+                .status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+            );
+            let response = request(
+                &witness_app,
+                Method::PUT,
+                &role_path,
+                json!("moderation"),
+                Some(&witness_dir.owner()),
+            )
+            .await;
+            let response_status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(
+                response_status,
+                StatusCode::NO_CONTENT,
+                "{}",
+                String::from_utf8_lossy(&body)
+            );
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    server_membership::refresh(&anchor).await;
+                    let roster = anchor.registry.server_roster(&anchor_owner, now()).unwrap();
+                    if roster.members.iter().any(|entry| {
+                        entry.id == witness.server_id() && entry.role == ServerRole::Moderation
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("the previous leader reads the new leader's committed registry change");
+            stop_witness.cancel();
+            witness_down.notified().await;
+            stop.cancel();
+            next
+        };
+    let serve_follower = async {
+        start_follower.notified().await;
+        let result =
+            directory_quorum::serve(&witness, &group, &follower, &follower_relay, &stop_witness)
+                .await;
+        witness_down.notify_one();
+        result
+    };
+    let (next, relay_result, follower_result) = tokio::join!(
+        verify,
+        directory_quorum::serve(&anchor, &group, &raft, &relay, &stop),
+        serve_follower,
+    );
+    relay_result.unwrap();
+    follower_result.unwrap();
+    raft.shutdown().await.unwrap();
+    follower.shutdown().await.unwrap();
+    drop(follower);
+    drop(follower_relay);
+    witness_http.cancel();
+    witness_task.await.unwrap();
+    drop(witness);
+    let (witness, _) = open(&witness_dir, "witness");
+    let recovered = witness.registry.upstream().unwrap();
+    assert!(recovered.roster.as_ref().unwrap().directory_writes_sealed);
+    assert_eq!(
+        recovered.recovery_route(),
+        Some((witness.server_id().as_str(), witness_url.as_str()))
+    );
+    assert_eq!(recovered.endpoint, coord_url);
+    assert!(
+        witness
+            .registry
+            .accept_recovered_directory(&witness_token, &anchor.server_id(), &anchor_url, next,)
+            .is_err()
+    );
+    let owner = witness
+        .registry
+        .authenticate(&witness_dir.owner(), now())
+        .unwrap();
+    let roster = witness.registry.server_roster(&owner, now()).unwrap();
+    let voters = &roster.directory_voter_history.last().unwrap().voters;
+    assert_eq!(voters.revision, bootstrap.revision + 1);
+    assert_eq!(voters.server_ids.len(), 2);
+    assert!(voters.server_ids.contains(&anchor.server_id()));
+    assert!(voters.server_ids.contains(&witness.server_id()));
+
+    assert!(
+        roster
+            .members
+            .iter()
+            .any(|entry| entry.id == witness.server_id() && entry.role == ServerRole::Moderation)
+    );
+    drop(coord_app);
+    drop(coordinator);
+    let (reopened, restarted_app) = open(&coord_dir, "coordinator");
+    let owner_token = coord_dir.owner();
+    let owner = reopened.registry.authenticate(&owner_token, now()).unwrap();
+    assert!(
+        reopened
+            .registry
+            .server_roster(&owner, now())
+            .unwrap()
+            .directory_writes_sealed
+    );
+    assert_eq!(
+        request(
+            &restarted_app,
+            Method::PUT,
+            server_membership::DIRECTORY_CHANGE_PATH,
+            json!({
+                "expected_revision": bootstrap.revision,
+                "server_ids": [anchor.server_id(), witness.server_id()],
+            }),
+            Some(&owner_token),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
+    assert_eq!(
+        request(
+            &restarted_app,
+            Method::POST,
+            "/api/server-membership/invitations",
+            json!({"role":"live"}),
+            Some(&owner_token),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
+    assert_eq!(
+        request(
+            &restarted_app,
+            Method::PUT,
+            &role_path,
+            json!("moderation"),
+            Some(&owner_token)
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
+    let (roster, _, _) = reopened.registry.peer_roster(&witness_token, 8).unwrap();
+    assert!(roster.directory_writes_sealed);
+    anchor_task.abort();
+    standby_task.abort();
+}
+
+#[tokio::test]
+async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker() {
+    use crate::access::{remote_chat, workspace_quorum};
+    use acheflow_extension_api::client_execution::{
+        CLIENT_EXECUTION_VERSION, Capability, CapabilityGrant, ClientAction, ClientRegistration, Connection,
+        ExecutionOutcome, ExecutionReceipt,
+    };
+    use acheflow_media_api::{
+        control::{ControlAction, ControlRequest},
+        remote_chat::SendRequest,
+        server_membership::SetWorkspaceVoters,
+        server_workspace::{SavedExecutorRules, SharedExecutorRules},
+    };
+    use tokio_util::sync::CancellationToken;
+
+    let (anchor_dir, anchor, anchor_app) = node("other");
+    let (leader_dir, leader, _) = node("live");
+    let (worker_dir, worker, _) = node("live");
+    let (origin_dir, origin, _) = node("live");
+    let (url, anchor_task) = serve(anchor_app).await;
+    let owner = anchor
+        .registry
+        .authenticate(&anchor_dir.owner(), now())
+        .unwrap();
+    let leader_id = leader.server_id();
+    let worker_id = worker.server_id();
+    let mut server_ids = vec![leader_id, worker_id];
+    server_ids.sort();
+    for (dir, peer) in [
+        (&leader_dir, &leader),
+        (&worker_dir, &worker),
+        (&origin_dir, &origin),
+    ] {
+        join(&anchor, &owner, &url, dir, peer).await;
+    }
+    for peer in [&leader, &worker, &origin] {
+        server_membership::refresh(peer).await;
+    }
+    anchor
+        .registry
+        .set_server_anchor(&owner, &anchor.server_id(), Some(&url), now())
+        .unwrap();
+    anchor
+        .registry
+        .set_workspace_voters(
+            &owner,
+            "live",
+            Some("other"),
+            SetWorkspaceVoters {
+                expected_revision: 0,
+                server_ids,
+            },
+            now(),
+        )
+        .unwrap();
+    for peer in [&leader, &worker, &origin] {
+        server_membership::refresh(peer).await;
+        refresh(peer).await;
+    }
+    for peer in [&leader, &worker, &origin] {
+        refresh(peer).await;
+    }
+    refresh(&anchor).await;
+
+    let stop = CancellationToken::new();
+    let candidates = [leader, worker];
+    let raft = candidates
+        .each_ref()
+        .map(|peer| tokio::spawn(workspace_quorum::sync(peer.clone(), stop.clone())));
+    let (leader, worker, mut assignment) = tokio::time::timeout(Duration::from_secs(18), async {
+        loop {
+            for (index, peer) in candidates.iter().enumerate() {
+                if workspace_quorum::writable(peer) == Some(true) {
+                    let follower = &candidates[1 - index];
+                    if workspace_quorum::chat_leader_hint(follower, "live").as_deref()
+                        == Some(peer.server_id().as_str())
+                        && let Ok(assignment) = workspace_quorum::save_assignments(
+                            peer,
+                            workspace_quorum::Assignments {
+                                workspace_id: "live".into(),
+                                revision: 0,
+                                executors: BTreeMap::from([(
+                                    "chat.send".into(),
+                                    follower.server_id(),
+                                )]),
+                            },
+                        )
+                        .await
+                    {
+                        return (peer.clone(), follower.clone(), assignment);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("workspace voters committed the initial chat assignment");
+    let leader_id = leader.server_id();
+    let worker_id = worker.server_id();
+    let rules = SharedExecutorRules::Restricted {
+        grants: vec![CapabilityGrant {
+            provider: "fixture".into(),
+            account_id: "worker-account".into(),
+            channel_id: "channel".into(),
+            capabilities: [Capability::ChatSend].into(),
+        }, CapabilityGrant {
+            provider: "fixture".into(),
+            account_id: "native-account".into(),
+            channel_id: "channel".into(),
+            capabilities: [Capability::InteractionTrigger].into(),
+        }],
+    };
+    workspace_quorum::save_rules(
+        &leader,
+        SavedExecutorRules {
+            workspace_id: "live".into(),
+            revision: 0,
+            rules: rules.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let group = worker.registry.workspace_group("live").unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while worker.workspace_authority.cached_rules(&group) != rules {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("worker applied the shared chat grant");
+    for peer in [&leader, &worker, &origin] {
+        server_membership::refresh(peer).await;
+        refresh(peer).await;
     }
 
-    struct NoReplication;
-    impl RaftNetworkFactory<VoteConfig> for NoReplication {
-        type Network = Self;
-        async fn new_client(&mut self, _: String, _: &openraft::BasicNode) -> Self {
-            Self
+    let executor = "server-chat-worker";
+    worker.host.snapshot(0, 0);
+    worker
+        .host
+        .client_execution
+        .lock()
+        .unwrap()
+        .register_server(
+            "live",
+            executor,
+            ClientRegistration {
+                version: CLIENT_EXECUTION_VERSION,
+                generation: 1,
+                connections: vec![Connection {
+                    id: "worker-connection".into(),
+                    provider: "fixture".into(),
+                    account_id: "worker-account".into(),
+                    channel_id: "channel".into(),
+                    channel_label: None,
+                    player_url: None,
+                    stream_id: None,
+                    capabilities: [Capability::ChatSend].into(),
+                }],
+            },
+            now(),
+        )
+        .unwrap();
+
+    let inbox = |recipient: &Arc<Access>| {
+        let recipient = recipient.clone();
+        let anchor = anchor.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let has_packet = anchor
+                        .anchor_transport
+                        .mailbox
+                        .lock()
+                        .unwrap()
+                        .packets
+                        .iter()
+                        .any(|packet| packet.header.recipient_id == recipient.server_id());
+                    if has_packet {
+                        poll_inbox(&recipient).await;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("request or response relayed by anchor");
+        }
+    };
+    let exchange = |peer: &Arc<Access>, recipient: &Arc<Access>| {
+        let peer = peer.clone();
+        let request = inbox(recipient);
+        let reply = inbox(&peer);
+        async move {
+            let task = tokio::spawn(async move { remote_chat::refresh(&peer).await });
+            request.await;
+            reply.await;
+            task.await.unwrap();
+        }
+    };
+    exchange(&worker, &leader).await;
+    let mut first_candidate = [&leader, &worker];
+    first_candidate.sort_by_key(|peer| peer.server_id());
+    exchange(&origin, first_candidate[0]).await;
+    if first_candidate[0].server_id() != leader_id {
+        exchange(&origin, &leader).await;
+    }
+    let sender = remote_chat::directory(&origin, "live")
+        .pop()
+        .expect("assigned worker advertised");
+    let route = sender.sender.route.as_ref().unwrap();
+    assert_eq!(route.coordinator_id, leader_id);
+    assert_eq!(route.server_id, worker_id);
+    assert!(remote_chat::directory(&anchor, "other").is_empty());
+
+    for stale in [false, true] {
+        let command = SendRequest {
+            request_id: format!("{}:{}", now(), if stale { "stale" } else { "current" }),
+            target: sender.target.clone(),
+            sender: sender.sender.clone(),
+            text: "send through workspace leader".into(),
+        };
+        assert!(remote_chat::queue(&origin, "live", command).unwrap());
+        exchange(&origin, &leader).await;
+        let worker_poll = tokio::spawn({
+            let worker = worker.clone();
+            async move { remote_chat::refresh(&worker).await }
+        });
+        inbox(&leader).await;
+        {
+            let mailbox = anchor.anchor_transport.mailbox.lock().unwrap();
+            let packet = mailbox
+                .packets
+                .iter()
+                .find(|packet| packet.header.recipient_id == worker_id)
+                .unwrap();
+            let payload = worker.anchor_transport.identity.open(packet).unwrap();
+            let reply: Value =
+                serde_json::from_slice(payload.strip_prefix(chat::PREFIX).unwrap()).unwrap();
+            assert_eq!(
+                reply["reply"]["page"]["take"][0]["assignment_revision"],
+                assignment.revision
+            );
+        }
+        if stale {
+            assignment
+                .executors
+                .insert("chat.send".into(), leader_id.clone());
+            workspace_quorum::save_assignments(&leader, assignment.clone())
+                .await
+                .unwrap();
+        }
+        inbox(&worker).await;
+        inbox(&leader).await;
+        inbox(&worker).await;
+        worker_poll.await.unwrap();
+        let claimed = worker
+            .host
+            .client_execution
+            .lock()
+            .unwrap()
+            .claim("live", executor, 1, 10, now())
+            .unwrap();
+        assert_eq!(claimed.len(), usize::from(!stale));
+        if let Some(claim) = claimed.first() {
+            worker.host.client_execution.lock().unwrap().report("live", executor, 1, ExecutionReceipt {
+                instruction_id: claim.instruction.id.clone(), lease: claim.lease,
+                outcome: ExecutionOutcome::Sent, external_id: None,
+            }, now()).unwrap();
         }
     }
-    impl RaftNetworkV2<VoteConfig> for NoReplication {
-        type SnapshotData = Cursor<Vec<u8>>;
-        async fn append_entries(
-            &mut self,
-            _: AppendEntriesRequest<VoteConfig>,
-            _: RPCOption,
-        ) -> Result<AppendResult<VoteConfig>, RPCError<VoteConfig>> {
-            Err(Unreachable::from_string("Vote-only fixture").into())
+    worker.host.services.lock().unwrap().integrations.configure_interaction(
+        "acheflow", acheflow_extension_api::integration::Interaction {
+            id: "launch".into(), label: "Launch".into(), enabled: true, action: None,
+        },
+    ).unwrap();
+    let client = "native-fixture";
+    worker.host.runtime.workspace.write().unwrap().as_mut().unwrap().client_capabilities =
+        vec![CapabilityGrant {
+            provider: "fixture".into(), account_id: "native-account".into(), channel_id: "channel".into(),
+            capabilities: [Capability::InteractionTrigger].into(),
+        }];
+    worker.host.snapshot(0, 0);
+    worker.host.client_execution.lock().unwrap().register(
+        "live", client,
+        ClientRegistration { version: CLIENT_EXECUTION_VERSION, generation: 1, connections: vec![Connection {
+            id: "client-interaction".into(), provider: "fixture".into(), account_id: "native-account".into(),
+            channel_id: "channel".into(), channel_label: None, player_url: None, stream_id: None,
+            capabilities: [Capability::InteractionTrigger].into(),
+        }] }, now(),
+    ).unwrap();
+    let mut handler_events = worker.host.events.subscribe();
+    let mut origin_events = origin.host.events.subscribe();
+    for _ in 0..3 {
+        exchange(&worker, &leader).await;
+    }
+    exchange(&origin, &leader).await;
+    for (id, native) in [("acheflow:launch", false), ("fixture:launch", true)] {
+        let state = origin.host.snapshot(0, 0);
+        let mut destination = state.interaction_executors.into_iter()
+            .find(|offer| offer.supports(id) && offer.target.client.is_some() == native)
+            .expect("matching interaction executor advertised").target;
+        assert_eq!(destination.route.as_ref().unwrap().server_id, worker_id);
+        let request_id = format!("{}:{}", now(), if native { "client-interaction" } else { "server-interaction" });
+        if let Some(target) = destination.client.as_mut() {
+            target.generation += 1;
+            assert!(origin.host.execute(ControlRequest {
+                workspace_id: "live".into(), expected_revision: state.revision,
+                request_id: format!("{}:stale-generation", now()),
+                action: ControlAction::TriggerInteractionOn { id: id.into(), executor: destination.clone() },
+            }).await.is_err());
+            destination.client.as_mut().unwrap().generation -= 1;
         }
-        async fn vote(
-            &mut self,
-            _: VoteRequest<VoteConfig>,
-            _: RPCOption,
-        ) -> Result<VoteResponse<VoteConfig>, RPCError<VoteConfig>> {
-            Err(Unreachable::from_string("Vote-only fixture").into())
+        let request = ControlRequest {
+            workspace_id: "live".into(), expected_revision: origin.host.snapshot(0, 0).revision,
+            request_id, action: ControlAction::TriggerInteractionOn { id: id.into(), executor: destination },
+        };
+        origin.host.execute(request.clone()).await.unwrap();
+        origin.host.execute(request).await.unwrap();
+        exchange(&origin, &leader).await;
+        let worker_poll = tokio::spawn({
+            let worker = worker.clone();
+            async move { remote_chat::refresh(&worker).await }
+        });
+        inbox(&leader).await;
+        inbox(&worker).await;
+        inbox(&leader).await;
+        inbox(&worker).await;
+        worker_poll.await.unwrap();
+        let mut events = 0;
+        while let Ok(event) = handler_events.try_recv() {
+            if event["name"] == "interaction.triggered" {
+                assert_eq!(event["event"]["id"], id);
+                events += 1;
+            }
         }
-        async fn full_snapshot(
-            &mut self,
-            _: VoteOf<VoteConfig>,
-            _: SnapshotOf<VoteConfig, Self::SnapshotData>,
-            _: impl Future<Output = ReplicationClosed> + Send + 'static,
-            _: RPCOption,
-        ) -> Result<SnapshotResponse<VoteConfig>, StreamingError<VoteConfig>> {
-            Err(Unreachable::from_string("Vote-only fixture").into())
+        assert_eq!(events, usize::from(!native));
+        while let Ok(event) = origin_events.try_recv() {
+            assert_ne!(event["name"], "interaction.triggered");
+        }
+        let mut registry = worker.host.client_execution.lock().unwrap();
+        let instructions = registry.claim("live", client, 1, 10, now()).unwrap();
+        assert_eq!(instructions.len(), usize::from(native));
+        if let Some(instruction) = instructions.first() {
+            assert_eq!(instruction.instruction.action, ClientAction::TriggerInteraction { id: id.into() });
+        }
+        assert!(registry.claim("live", executor, 1, 10, now()).unwrap().is_empty());
+        drop(registry);
+        if !native {
+            exchange(&worker, &leader).await;
+            exchange(&origin, &leader).await;
+        }
+    }
+    stop.cancel();
+    for task in raft {
+        task.await.unwrap();
+    }
+    anchor_task.abort();
+}
+
+#[tokio::test]
+async fn workspace_authority_recovers_rules_and_assignments_without_crossing_workspaces() {
+    use super::super::{project_transfer, remote_chat, workspace_quorum};
+    use acheflow_media_api::{
+        control::{ChatSender, ChatSenderRef},
+        remote_chat::{Exchange, ExchangePage, InteractionExecutor, InteractionRequest, InteractionTarget,
+            Report, SendOutcome, SendRequest, VERSION, WorkspaceCommand},
+        server_membership::SetWorkspaceVoters,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    async fn exchange(leader: &Access, actor: &str, request: Exchange) -> ExchangePage {
+        let mut roster = leader.registry.anchor_roster().unwrap();
+        roster.coordinator_id = leader.server_id();
+        remote_chat::anchored_exchange(leader, actor, &roster, request)
+            .await
+            .unwrap()
+    }
+
+    let (other_dir, other, other_app) = node("other");
+    let (first_dir, first, first_app) = node("live");
+    let (second_dir, second, second_app) = node("live");
+    let (third_dir, third, third_app) = node("live");
+    let (candidate_dir, candidate, candidate_app) = node("live");
+    let (anchor, anchor_task) = serve(other_app.clone()).await;
+    let other_token = other_dir.owner();
+    let owner = other.registry.authenticate(&other_token, now()).unwrap();
+    let members = [
+        (&first_dir, &first, &first_app),
+        (&second_dir, &second, &second_app),
+        (&third_dir, &third, &third_app),
+    ];
+    for (dir, member, _) in members {
+        join(&other, &owner, &anchor, dir, member).await;
+    }
+    join(&other, &owner, &anchor, &candidate_dir, &candidate).await;
+    for (_, member, _) in members {
+        server_membership::refresh(member).await;
+    }
+    other
+        .registry
+        .set_server_anchor(&owner, &other.server_id(), Some(&anchor), now())
+        .unwrap();
+    for (workspace, server_ids) in [
+        ("other", vec![other.server_id()]),
+        (
+            "live",
+            members
+                .iter()
+                .map(|(_, node, _)| node.server_id())
+                .collect(),
+        ),
+    ] {
+        other
+            .registry
+            .set_workspace_voters(
+                &owner,
+                workspace,
+                Some("other"),
+                SetWorkspaceVoters {
+                    expected_revision: 0,
+                    server_ids,
+                },
+                now(),
+            )
+            .unwrap();
+    }
+    for (_, member, _) in members {
+        server_membership::refresh(member).await;
+    }
+
+    server_membership::refresh(&candidate).await;
+    let candidate_stop = CancellationToken::new();
+    let candidate_task = tokio::spawn(workspace_quorum::sync(
+        candidate.clone(),
+        candidate_stop.clone(),
+    ));
+    let other_stop = CancellationToken::new();
+    let other_task = tokio::spawn(workspace_quorum::sync(other.clone(), other_stop.clone()));
+    let mut tasks: Vec<_> = members
+        .iter()
+        .map(|(_, member, _)| {
+            let stop = CancellationToken::new();
+            let task = tokio::spawn(workspace_quorum::sync((*member).clone(), stop.clone()));
+            (stop, Some(task))
+        })
+        .collect();
+    let assignment_path = project_transfer::ASSIGNMENTS;
+    let rules_path = project_transfer::RULES;
+    let target = second.server_id();
+    let other_target = other.server_id();
+    let initial = json!({"workspace_id":"live","revision":0,"executors":{"chat.send":target}});
+    let independent =
+        json!({"workspace_id":"other","revision":0,"executors":{"chat.send":other_target}});
+    let other_saved = tokio::time::timeout(Duration::from_secs(22), async {
+        loop {
+            let response = request(
+                &other_app,
+                Method::PUT,
+                assignment_path,
+                independent.clone(),
+                Some(&other_token),
+            )
+            .await;
+            if response.status().is_success() {
+                break read(response).await;
+            }
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the independent workspace elects its own leader");
+
+    let write = |body: Value, excluded: Option<usize>| async move {
+        tokio::time::timeout(Duration::from_secs(26), async {
+            loop {
+                for (index, (dir, _, app)) in members.iter().enumerate() {
+                    if excluded == Some(index) {
+                        continue;
+                    }
+                    let response = request(
+                        app,
+                        Method::PUT,
+                        assignment_path,
+                        body.clone(),
+                        Some(&dir.owner()),
+                    )
+                    .await;
+                    if response.status().is_success() {
+                        return (index, read(response).await);
+                    }
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the live workspace elects a leader and commits the assignment")
+    };
+    let (first_leader, assignments) = write(initial.clone(), None).await;
+    let (dir, leader, app) = members[first_leader];
+    assert_eq!(
+        workspace_quorum::chat_dispatch(leader, "live").await.unwrap().assigned_server,
+        Some(target.clone())
+    );
+    assert_eq!(
+        workspace_quorum::chat_dispatch(&other, "other").await.unwrap().assigned_server,
+        Some(other_target.clone())
+    );
+    assert!(workspace_quorum::chat_dispatch(&other, "live").await.is_err());
+    let token = dir.owner();
+    let rules_request = json!({
+        "workspace_id":"live","revision":0,
+        "rules":{"mode":"restricted","grants":[{
+            "provider":"fixture","account_id":"test-account","channel_id":"test-channel",
+            "capabilities":["chat.send"]
+        }]}
+    });
+    let response = request(
+        app,
+        Method::PUT,
+        rules_path,
+        rules_request.clone(),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let initial_rules = read(response).await;
+    assert_eq!(initial_rules["rules"], rules_request["rules"]);
+    assert_eq!(
+        request(
+            app,
+            Method::PUT,
+            assignment_path,
+            independent.clone(),
+            Some(&token)
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(request(app, Method::PUT, assignment_path, json!({
+        "workspace_id":"live","revision":assignments["revision"],"executors":{"chat.send":other_target}
+    }), Some(&token)).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        request(app, Method::PUT, assignment_path, initial, None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut replicated = true;
+            for (dir, _, app) in members {
+                let response = request(
+                    app,
+                    Method::GET,
+                    rules_path,
+                    json!(null),
+                    Some(&dir.owner()),
+                )
+                .await;
+                replicated &=
+                    response.status().is_success() && read(response).await == initial_rules;
+            }
+            if replicated {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("all live voters apply the same policy");
+
+    let origin = candidate.server_id();
+    let sender = ChatSender {
+        target: "fixture:test-channel".into(),
+        account_id: "test-account".into(),
+        channel_label: None,
+        server_name: None,
+        server_owned: true,
+        sender: ChatSenderRef {
+            client_id: "server-fixture".into(),
+            generation: 1,
+            connection_id: "fixture-connection".into(),
+            route: None,
+        },
+    };
+    let packet = |senders, outgoing, reports, lookup| Exchange {
+        version: VERSION,
+        workspace_id: "live".into(),
+        node_epoch: "fixture-epoch".into(),
+        senders,
+        outgoing,
+        interaction_executors: Vec::new(),
+        reports,
+        lookup,
+    };
+    exchange(
+        leader,
+        &target,
+        packet(vec![sender.clone()], vec![], vec![], vec![]),
+    )
+    .await;
+    let directory = exchange(leader, &origin, packet(vec![], vec![], vec![], vec![])).await;
+    let remote = directory.senders.first().unwrap();
+    let mut sends = Vec::new();
+    let mut receipts = Vec::new();
+    for label in ["committed-result", "delayed-result"] {
+        let send = SendRequest {
+            request_id: format!("{}:{label}", now()),
+            target: remote.target.clone(),
+            sender: remote.sender.clone(),
+            text: "workspace receipt fixture".into(),
+        };
+        let admitted = exchange(
+            leader,
+            &origin,
+            packet(vec![], vec![send.clone().into()], vec![], vec![]),
+        )
+        .await;
+        assert!(admitted.results.is_empty(), "command {label} was rejected");
+        let mut handoff = exchange(
+            leader,
+            &target,
+            packet(vec![sender.clone()], vec![], vec![], vec![]),
+        )
+        .await;
+        let taken = handoff
+            .take
+            .pop()
+            .expect("handoff committed by the original leader");
+        let accepted = Report {
+            id: taken.id,
+            coordinator_id: leader.server_id(),
+            node_epoch: "fixture-epoch".into(),
+            outcome: None,
+            replicated: true,
+        };
+        exchange(
+            leader,
+            &target,
+            packet(vec![sender.clone()], vec![], vec![accepted.clone()], vec![]),
+        )
+        .await;
+        let sent = Report {
+            outcome: Some(SendOutcome::Sent {
+                external_id: Some(label.into()),
+            }),
+            ..accepted
+        };
+        if sends.is_empty() {
+            exchange(
+                leader,
+                &target,
+                packet(vec![sender.clone()], vec![], vec![sent.clone()], vec![]),
+            )
+            .await;
+        }
+        receipts.push(sent);
+        sends.push(send);
+    }
+
+    let offer = InteractionExecutor {
+        target: InteractionTarget { route: None, client: None },
+        server_name: None,
+        interactions: vec!["acheflow:failover".into()],
+        connection: None,
+    };
+    let advertise = || Exchange {
+        interaction_executors: vec![offer.clone()],
+        ..packet(vec![], vec![], vec![], vec![])
+    };
+    exchange(leader, &target, advertise()).await;
+    let directory = exchange(leader, &origin, packet(vec![], vec![], vec![], vec![])).await;
+    let interaction = WorkspaceCommand::Interaction(InteractionRequest {
+        request_id: format!("{}:interaction-failover", now()),
+        interaction_id: "acheflow:failover".into(),
+        executor: directory.interaction_executors[0].target.clone(),
+    });
+    exchange(leader, &origin, packet(vec![], vec![interaction.clone()], vec![], vec![])).await;
+    let mut dispatched = exchange(leader, &target, advertise()).await;
+    let assigned = dispatched.take.pop().expect("interaction handoff committed before failover");
+    assert_eq!(assigned.send, interaction);
+    let accepted = Report {
+        id: assigned.id, coordinator_id: leader.server_id(),
+        node_epoch: "fixture-epoch".into(), outcome: None, replicated: true,
+    };
+    exchange(leader, &target, packet(vec![], vec![], vec![accepted.clone()], vec![])).await;
+
+    tasks[first_leader].0.cancel();
+    tasks[first_leader].1.take().unwrap().await.unwrap();
+    let response = request(app, Method::PUT, rules_path, rules_request, Some(&token)).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let replacement = members
+        .iter()
+        .enumerate()
+        .find(|(index, (_, member, _))| *index != first_leader && member.server_id() != target)
+        .unwrap()
+        .1
+        .1
+        .server_id();
+    let (successor, changed) = write(json!({
+        "workspace_id":"live","revision":assignments["revision"],"executors":{"chat.send":replacement}
+    }), Some(first_leader)).await;
+    assert_ne!(successor, first_leader);
+    assert_eq!(changed["executors"]["chat.send"], replacement);
+    let (dir, member, app) = members[successor];
+    assert_eq!(
+        workspace_quorum::chat_dispatch(member, "live").await.unwrap().assigned_server,
+        Some(replacement.clone())
+    );
+    assert!(workspace_quorum::chat_dispatch(leader, "live").await.is_err());
+    let lookup = sends
+        .iter()
+        .map(|send| send.request_id.clone())
+        .collect::<Vec<_>>();
+    let recovered = exchange(
+        member,
+        &origin,
+        packet(vec![], vec![], vec![], lookup.clone()),
+    )
+    .await;
+    assert_eq!(recovered.results.len(), 1);
+    assert_eq!(recovered.results[0].request_id, lookup[0]);
+    assert_eq!(
+        Some(&recovered.results[0].outcome),
+        receipts[0].outcome.as_ref()
+    );
+    let retried = exchange(
+        member,
+        &origin,
+        packet(vec![], vec![sends[1].clone().into()], vec![], vec![]),
+    )
+    .await;
+    assert!(retried.results.is_empty());
+    assert!(
+        exchange(
+            member,
+            &target,
+            packet(vec![sender], vec![], vec![], vec![])
+        )
+        .await
+        .take
+        .is_empty()
+    );
+    exchange(
+        member,
+        &target,
+        packet(vec![], vec![], vec![receipts[1].clone()], vec![]),
+    )
+    .await;
+    let recovered = exchange(member, &origin, packet(vec![], vec![], vec![], lookup)).await;
+    assert_eq!(
+        recovered
+            .results
+            .into_iter()
+            .map(|result| result.outcome)
+            .collect::<Vec<_>>(),
+        receipts
+            .into_iter()
+            .map(|report| report.outcome.unwrap())
+            .collect::<Vec<_>>(),
+    );
+    let retry = exchange(member, &origin, packet(vec![], vec![interaction.clone()], vec![], vec![])).await;
+    assert!(retry.results.is_empty());
+    assert!(exchange(member, &target, advertise()).await.take.is_empty());
+    let outcome = SendOutcome::Sent { external_id: None };
+    exchange(member, &target, packet(vec![], vec![], vec![Report {
+        outcome: Some(outcome.clone()), ..accepted
+    }], vec![])).await;
+    let lookup = vec![interaction.request_id().to_owned()];
+    let recovered = exchange(member, &origin, packet(vec![], vec![], vec![], lookup.clone())).await;
+    assert_eq!(recovered.results[0].outcome, outcome);
+    let foreign = exchange(&other, &origin, Exchange { workspace_id: "other".into(),
+        ..packet(vec![], vec![], vec![], lookup)
+    }).await;
+    assert!(foreign.results.is_empty());
+
+    let response = request(
+        app,
+        Method::GET,
+        rules_path,
+        json!(null),
+        Some(&dir.owner()),
+    )
+    .await;
+    assert_eq!(read(response).await, initial_rules);
+    let response = request(
+        app,
+        Method::PUT,
+        rules_path,
+        json!({
+            "workspace_id":"live","revision":initial_rules["revision"],
+            "rules":{"mode":"restricted","grants":[]}
+        }),
+        Some(&dir.owner()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let workspace = member.host.runtime.saved_state().1.unwrap();
+    assert_eq!(
+        member.shared_workspace_rules(&workspace).grants(),
+        Some(&[][..])
+    );
+
+    let mut before_rules = initial_rules.clone();
+    before_rules["rules"]["grants"][0]["capabilities"] = json!(["chat.read", "chat.send"]);
+    let current_rules = read(
+        request(
+            app,
+            Method::GET,
+            rules_path,
+            json!(null),
+            Some(&dir.owner()),
+        )
+        .await,
+    )
+    .await;
+    before_rules["revision"] = current_rules["revision"].clone();
+    let response = request(
+        app,
+        Method::PUT,
+        rules_path,
+        before_rules,
+        Some(&dir.owner()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved_rules = read(response).await;
+    let former_id = members[first_leader].1.server_id();
+    let response = request(
+        app,
+        Method::PUT,
+        assignment_path,
+        json!({
+            "workspace_id":"live",
+            "revision":changed["revision"],
+            "executors":{"chat.send":replacement, "moderate-chat":former_id}
+        }),
+        Some(&dir.owner()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved_assignments = read(response).await;
+    server_membership::refresh(&candidate).await;
+    for (_, peer, _) in members {
+        server_membership::refresh(peer).await;
+    }
+    let current: Vec<_> = members
+        .iter()
+        .map(|(_, node, _)| node.server_id())
+        .collect();
+    let mut added = current.clone();
+    added.push(candidate.server_id());
+    added.sort();
+    let mut final_voters = added.clone();
+    final_voters.retain(|id| id != &former_id);
+    let voters_path = "/api/server-membership/workspaces/live/voters";
+    assert_eq!(
+        request(
+            &other_app,
+            Method::PUT,
+            voters_path,
+            json!({"expected_revision":1,"server_ids":added}),
+            Some(&other_token)
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    assert_eq!(
+        request(
+            app,
+            Method::PUT,
+            voters_path,
+            json!({"expected_revision":1,"server_ids":[member.server_id(), other_target]}),
+            Some(&dir.owner()),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let change = async |revision, voters: &[String]| {
+        let response = request(
+            app,
+            Method::PUT,
+            voters_path,
+            json!({"expected_revision":revision-1,"server_ids":voters}),
+            Some(&dir.owner()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(read(response).await["revision"], revision);
+    };
+    let match_view = async |dir: &Directory, app: &Router, revision, voters: &[String]| {
+        let status = read(
+            request(
+                app,
+                Method::GET,
+                "/api/server-membership/connection",
+                json!(null),
+                Some(&dir.owner()),
+            )
+            .await,
+        )
+        .await;
+        status["workspace_voters"]["live"]["revision"] == revision
+            && status["workspace_voters"]["live"]["server_ids"] == json!(voters)
+    };
+    let wait_for_change = async |dir: &Directory, app: &Router, revision, voters: &[String]| {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if match_view(dir, app, revision, voters).await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the workspace shows the final voting configuration committed in Raft");
+    };
+    change(2u64, &added).await;
+    wait_for_change(&candidate_dir, &candidate_app, 2u64, &added).await;
+    change(3u64, &final_voters).await;
+    let (former_dir, former, former_app) = members[first_leader];
+    let former_stop = CancellationToken::new();
+    let former_task = tokio::spawn(workspace_quorum::sync(former.clone(), former_stop.clone()));
+    for (peer_dir, peer_app) in members
+        .iter()
+        .map(|(dir, _, app)| (*dir, *app))
+        .chain([(&candidate_dir, &candidate_app)])
+    {
+        wait_for_change(peer_dir, peer_app, 3u64, &final_voters).await;
+        let token = peer_dir.owner();
+        let response = request(peer_app, Method::GET, rules_path, json!(null), Some(&token)).await;
+        assert_eq!(read(response).await, saved_rules);
+        let response = request(
+            peer_app,
+            Method::GET,
+            assignment_path,
+            json!(null),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(read(response).await, saved_assignments);
+    }
+    assert_eq!(
+        request(
+            former_app,
+            Method::PUT,
+            voters_path,
+            json!({"expected_revision":3,"server_ids":added}),
+            Some(&former_dir.owner())
+        )
+        .await
+        .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let transfer = "/api/server-membership/workspaces/live/leadership-transfer";
+    let next_id = candidate.server_id();
+    let transfer_request = json!({"expected_revision":3,"server_id":next_id});
+    assert_eq!(
+        request(app, Method::POST, transfer, transfer_request.clone(), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(
+            &other_app,
+            Method::POST,
+            transfer,
+            transfer_request.clone(),
+            Some(&other_token)
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(
+            app,
+            Method::POST,
+            transfer,
+            json!({"expected_revision":3,"server_id":former_id}),
+            Some(&dir.owner())
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(
+            app,
+            Method::POST,
+            transfer,
+            json!({"expected_revision":2,"server_id":next_id}),
+            Some(&dir.owner())
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let response = request(
+        app,
+        Method::POST,
+        transfer,
+        transfer_request,
+        Some(&dir.owner()),
+    )
+    .await;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+
+    let after_transfer: Vec<_> = final_voters
+        .iter()
+        .filter(|id| *id != &member.server_id())
+        .cloned()
+        .collect();
+    let demotion = json!({"expected_revision":3,"server_ids":after_transfer});
+    assert_eq!(
+        request(
+            app,
+            Method::PUT,
+            voters_path,
+            demotion.clone(),
+            Some(&dir.owner())
+        )
+        .await
+        .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let candidate_token = candidate_dir.owner();
+    let response = request(
+        &candidate_app,
+        Method::PUT,
+        voters_path,
+        demotion,
+        Some(&candidate_token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(read(response).await["revision"], 4);
+    for (peer_dir, peer_app) in members
+        .iter()
+        .map(|(dir, _, app)| (*dir, *app))
+        .chain([(&candidate_dir, &candidate_app)])
+    {
+        wait_for_change(peer_dir, peer_app, 4u64, &after_transfer).await;
+        let token = peer_dir.owner();
+        assert_eq!(
+            read(request(peer_app, Method::GET, rules_path, json!(null), Some(&token)).await).await,
+            saved_rules
+        );
+        assert_eq!(
+            read(
+                request(
+                    peer_app,
+                    Method::GET,
+                    assignment_path,
+                    json!(null),
+                    Some(&token)
+                )
+                .await
+            )
+            .await,
+            saved_assignments
+        );
+    }
+    let status = read(
+        request(
+            &other_app,
+            Method::GET,
+            "/api/server-membership/connection",
+            json!(null),
+            Some(&other_token),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status["workspace_voters"]["other"]["revision"], 1);
+    assert_eq!(
+        status["workspace_voters"]["other"]["server_ids"],
+        json!([other_target])
+    );
+    former_stop.cancel();
+    former_task.await.unwrap();
+    candidate_stop.cancel();
+    candidate_task.await.unwrap();
+
+    let response = request(
+        &other_app,
+        Method::GET,
+        assignment_path,
+        json!(null),
+        Some(&other_token),
+    )
+    .await;
+    assert_eq!(read(response).await, other_saved);
+    let response = request(
+        &other_app,
+        Method::GET,
+        rules_path,
+        json!(null),
+        Some(&other_token),
+    )
+    .await;
+    assert_eq!(read(response).await["revision"], 0);
+    for (stop, task) in tasks {
+        stop.cancel();
+        if let Some(task) = task {
+            task.await.unwrap();
+        }
+    }
+    other_stop.cancel();
+    other_task.await.unwrap();
+    anchor_task.abort();
+}
+
+#[tokio::test]
+async fn workspace_recovers_when_transfer_target_disconnects_with_a_competing_request() {
+    use super::super::{project_transfer, quorum_relay, workspace_quorum};
+    use crate::quorum::replication::{ReplicationKind, ReplicationRequest};
+    use acheflow_media_api::server_membership::SetWorkspaceVoters;
+    use tokio::sync::Notify;
+    use tokio_util::sync::CancellationToken;
+
+    let (anchor_dir, anchor, anchor_app) = node("directory");
+    let voters = [node("live"), node("live"), node("live")];
+    let blocked_target = Arc::new(std::sync::Mutex::new(None::<String>));
+    let elected = Arc::new(Notify::new());
+    let network = anchor_app.layer(axum::middleware::from_fn({
+        let blocked_target = blocked_target.clone();
+        let elected = elected.clone();
+        move |request: Request, next: axum::middleware::Next| {
+            let target = blocked_target.lock().unwrap().clone();
+            let elected = elected.clone();
+            async move {
+                if let Some(target) = target
+                    && request.uri().path() == quorum_relay::REPLICATION_PATH
+                {
+                    let (parts, body) = request.into_parts();
+                    let bytes = to_bytes(body, 256 * 1024).await.unwrap();
+                    if let Ok(ReplicationRequest::Submit(frame)) = serde_json::from_slice(&bytes)
+                        && frame.header.sender_id == target
+                        && frame.header.group.workspace_id.as_deref() == Some("live")
+                        && matches!(
+                            frame.header.kind,
+                            ReplicationKind::AppendEntries | ReplicationKind::SnapshotChunk
+                        )
+                    {
+                        // Only the elected successor sends these requests. Cut its
+                        // replication before it can commit an entry in its new term.
+                        elected.notify_one();
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    return next
+                        .run(Request::from_parts(parts, Body::from(bytes)))
+                        .await;
+                }
+                next.run(request).await
+            }
+        }
+    }));
+    let (url, anchor_task) = serve(network).await;
+    let owner = anchor
+        .registry
+        .authenticate(&anchor_dir.owner(), now())
+        .unwrap();
+    for (dir, member, _) in &voters {
+        join(&anchor, &owner, &url, dir, member).await;
+    }
+    for (_, member, _) in &voters {
+        server_membership::refresh(member).await;
+    }
+    anchor
+        .registry
+        .set_server_anchor(&owner, &anchor.server_id(), Some(&url), now())
+        .unwrap();
+    anchor
+        .registry
+        .set_workspace_voters(
+            &owner,
+            "live",
+            None,
+            SetWorkspaceVoters {
+                expected_revision: 0,
+                server_ids: voters.iter().map(|(_, node, _)| node.server_id()).collect(),
+            },
+            now(),
+        )
+        .unwrap();
+    for (_, member, _) in &voters {
+        server_membership::refresh(member).await;
+    }
+    let mut tasks: Vec<_> = voters
+        .iter()
+        .map(|(_, member, _)| {
+            let stop = CancellationToken::new();
+            let task = tokio::spawn(workspace_quorum::sync(member.clone(), stop.clone()));
+            (stop, Some(task))
+        })
+        .collect();
+    let rules_path = project_transfer::RULES;
+    let assignment_path = project_transfer::ASSIGNMENTS;
+    let initial_rules = json!({"workspace_id":"live","revision":0,"rules":{"mode":"local"}});
+    let (leader, rules) = tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            for (index, (dir, _, app)) in voters.iter().enumerate() {
+                let response = request(
+                    app,
+                    Method::PUT,
+                    rules_path,
+                    initial_rules.clone(),
+                    Some(&dir.owner()),
+                )
+                .await;
+                if response.status() == StatusCode::OK {
+                    return (index, read(response).await);
+                }
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a majority elects the initial workspace leader");
+    let target = (leader + 1) % voters.len();
+    let other = (leader + 2) % voters.len();
+    let (leader_dir, _, leader_app) = &voters[leader];
+    let leader_token = leader_dir.owner();
+    let target_id = voters[target].1.server_id();
+    let other_id = voters[other].1.server_id();
+    let response = request(
+        leader_app,
+        Method::PUT,
+        assignment_path,
+        json!({
+            "workspace_id":"live","revision":0,"executors":{"send-chat": target_id}
+        }),
+        Some(&leader_token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let assignments = read(response).await;
+
+    let (target_dir, _, target_app) = &voters[target];
+    let target_token = target_dir.owner();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let response = request(
+                target_app,
+                Method::GET,
+                assignment_path,
+                json!(null),
+                Some(&target_token),
+            )
+            .await;
+            if response.status() == StatusCode::OK && read(response).await == assignments {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the chosen successor has caught up");
+
+    let transfer = "/api/server-membership/workspaces/live/leadership-transfer";
+    *blocked_target.lock().unwrap() = Some(target_id.clone());
+    let handoff = {
+        let app = leader_app.clone();
+        let token = leader_token.clone();
+        tokio::spawn(async move {
+            request(
+                &app,
+                Method::POST,
+                transfer,
+                json!({"expected_revision":1,"server_id":target_id}),
+                Some(&token),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(6), elected.notified())
+        .await
+        .expect("the successor wins the election and tries to replicate its first entry");
+    let competing = tokio::time::timeout(
+        Duration::from_secs(2),
+        request(
+            leader_app,
+            Method::POST,
+            transfer,
+            json!({"expected_revision":1,"server_id":other_id}),
+            Some(&leader_token),
+        ),
+    )
+    .await
+    .expect("a competing transfer does not wait behind the first one");
+    assert_eq!(competing.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        read(competing).await["error"]["message"],
+        "A workspace leadership transfer is already in progress."
+    );
+
+    tasks[target].0.cancel();
+    tasks[target].1.take().unwrap().await.unwrap();
+    *blocked_target.lock().unwrap() = None;
+    let response = handoff.await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        read(response).await["error"]["message"],
+        "Workspace leadership transfer was not confirmed."
+    );
+
+    for index in [leader, other] {
+        let (dir, _, app) = &voters[index];
+        let token = dir.owner();
+        assert_eq!(
+            read(request(app, Method::GET, rules_path, json!(null), Some(&token)).await).await,
+            rules
+        );
+        assert_eq!(
+            read(request(app, Method::GET, assignment_path, json!(null), Some(&token)).await).await,
+            assignments
+        );
+    }
+    let (recovered, revision) = tokio::time::timeout(Duration::from_secs(18), async {
+        loop {
+            for index in [leader, other] {
+                let (dir, _, app) = &voters[index];
+                let response = request(app, Method::PUT, rules_path, json!({
+                    "workspace_id":"live","revision":rules["revision"],"rules":{"mode":"restricted","grants":[]}
+                }), Some(&dir.owner())).await;
+                if response.status() == StatusCode::OK {
+                    return (index, read(response).await);
+                }
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("the surviving majority restores authoritative workspace writes");
+    assert_ne!(revision["revision"], rules["revision"]);
+
+    let (dir, _, app) = &voters[recovered];
+    let updated = request(app, Method::PUT, assignment_path, json!({
+        "workspace_id":"live","revision":assignments["revision"],"executors":{"send-chat":other_id}
+    }), Some(&dir.owner())).await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated = read(updated).await;
+    assert_ne!(updated["revision"], assignments["revision"]);
+
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(workspace_quorum::sync(
+        voters[target].1.clone(),
+        stop.clone(),
+    ));
+    tasks[target] = (stop, Some(task));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let mut converged = true;
+            for (dir, _, app) in &voters {
+                let token = dir.owner();
+                let rule = request(app, Method::GET, rules_path, json!(null), Some(&token)).await;
+                let assignment =
+                    request(app, Method::GET, assignment_path, json!(null), Some(&token)).await;
+                converged &= rule.status().is_success()
+                    && read(rule).await == revision
+                    && assignment.status().is_success()
+                    && read(assignment).await == updated;
+            }
+            if converged {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the reconnected voter and the surviving majority agree on the latest state");
+
+    for (stop, task) in tasks {
+        stop.cancel();
+        task.unwrap().await.unwrap();
+    }
+    anchor_task.abort();
+}
+
+#[tokio::test]
+async fn workspace_automatically_replaces_a_voter_only_after_catch_up_and_current_majority() {
+    use super::super::{project_transfer, quorum_relay, workspace_quorum};
+    use crate::quorum::replication::{ReplicationKind, ReplicationRequest};
+    use acheflow_media_api::server_membership::SetWorkspaceVoters;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio_util::sync::CancellationToken;
+
+    let (dir, anchor, app) = node("directory");
+    let voters = [node("live"), node("live"), node("live")];
+    let (standby_dir, standby, standby_app) = node("live");
+    let (unapproved_dir, unapproved, _) = node("live");
+    let standby_id = standby.server_id();
+    let isolated = Arc::new(AtomicBool::new(false));
+    let blocked = Arc::new(AtomicBool::new(false));
+    let network = app.layer(axum::middleware::from_fn({
+        let isolated = isolated.clone();
+        let blocked = blocked.clone();
+        let standby_id = standby_id.clone();
+        move |request: Request, next: axum::middleware::Next| {
+            let standby_id = standby_id.clone();
+            let isolated = isolated.clone();
+            let blocked = blocked.clone();
+            async move {
+                if isolated.load(Ordering::Acquire)
+                    && request.uri().path() == quorum_relay::REPLICATION_PATH
+                {
+                    let (parts, body) = request.into_parts();
+                    let bytes = to_bytes(body, 256 * 1024).await.unwrap();
+                    if let Ok(ReplicationRequest::Submit(frame)) = serde_json::from_slice(&bytes)
+                        && frame.header.recipient_id == standby_id
+                        && matches!(
+                            frame.header.kind,
+                            ReplicationKind::AppendEntries | ReplicationKind::SnapshotChunk
+                        )
+                    {
+                        blocked.store(true, Ordering::Release);
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    return next
+                        .run(Request::from_parts(parts, Body::from(bytes)))
+                        .await;
+                }
+                next.run(request).await
+            }
+        }
+    }));
+    let (url, anchor_task) = serve(network).await;
+    let owner = anchor.registry.authenticate(&dir.owner(), now()).unwrap();
+    let nodes = voters
+        .iter()
+        .map(|(dir, node, _)| (dir, node))
+        .chain([(&standby_dir, &standby), (&unapproved_dir, &unapproved)])
+        .collect::<Vec<_>>();
+    for &(dir, member) in &nodes {
+        join(&anchor, &owner, &url, dir, member).await;
+    }
+    for &(_, member) in &nodes {
+        server_membership::refresh(member).await;
+    }
+    anchor
+        .registry
+        .set_server_anchor(&owner, &anchor.server_id(), Some(&url), now())
+        .unwrap();
+    let bootstrap = anchor
+        .registry
+        .set_workspace_voters(
+            &owner,
+            "live",
+            None,
+            SetWorkspaceVoters {
+                expected_revision: 0,
+                server_ids: voters.iter().map(|(_, node, _)| node.server_id()).collect(),
+            },
+            now(),
+        )
+        .unwrap();
+    for &(_, member) in &nodes {
+        server_membership::refresh(member).await;
+    }
+    let start = |member: Arc<Access>| {
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(workspace_quorum::sync(member, stop.clone()));
+        (stop, Some(task))
+    };
+    let mut tasks: Vec<_> = voters
+        .iter()
+        .map(|(_, node, _)| start(node.clone()))
+        .collect();
+    let standby_task = start(standby.clone());
+    let unapproved_task = start(unapproved.clone());
+    let rules_path = project_transfer::RULES;
+    let assignments_path = project_transfer::ASSIGNMENTS;
+    let policy_path = "/api/server-membership/workspaces/live/voter-replacement";
+    let rules = json!({"workspace_id":"live","revision":0,"rules":{"mode":"local"}});
+    let (leader, rules) = tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            for (index, (dir, _, app)) in voters.iter().enumerate() {
+                let response = request(
+                    app,
+                    Method::PUT,
+                    rules_path,
+                    rules.clone(),
+                    Some(&dir.owner()),
+                )
+                .await;
+                if response.status() == StatusCode::OK {
+                    return (index, read(response).await);
+                }
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a majority elects the initial workspace leader");
+    let (leader_dir, leader_node, leader_app) = &voters[leader];
+    let leader_token = leader_dir.owner();
+    let returns = (leader + 1) % voters.len();
+    let missing = (leader + 2) % voters.len();
+    let missing_id = voters[missing].1.server_id();
+    let response = request(
+        leader_app,
+        Method::PUT,
+        assignments_path,
+        json!({
+            "workspace_id":"live","revision":0,"executors":{"send-chat":missing_id}
+        }),
+        Some(&leader_token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let initial_assignments = read(response).await;
+
+    server_membership::refresh(&standby).await;
+    for (_, member, _) in &voters {
+        server_membership::refresh(member).await;
+    }
+    let policy = json!({"revision":0,"offline_after_secs":10,"standby_ids":[standby_id]});
+    assert_eq!(
+        request(leader_app, Method::PUT, policy_path, policy.clone(), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = request(
+        leader_app,
+        Method::PUT,
+        policy_path,
+        policy,
+        Some(&leader_token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let authorized = read(response).await;
+    let standby_token = standby_dir.owner();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let response = request(
+                &standby_app,
+                Method::GET,
+                policy_path,
+                json!(null),
+                Some(&standby_token),
+            )
+            .await;
+            if response.status() == StatusCode::OK && read(response).await == authorized {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the designated standby follows the log while the full electorate is available");
+
+    for index in [returns, missing] {
+        tasks[index].0.cancel();
+        tasks[index].1.take().unwrap().await.unwrap();
+    }
+    // A synchronized standby cannot replace either voter when the old
+    // electorate is down to one of three.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let current = workspace_quorum::current_voters(leader_node).unwrap().1;
+    assert_eq!(current, bootstrap);
+    let current = workspace_quorum::current_voters(&standby).unwrap().1;
+    assert_eq!(current, bootstrap);
+    assert_eq!(request(leader_app, Method::PUT, rules_path, json!({
+        "workspace_id":"live","revision":rules["revision"],"rules":{"mode":"restricted","grants":[]}
+    }), Some(&leader_token)).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    isolated.store(true, Ordering::Release);
+    tasks[returns] = start(voters[returns].1.clone());
+    let latest =
+        tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                for index in [leader, returns] {
+                    let (dir, _, app) = &voters[index];
+                    let response = request(app, Method::PUT, assignments_path, json!({
+                    "workspace_id":"live","revision":initial_assignments["revision"],
+                    "executors":{"send-chat":missing_id,"moderate-chat":leader_node.server_id()}
+                }), Some(&dir.owner())).await;
+                    if response.status() == StatusCode::OK {
+                        return read(response).await;
+                    }
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("returning a current voter restores the old majority");
+
+    // Keep the majority available for longer than the configured offline
+    // interval. The authorized standby is behind, and the other server was
+    // never approved, so neither can be promoted.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(blocked.load(Ordering::Acquire));
+    for index in [leader, returns] {
+        assert_eq!(
+            workspace_quorum::current_voters(&voters[index].1)
+                .unwrap()
+                .1,
+            bootstrap
+        );
+    }
+    assert_eq!(
+        read(
+            request(
+                &standby_app,
+                Method::GET,
+                assignments_path,
+                json!(null),
+                Some(&standby_token)
+            )
+            .await
+        )
+        .await,
+        initial_assignments
+    );
+    isolated.store(false, Ordering::Release);
+
+    let mut expected = bootstrap.server_ids.clone();
+    expected.retain(|id| id != &missing_id);
+    expected.push(standby_id.clone());
+    expected.sort();
+    tokio::time::timeout(Duration::from_secs(22), async {
+        loop {
+            if [&voters[leader].1, &voters[returns].1, &standby]
+                .iter()
+                .all(|node| {
+                    workspace_quorum::current_voters(node).is_some_and(|(_, voters)| {
+                        voters.revision == bootstrap.revision + 1 && voters.server_ids == expected
+                    })
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("only the caught-up authorized standby replaces the missing voter");
+    assert_eq!(
+        read(
+            request(
+                &standby_app,
+                Method::GET,
+                assignments_path,
+                json!(null),
+                Some(&standby_token)
+            )
+            .await
+        )
+        .await,
+        latest
+    );
+    assert_eq!(
+        read(
+            request(
+                &standby_app,
+                Method::GET,
+                rules_path,
+                json!(null),
+                Some(&standby_token)
+            )
+            .await
+        )
+        .await,
+        rules
+    );
+    let policy = read(
+        request(
+            &standby_app,
+            Method::GET,
+            policy_path,
+            json!(null),
+            Some(&standby_token),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(policy["standby_ids"], json!([]));
+    assert_ne!(policy["revision"], authorized["revision"]);
+    assert!(!expected.contains(&unapproved.server_id()));
+
+    for (stop, task) in tasks.into_iter().chain([standby_task, unapproved_task]) {
+        stop.cancel();
+        if let Some(task) = task {
+            task.await.unwrap();
+        }
+    }
+    anchor_task.abort();
+}
+
+const JOINT_CRASH_CATALOG: &str = "ACHEFLOW_JOINT_CRASH_CATALOG";
+const JOINT_CRASH_ADDRESS: &str = "ACHEFLOW_JOINT_CRASH_ADDRESS";
+
+#[tokio::test]
+async fn directory_recovers_joint_configuration_after_leader_process_crash() {
+    use super::super::{
+        directory_quorum, registry::server_membership::directory_recovery::RecoveryPublication,
+    };
+    use crate::quorum::relay::VoteConfig;
+    use acheflow_media_api::server_membership::SetDirectoryVoters;
+    use openraft::type_config::alias::LogIdOf;
+    use openraft::vote::RaftLeaderId;
+    use std::collections::BTreeSet;
+    use tokio_util::sync::CancellationToken;
+
+    if let Some(path) = std::env::var_os(JOINT_CRASH_CATALOG) {
+        let address = std::env::var(JOINT_CRASH_ADDRESS).unwrap().parse().unwrap();
+        joint_crash_leader(std::path::Path::new(&path), address).await;
+        return;
+    }
+
+    let (issuer_dir, issuer, issuer_app) = node("issuer");
+    let (former_dir, former, former_app) = node("former-leader");
+    let (next_dir, next, next_app) = node("successor");
+    let (retired_dir, retired, _) = node("outgoing-voter");
+    let (learner_dir, learner, _) = node("incoming-voter");
+    let issuer_network = issuer_app.clone().layer(axum::middleware::from_fn(
+        |request: Request, next: axum::middleware::Next| async move {
+            let mut response = next.run(request).await;
+            response.headers_mut().insert(
+                axum::http::header::CONNECTION,
+                axum::http::HeaderValue::from_static("close"),
+            );
+            response
+        },
+    ));
+    let (issuer_url, issuer_http) = serve(issuer_network).await;
+    let former_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let former_addr = former_listener.local_addr().unwrap();
+    let former_url = format!("http://{former_addr}");
+    let (next_url, next_http) = serve(next_app.clone()).await;
+    let owner_token = issuer_dir.owner();
+    let owner = issuer.registry.authenticate(&owner_token, now()).unwrap();
+    let members = [
+        (&former, &former_dir),
+        (&next, &next_dir),
+        (&retired, &retired_dir),
+        (&learner, &learner_dir),
+    ];
+    for (member, dir) in members {
+        join(&issuer, &owner, &issuer_url, dir, member).await;
+    }
+    for (member, _) in members {
+        server_membership::refresh(member).await;
+    }
+
+    for (anchor, url) in [(&former, &former_url), (&next, &next_url)] {
+        issuer
+            .registry
+            .set_server_anchor(&owner, &anchor.server_id(), Some(url), now())
+            .unwrap();
+    }
+    let old: BTreeSet<_> = [former.server_id(), next.server_id(), retired.server_id()].into();
+    let target: BTreeSet<_> = [former.server_id(), next.server_id(), learner.server_id()].into();
+    let bootstrap = issuer
+        .registry
+        .set_directory_voters(
+            &owner,
+            SetDirectoryVoters {
+                expected_revision: 0,
+                server_ids: old.iter().cloned().collect(),
+            },
+            now(),
+        )
+        .unwrap();
+    assert!(
+        issuer
+            .registry
+            .prepare_directory_quorum()
+            .unwrap()
+            .is_none()
+    );
+    issuer
+        .registry
+        .admit_directory_learner(&owner, &learner.server_id(), now())
+        .unwrap();
+    for (member, _) in members {
+        server_membership::refresh(member).await;
+    }
+
+    let group = former.registry.prepare_directory_quorum().unwrap().unwrap();
+    let former_id = former.server_id();
+    let former_token = former_dir.owner();
+    let survivors = [
+        (&next, &next_dir),
+        (&retired, &retired_dir),
+        (&learner, &learner_dir),
+    ];
+    drop(former_app);
+    drop(former);
+    drop(former_listener);
+    let (_, test_module) = module_path!().split_once("::").unwrap();
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!(
+            "{test_module}::directory_recovers_joint_configuration_after_leader_process_crash"
+        ))
+        .arg("--nocapture")
+        .env(JOINT_CRASH_CATALOG, former_dir.path())
+        .env(JOINT_CRASH_ADDRESS, former_addr.to_string())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let (next_raft, next_relay) = directory_quorum::open(next.clone(), group.clone())
+        .await
+        .unwrap();
+    let (retired_raft, retired_relay) = directory_quorum::open(retired.clone(), group.clone())
+        .await
+        .unwrap();
+    let (learner_raft, learner_relay) = directory_quorum::open(learner.clone(), group.clone())
+        .await
+        .unwrap();
+    let surviving_rafts = [&next_raft, &retired_raft, &learner_raft];
+    for raft in surviving_rafts {
+        raft.runtime_config().elect(false);
+    }
+    let stop = CancellationToken::new();
+    let verify = async {
+        let wait = Some(Duration::from_secs(22));
+        let next_token = next.registry.upstream().unwrap().token;
+        let endpoint = format!(
+            "{former_url}{}",
+            server_membership::DIRECTORY_RECOVERY_CERTIFICATE_PATH
+        );
+        let wait_for_publication = async |sealed| {
+            tokio::time::timeout(Duration::from_secs(25), async {
+                loop {
+                    if let Ok(response) = next
+                        .membership_link
+                        .client
+                        .get(&endpoint)
+                        .bearer_auth(&next_token)
+                        .timeout(Duration::from_secs(2))
+                        .send()
+                        .await
+                        && response.status().is_success()
+                    {
+                        let publication = response.json::<RecoveryPublication>().await.unwrap();
+                        if publication.checkpoint.roster.directory_writes_sealed == sealed {
+                            break publication;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("the first leader publishes the expected recovery certificate")
+        };
+        let unsealed = wait_for_publication(false).await;
+        assert_eq!(
+            request(
+                &issuer_app,
+                Method::PUT,
+                server_membership::DIRECTORY_WRITE_SEAL_PATH,
+                json!(unsealed),
+                Some(&owner_token),
+            )
+            .await
+            .status(),
+            StatusCode::NO_CONTENT
+        );
+        for (member, _) in survivors {
+            server_membership::refresh(member).await;
+        }
+        let sealed = wait_for_publication(true).await;
+        issuer_http.abort();
+        let response = next
+            .membership_link
+            .client
+            .put(format!(
+                "{former_url}{}",
+                server_membership::DIRECTORY_CHANGE_PATH
+            ))
+            .bearer_auth(&former_token)
+            .header("x-acheflow-request", "1")
+            .json(&json!({"expected_revision": bootstrap.revision, "server_ids": target}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+        tokio::time::timeout(Duration::from_secs(18), async {
+            loop {
+                for (member, _) in survivors {
+                    server_membership::refresh(member).await;
+                }
+                if survivors.iter().all(|(member, dir)| {
+                    let owner = member.registry.authenticate(&dir.owner(), now()).unwrap();
+                    let roster = member.registry.server_roster(&owner, now()).unwrap();
+                    roster.directory_voter_history.is_empty()
+                        && roster.directory_voter_change.is_some()
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the surviving nodes learn the pending voter set");
+        std::fs::write(former_dir.path().with_file_name("append-joint"), []).unwrap();
+        let joint_path = former_dir.path().with_file_name("committed-joint");
+        let joint_log: LogIdOf<VoteConfig> = tokio::time::timeout(Duration::from_secs(18), async {
+            loop {
+                if let Ok(data) = std::fs::read(&joint_path)
+                    && let Ok(log) = serde_json::from_slice(&data)
+                {
+                    break log;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the former leader commits the joint entry and waits");
+
+        for raft in surviving_rafts {
+            raft.wait(wait)
+                .metrics(
+                    |metrics| {
+                        metrics.committed_membership_config.log_id().as_ref() == Some(&joint_log)
+                    },
+                    "the surviving peers commit joint membership before the crash",
+                )
+                .await
+                .unwrap();
+        }
+        child.kill().await.unwrap();
+        assert!(!child.wait().await.unwrap().success());
+
+        next_raft.runtime_config().elect(true);
+        next_raft
+            .wait(wait)
+            .current_leader(
+                next.server_id(),
+                "successor elected with the former leader offline",
+            )
+            .await
+            .unwrap();
+        let metrics = next_raft
+            .wait(wait)
+            .metrics(
+                |metrics| {
+                    metrics
+                        .committed_membership_config
+                        .get_joint_config()
+                        .as_slice()
+                        == [target.clone()]
+                },
+                "successor commits final membership with the former leader still offline",
+            )
+            .await
+            .unwrap();
+        let final_log = metrics
+            .committed_membership_config
+            .log_id()
+            .clone()
+            .unwrap();
+        assert!(final_log.index() > joint_log.index());
+        assert_eq!(final_log.committed_leader_id().node_id(), &next.server_id());
+        assert!(final_log.committed_leader_id().term() > sealed.readiness.term);
+        for raft in surviving_rafts {
+            raft.wait(wait)
+                .metrics(
+                    |metrics| {
+                        metrics.committed_membership_config.log_id().as_ref() == Some(&final_log)
+                    },
+                    "every survivor commits the successor's final membership",
+                )
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(16), async {
+            loop {
+                if let Some(publication) = next.directory_recovery.publication()
+                    && publication.readiness.term == final_log.committed_leader_id().term()
+                {
+                    assert!(
+                        publication
+                            .certificate
+                            .verifies(&publication.checkpoint, &publication.readiness)
+                    );
+                    assert!(
+                        publication
+                            .certificate
+                            .receipts
+                            .iter()
+                            .all(|receipt| receipt.voter != former_id)
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the new voters certify the successor while the former leader is offline");
+
+        let (reopened, restarted_app) = open(&former_dir, "former-leader");
+        assert_eq!(reopened.server_id(), former_id);
+        let owner = reopened
+            .registry
+            .authenticate(&former_token, now())
+            .unwrap();
+        let recovered = reopened.registry.server_roster(&owner, now()).unwrap();
+        assert!(recovered.directory_voter_history.is_empty());
+        assert!(recovered.directory_voter_change.is_some());
+        let (restarted_raft, restarted_relay) =
+            directory_quorum::open(reopened.clone(), group.clone())
+                .await
+                .unwrap();
+        restarted_raft
+            .wait(wait)
+            .metrics(
+                |metrics| metrics.committed_membership_config.log_id().as_ref() == Some(&joint_log),
+                "the former leader restores the durable joint entry before resuming transport",
+            )
+            .await
+            .unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(former_addr).unwrap();
+        let listener = socket.listen(16).unwrap();
+        let restarted_http =
+            tokio::spawn(async move { axum::serve(listener, restarted_app).await.unwrap() });
+        let converge = async {
+            restarted_raft
+                .wait(wait)
+                .metrics(
+                    |metrics| {
+                        metrics.committed_membership_config.log_id().as_ref() == Some(&final_log)
+                            && metrics.current_leader.as_ref() == Some(&next.server_id())
+                    },
+                    "the restarted former leader catches up from its joint configuration",
+                )
+                .await
+                .unwrap();
+            let members = [
+                (&reopened, &former_dir),
+                (&next, &next_dir),
+                (&retired, &retired_dir),
+                (&learner, &learner_dir),
+            ];
+            tokio::time::timeout(Duration::from_secs(18), async {
+                loop {
+                    for (member, _) in members {
+                        server_membership::refresh(member).await;
+                    }
+                    if members.iter().all(|(member, dir)| {
+                        let owner = member.registry.authenticate(&dir.owner(), now()).unwrap();
+                        let roster = member.registry.server_roster(&owner, now()).unwrap();
+                        roster.directory_voter_change.is_none()
+                            && roster.directory_voter_history.len() == 1
+                            && roster.directory_voter_history.last().is_some_and(|commit| {
+                                commit.log_index == final_log.index()
+                                    && commit.voters.revision == bootstrap.revision + 1
+                                    && commit.voters.server_ids.iter().eq(target.iter())
+                            })
+                            && member.registry.upstream().unwrap().recovery_route()
+                                == Some((next.server_id().as_str(), next_url.as_str()))
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect(
+                "every peer, including the restarted leader, sees the successor's final directory",
+            );
+            stop.cancel();
+            Ok::<_, std::io::Error>(())
+        };
+        tokio::try_join!(
+            converge,
+            directory_quorum::serve(&reopened, &group, &restarted_raft, &restarted_relay, &stop),
+        )
+        .unwrap();
+        restarted_raft.shutdown().await.unwrap();
+        restarted_http.abort();
+        Ok::<(), std::io::Error>(())
+    };
+    tokio::try_join!(
+        verify,
+        directory_quorum::serve(&next, &group, &next_raft, &next_relay, &stop),
+        directory_quorum::serve(&retired, &group, &retired_raft, &retired_relay, &stop),
+        directory_quorum::serve(&learner, &group, &learner_raft, &learner_relay, &stop),
+    )
+    .unwrap();
+    for raft in surviving_rafts {
+        raft.shutdown().await.unwrap();
+    }
+    next_http.abort();
+}
+
+async fn joint_crash_leader(path: &std::path::Path, address: std::net::SocketAddr) {
+    use super::super::directory_quorum;
+    use openraft::async_runtime::watch::WatchReceiver;
+    use openraft::membership::RaftMembership;
+    use openraft::vote::RaftLeaderId;
+    use openraft::{EntryPayload, Membership, Precondition};
+    use std::collections::{BTreeMap, BTreeSet};
+    use tokio_util::sync::CancellationToken;
+
+    let (access, app) = open_catalog(path, "former-leader");
+    let group = access.registry.prepare_directory_quorum().unwrap().unwrap();
+    let (raft, relay) = directory_quorum::open(access.clone(), group.clone())
+        .await
+        .unwrap();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind(address).unwrap();
+    let listener = socket.listen(16).unwrap();
+    let stop = CancellationToken::new();
+    let park_after_joint = async {
+        let wait = Some(Duration::from_secs(18));
+        raft.wait(wait)
+            .current_leader(access.server_id(), "initial leader")
+            .await
+            .unwrap();
+        raft.wait(wait)
+            .metrics(
+                |metrics| {
+                    metrics
+                        .last_applied
+                        .as_ref()
+                        .is_some_and(|log| log.committed_leader_id().term() == metrics.current_term)
+                },
+                "the first leader commits an entry in its own term",
+            )
+            .await
+            .unwrap();
+        let roster = access.registry.quorum_routing(&group).unwrap().0;
+        let learner_id = roster.directory_learners.keys().next().unwrap().clone();
+        let learner_node = group.active_learner(&roster, &learner_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                match raft
+                    .add_learner(learner_id.clone(), learner_node.clone(), true)
+                    .await
+                {
+                    Ok(_) => break,
+                    Err(openraft::error::RaftError::APIError(
+                        openraft::error::ClientWriteError::ForwardToLeader(_),
+                    )) => tokio::time::sleep(Duration::from_millis(100)).await,
+                    Err(error) => panic!("admitting the learner failed: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("the first leader admits and catches up the learner");
+
+        let target = loop {
+            server_membership::refresh(&access).await;
+            if path.with_file_name("append-joint").exists()
+                && let Some(view) = access
+                    .directory_recovery
+                    .publication()
+                    .and_then(|publication| publication.managed_roles)
+                && view.roles.pending_authorized()
+            {
+                break view
+                    .roles
+                    .network_voter_change
+                    .unwrap()
+                    .server_ids
+                    .into_iter()
+                    .collect::<BTreeSet<_>>();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let roster = access.registry.quorum_routing(&group).unwrap().0;
+        let old: BTreeSet<_> = group
+            .committed(&roster)
+            .unwrap()
+            .server_ids
+            .iter()
+            .cloned()
+            .collect();
+        let observed = raft
+            .metrics()
+            .borrow_watched()
+            .committed_membership_config
+            .clone();
+        let nodes: BTreeMap<_, _> = observed
+            .membership()
+            .nodes()
+            .map(|(id, node)| (id.clone(), node.clone()))
+            .collect();
+        let uniform = Membership::new(vec![target.clone()], nodes.clone()).unwrap();
+        assert!(
+            !observed
+                .membership()
+                .supports_direct_transition_to(&uniform)
+        );
+        let joint = Membership::new(vec![old.clone(), target.clone()], nodes).unwrap();
+        let joint_log = raft
+            .append_membership(
+                joint,
+                EntryPayload::Blank,
+                [Precondition::LastMembershipLogId {
+                    last_membership_log_id: observed.log_id().clone(),
+                }],
+            )
+            .await
+            .unwrap()
+            .log_id;
+
+        std::fs::write(
+            path.with_file_name("committed-joint"),
+            serde_json::to_vec(&joint_log).unwrap(),
+        )
+        .unwrap();
+        std::future::pending::<std::io::Result<()>>().await
+    };
+    tokio::try_join!(
+        park_after_joint,
+        directory_quorum::serve_with_reconciliation(
+            &access,
+            &group,
+            &raft,
+            &relay,
+            &stop,
+            std::future::pending()
+        ),
+        async { axum::serve(listener, app).await },
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn directory_voters_can_change_twice_through_joint_consensus() {
+    use super::super::{directory_quorum, quorum_relay};
+    use crate::quorum::{
+        GroupIdentity, LogStore,
+        relay::{VoteConfig, Voter},
+        replication::{Header, ReplicationKind, ReplicationPeer},
+    };
+    use acheflow_media_api::server_membership::SetDirectoryVoters;
+    use openraft::RaftLogReader;
+    use openraft::entry::RaftEntry;
+    use openraft::type_config::alias::VoteOf;
+    use tokio_util::sync::CancellationToken;
+
+    let (coord_dir, coordinator, coord_app) = node("live");
+    let (anchor_dir, anchor, anchor_app) = node("anchor");
+    let (peer_dir, learner, _) = node("moderation");
+    let (coord_url, coord_task) = serve(coord_app.clone()).await;
+    let (anchor_url, anchor_task) = serve(anchor_app).await;
+    let token = coord_dir.owner();
+    let owner = coordinator.registry.authenticate(&token, now()).unwrap();
+    join(&coordinator, &owner, &coord_url, &anchor_dir, &anchor).await;
+    join(&coordinator, &owner, &coord_url, &peer_dir, &learner).await;
+    coordinator
+        .registry
+        .set_server_anchor(&owner, &anchor.server_id(), Some(&anchor_url), now())
+        .unwrap();
+    coordinator
+        .registry
+        .set_directory_voters(
+            &owner,
+            SetDirectoryVoters {
+                expected_revision: 0,
+                server_ids: vec![coordinator.server_id()],
+            },
+            now(),
+        )
+        .unwrap();
+    let group = coordinator
+        .registry
+        .prepare_directory_quorum()
+        .unwrap()
+        .unwrap();
+    server_membership::refresh(&learner).await;
+    assert!(
+        learner
+            .registry
+            .prepare_directory_quorum()
+            .unwrap()
+            .is_none()
+    );
+    let path = format!(
+        "{}{}",
+        server_membership::DIRECTORY_LEARNERS_PATH,
+        learner.server_id()
+    );
+    assert_eq!(
+        request(&coord_app, Method::PUT, &path, json!(null), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
+    assert_eq!(
+        request(&coord_app, Method::PUT, &path, json!(null), Some(&token))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT,
+    );
+    server_membership::refresh(&anchor).await;
+    coordinator
+        .registry
+        .admit_directory_learner(&owner, &anchor.server_id(), now())
+        .unwrap();
+    server_membership::refresh(&anchor).await;
+    server_membership::refresh(&learner).await;
+    assert_eq!(
+        learner.registry.prepare_directory_quorum().unwrap(),
+        Some(group.clone())
+    );
+    assert_eq!(
+        learner.quorum_view(&group).unwrap().2.server_ids,
+        [coordinator.server_id()]
+    );
+
+    let (raft, relay) = directory_quorum::open(coordinator.clone(), group.clone())
+        .await
+        .unwrap();
+    let (follower, follower_relay) = directory_quorum::open(learner.clone(), group.clone())
+        .await
+        .unwrap();
+    let (lagging, lagging_relay) = directory_quorum::open(anchor.clone(), group.clone())
+        .await
+        .unwrap();
+    let start_lagging = tokio::sync::Notify::new();
+    let stop = CancellationToken::new();
+    let replication = async {
+        raft.wait(Some(Duration::from_secs(12)))
+            .current_leader(coordinator.server_id(), "initial voter")
+            .await
+            .unwrap();
+        let learner_id = learner.server_id();
+        let committed = raft
+            .wait(Some(Duration::from_secs(8)))
+            .metrics(
+                |metrics| metrics.membership_config.get_node(&learner_id).is_some(),
+                "admitted learner enters the committed membership",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            committed.membership_config.voter_ids().collect::<Vec<_>>(),
+            [coordinator.server_id()]
+        );
+        let index = tokio::time::timeout(
+            Duration::from_secs(8),
+            raft.client_write("directory event".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .log_id
+        .index();
+        follower
+            .wait(Some(Duration::from_secs(8)))
+            .applied_index_at_least(Some(index), "learner catches up through the anchor")
+            .await
+            .unwrap();
+
+        let forged = crate::quorum::relay::Packet {
+            group: group.clone(),
+            id: "77".repeat(16),
+            sender_id: learner_id.clone(),
+            recipient_id: coordinator.server_id(),
+            expires_at_ms: now() + 5000,
+            election: crate::quorum::relay::Election::Vote {
+                request: openraft::raft::VoteRequest::<VoteConfig>::new(
+                    VoteOf::<VoteConfig>::new(50, learner_id.clone()),
+                    None,
+                ),
+            },
+        };
+        let credential = learner.quorum_view(&group).unwrap().1.quorum_keys[&learner_id];
+        let proof = learner
+            .sign_quorum(&credential, &forged.signing_bytes().unwrap())
+            .unwrap();
+        let message = crate::quorum::relay::RelayRequest::Submit(crate::quorum::relay::Signed {
+            body: forged,
+            proof,
+        });
+        assert_eq!(
+            request(
+                &anchor.protect(anchor.routes()),
+                Method::POST,
+                quorum_relay::PATH,
+                serde_json::to_value(message).unwrap(),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN,
+        );
+        assert!(
+            learner
+                .seal_frame(
+                    Header {
+                        group: group.clone(),
+                        id: "88".repeat(16),
+                        sender_id: learner_id.clone(),
+                        recipient_id: coordinator.server_id(),
+                        kind: ReplicationKind::AppendEntries,
+                        expires_at_ms: now() + 5000,
+                    },
+                    b"learner cannot write"
+                )
+                .is_err()
+        );
+        let change = json!({"expected_revision":group.voters_revision,"server_ids":[learner_id]});
+        assert_eq!(
+            request(
+                &coord_app,
+                Method::PUT,
+                server_membership::DIRECTORY_CHANGE_PATH,
+                change.clone(),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED,
+        );
+        assert_eq!(
+            request(
+                &coord_app,
+                Method::PUT,
+                server_membership::DIRECTORY_CHANGE_PATH,
+                change,
+                Some(&token)
+            )
+            .await
+            .status(),
+            StatusCode::ACCEPTED,
+        );
+        server_membership::refresh(&anchor).await;
+        server_membership::refresh(&learner).await;
+        let final_members = follower
+            .wait(Some(Duration::from_secs(14)))
+            .metrics(
+                |metrics| {
+                    metrics
+                        .committed_membership_config
+                        .voter_ids()
+                        .collect::<Vec<_>>()
+                        == [learner_id.clone()]
+                },
+                "new configuration commits on the promoted learner",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            final_members
+                .committed_membership_config
+                .get_joint_config()
+                .len(),
+            1
+        );
+        follower
+            .wait(Some(Duration::from_secs(14)))
+            .current_leader(learner_id.clone(), "promoted voter becomes leader")
+            .await
+            .unwrap();
+        let new_index = tokio::time::timeout(
+            Duration::from_secs(8),
+            follower.client_write("after reconfiguration".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .log_id
+        .index();
+        raft.wait(Some(Duration::from_secs(8)))
+            .current_leader(learner_id, "retired voter follows the new leader")
+            .await
+            .unwrap();
+        let wait_for_publication = async |expected| {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let roster = coordinator.quorum_view(&group).unwrap().1;
+                    if roster.directory_voter_history.len() == expected {
+                        assert!(roster.directory_voter_change.is_none());
+                        return roster.directory_voter_history;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("committed membership is published by the directory")
+        };
+        let first = wait_for_publication(1).await;
+        assert_eq!(first[0].voters.server_ids, [learner.server_id()]);
+        server_membership::refresh(&anchor).await;
+        server_membership::refresh(&learner).await;
+        start_lagging.notify_one();
+        lagging
+            .wait(Some(Duration::from_secs(10)))
+            .applied_index_at_least(
+                Some(new_index),
+                "lagging learner catches up from promoted leader",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            request(
+                &coord_app,
+                Method::PUT,
+                server_membership::DIRECTORY_CHANGE_PATH,
+                json!({"expected_revision":first[0].voters.revision,"server_ids":[coordinator.server_id()]}),
+                Some(&token),
+            )
+            .await
+            .status(),
+            StatusCode::ACCEPTED,
+        );
+        server_membership::refresh(&anchor).await;
+        server_membership::refresh(&learner).await;
+        raft.wait(Some(Duration::from_secs(18)))
+            .current_leader(
+                coordinator.server_id(),
+                "retired voter returns and becomes leader",
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(8),
+            raft.client_write("after second reconfiguration".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let history = wait_for_publication(2).await;
+        assert!(history.starts_with(&first));
+        assert_eq!(history[1].voters.server_ids, [coordinator.server_id()]);
+        assert!(history[1].log_index > history[0].log_index);
+        stop.cancel();
+    };
+    let lagging_server = async {
+        start_lagging.notified().await;
+        directory_quorum::serve(&anchor, &group, &lagging, &lagging_relay, &stop).await
+    };
+    let (_, voter_result, learner_result, lagging_result) = tokio::join!(
+        replication,
+        directory_quorum::serve(&coordinator, &group, &raft, &relay, &stop),
+        directory_quorum::serve(&learner, &group, &follower, &follower_relay, &stop),
+        lagging_server,
+    );
+    voter_result.unwrap();
+    learner_result.unwrap();
+    lagging_result.unwrap();
+    lagging.shutdown().await.unwrap();
+    raft.shutdown().await.unwrap();
+    follower.shutdown().await.unwrap();
+    drop(follower);
+    let identity = GroupIdentity {
+        network_id: group.network_id.clone(),
+        workspace_id: None,
+        server_id: learner.server_id(),
+    };
+    let path = learner
+        .directory_quorum_root
+        .join(format!("{}.redb", identity.network_id));
+    let mut store = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match LogStore::<VoteConfig>::open(&path, &identity) {
+                Err(error)
+                    if matches!(
+                        error.get_ref().and_then(|error| error.downcast_ref()),
+                        Some(redb::DatabaseError::DatabaseAlreadyOpen)
+                    ) =>
+                {
+                    // Raft's replication workers can still hold readers after shutdown.
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                result => return result,
+            }
+        }
+    })
+    .await
+    .expect("replication workers released the directory store")
+    .unwrap();
+    let entries = store.try_get_log_entries(..).await.unwrap();
+    let joint: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| entry.get_membership())
+        .filter(|membership| membership.get_joint_config().as_slice().len() == 2)
+        .map(|membership| membership.get_joint_config().as_slice().to_vec())
+        .collect();
+    let first = BTreeSet::from([coordinator.server_id()]);
+    let second = BTreeSet::from([learner.server_id()]);
+    assert_eq!(
+        joint,
+        [vec![first.clone(), second.clone()], vec![second, first]]
+    );
+    coord_task.abort();
+    anchor_task.abort();
+}
+
+async fn check_directory_elections(partition: bool) {
+    use super::super::directory_quorum::{self, DirectoryRaft};
+    use super::super::quorum_relay::{PATH as ELECTION_PATH, REPLICATION_PATH};
+    use acheflow_media_api::server_membership::{SetDirectoryVoters, SetWorkspaceVoters};
+    use openraft::async_runtime::watch::WatchReceiver;
+    use openraft::{Instant, ServerState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_util::sync::CancellationToken;
+
+    type Node = (
+        DirectoryRaft,
+        CancellationToken,
+        JoinHandle<std::io::Result<()>>,
+    );
+    let (coord_dir, coordinator, coord_app) = node("coordinator");
+    let (anchor_dir, anchor, anchor_app) = node("anchor");
+    let voters = [node("live"), node("moderation"), node("relay")];
+    let (coord_url, coord_task) = serve(coord_app).await;
+    let isolated_voter = Arc::new(std::sync::RwLock::new(None::<String>));
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let anchor_app = anchor_app.layer(axum::middleware::from_fn({
+        let isolated_voter = isolated_voter.clone();
+        let blocked = blocked.clone();
+        move |request: Request, next: axum::middleware::Next| {
+            let isolated = isolated_voter.read().unwrap().clone();
+            let blocked = blocked.clone();
+            async move {
+                if let Some(isolated) = isolated
+                    && matches!(request.uri().path(), ELECTION_PATH | REPLICATION_PATH)
+                {
+                    let (parts, body) = request.into_parts();
+                    let bytes = axum::body::to_bytes(body, 256 * 1024).await.unwrap();
+                    let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+                    let message = &envelope["message"];
+                    let route = message.get("header").unwrap_or(&message["body"]);
+                    assert!(route["recipient_id"].is_string());
+                    // Cut both directions at the anchor while all Raft processes keep running.
+                    if route["sender_id"] == isolated || route["recipient_id"] == isolated {
+                        blocked.fetch_add(1, Ordering::Relaxed);
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    return next
+                        .run(Request::from_parts(parts, Body::from(bytes)))
+                        .await;
+                }
+                next.run(request).await
+            }
+        }
+    }));
+    let (anchor_url, anchor_task) = serve(anchor_app).await;
+    let owner = coordinator
+        .registry
+        .authenticate(&coord_dir.owner(), now())
+        .unwrap();
+    join(&coordinator, &owner, &coord_url, &anchor_dir, &anchor).await;
+    server_membership::refresh(&anchor).await;
+    for (dir, access, _) in &voters {
+        join(&coordinator, &owner, &coord_url, dir, access).await;
+        server_membership::refresh(access).await;
+    }
+    coordinator
+        .registry
+        .set_server_anchor(&owner, &anchor.server_id(), Some(&anchor_url), now())
+        .unwrap();
+    let config = coordinator
+        .registry
+        .set_directory_voters(
+            &owner,
+            SetDirectoryVoters {
+                expected_revision: 0,
+                server_ids: voters
+                    .iter()
+                    .map(|(_, access, _)| access.server_id())
+                    .collect(),
+            },
+            now(),
+        )
+        .unwrap();
+    let shutdown = CancellationToken::new();
+    let coordinator_quorum =
+        tokio::spawn(coordinator.clone().sync_directory_quorum(shutdown.clone()));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !coordinator
+            .registry
+            .server_roster(&owner, now())
+            .unwrap()
+            .directory_quorum_active
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let alternate = SetDirectoryVoters {
+        expected_revision: config.revision,
+        server_ids: vec![voters[0].1.server_id()],
+    };
+    assert_eq!(
+        coordinator
+            .registry
+            .set_directory_voters(&owner, alternate, now())
+            .unwrap_err()
+            .status(),
+        409
+    );
+    server_membership::refresh(&anchor).await;
+    for (_, access, _) in &voters {
+        server_membership::refresh(access).await;
+    }
+    let expected_roster = coordinator.registry.server_roster(&owner, now()).unwrap();
+
+    shutdown.cancel();
+    coordinator_quorum.await.unwrap();
+    let start = async |index: usize| {
+        let access = voters[index].1.clone();
+        let group = access.registry.prepare_directory_quorum().unwrap().unwrap();
+        assert_eq!(group.voters_revision, config.revision);
+        let (raft, relay) = directory_quorum::open(access.clone(), group.clone())
+            .await
+            .unwrap();
+        let stop = CancellationToken::new();
+        let task = tokio::spawn({
+            let raft = raft.clone();
+            let stop = stop.clone();
+            async move { directory_quorum::serve(&access, &group, &raft, &relay, &stop).await }
+        });
+        (raft, stop, task)
+    };
+    let mut group_nodes = Vec::new();
+    for index in 0..voters.len() {
+        group_nodes.push(Some(start(index).await));
+    }
+    let wait_for_leader = async |nodes: &[Option<Node>], isolated: Option<usize>, stage: &str| {
+        tokio::time::timeout(Duration::from_secs(18), async {
+            loop {
+                for (index, node) in nodes.iter().enumerate() {
+                    if Some(index) != isolated
+                        && let Some((raft, _, _)) = node
+                    {
+                        let metrics = raft.metrics();
+                        let metrics = metrics.borrow_watched();
+                        if metrics.state == ServerState::Leader
+                            && metrics
+                                .last_quorum_acked
+                                .as_ref()
+                                .is_some_and(|ack| ack.elapsed() < Duration::from_millis(1500))
+                        {
+                            return index;
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            let states: Vec<_> = nodes
+                .iter()
+                .flatten()
+                .map(|(raft, _, task)| {
+                    let metrics = raft.metrics();
+                    let metrics = metrics.borrow_watched();
+                    (
+                        metrics.state,
+                        metrics.current_term,
+                        metrics.last_log_index,
+                        task.is_finished(),
+                    )
+                })
+                .collect();
+            panic!(
+                "No leader confirmed by a majority: {stage}, states={states:?}, blocked={}",
+                blocked.load(Ordering::Relaxed)
+            )
+        })
+    };
+    let stop_node = async |node: Node| {
+        let (raft, stop, task) = node;
+        stop.cancel();
+        task.await.unwrap().unwrap();
+        raft.shutdown().await.unwrap();
+    };
+    let write = async |node: &Node, value: &str| {
+        tokio::time::timeout(
+            Duration::from_secs(8),
+            node.0.client_write(value.to_owned()),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("Write timed out: {value}"))
+        .unwrap_or_else(|error| panic!("Write failed for {value}: {error}"))
+        .log_id
+        .index()
+    };
+
+    let original = wait_for_leader(&group_nodes, None, "initial election").await;
+    let read_checkpoint = async |raft: &DirectoryRaft| {
+        raft.with_state_machine(|machine| Box::pin(machine.applied()))
+            .await
+            .unwrap()
+            .checkpoint()
+            .cloned()
+    };
+    let original_raft = &group_nodes[original].as_ref().unwrap().0;
+    let initial_checkpoint = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(checkpoint) = read_checkpoint(original_raft).await {
+                break checkpoint;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("elected leader writes the directory checkpoint");
+    assert_eq!(initial_checkpoint.roster, expected_roster);
+    assert!(
+        initial_checkpoint
+            .roster
+            .directory_credentials_digest
+            .is_some()
+    );
+    let workspace = "failover-workspace";
+    let workspace_voters = coordinator
+        .registry
+        .set_workspace_voters(
+            &owner,
+            workspace,
+            Some(workspace),
+            SetWorkspaceVoters {
+                expected_revision: 0,
+                server_ids: vec![coordinator.server_id()],
+            },
+            now(),
+        )
+        .unwrap();
+    // Refresh only the leader. Its peers must get the change from the log.
+    server_membership::refresh(&voters[original].1).await;
+    let checkpoint = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(checkpoint) = read_checkpoint(original_raft).await
+                && checkpoint.workspace_voters.get(workspace) == Some(&workspace_voters)
+            {
+                break checkpoint;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("workspace voter changes are committed at the same roster revision");
+    assert_eq!(checkpoint.roster, initial_checkpoint.roster);
+    coord_task.abort();
+    let _ = coord_task.await;
+    let before_loss = write(
+        group_nodes[original].as_ref().unwrap(),
+        "before leader loss",
+    )
+    .await;
+    if partition {
+        *isolated_voter.write().unwrap() = Some(voters[original].1.server_id());
+        let minority = &group_nodes[original].as_ref().unwrap().0;
+        let minority_write = tokio::time::timeout(
+            Duration::from_secs(3),
+            minority.client_write("isolated leader".into()),
+        );
+        let majority_write = async {
+            let replacement = wait_for_leader(&group_nodes, Some(original), "live partition").await;
+            assert_ne!(replacement, original);
+            write(
+                group_nodes[replacement].as_ref().unwrap(),
+                "majority during partition",
+            )
+            .await
+        };
+        let (minority_write, majority_at) = tokio::join!(minority_write, majority_write);
+        assert!(!matches!(minority_write, Ok(Ok(_))));
+        assert!(majority_at > before_loss);
+        assert!(blocked.load(Ordering::Relaxed) > 0);
+        assert_eq!(
+            minority
+                .with_raft_state(|state| state.local_committed().map(|log| log.index()))
+                .await
+                .unwrap(),
+            Some(before_loss),
+        );
+        *isolated_voter.write().unwrap() = None;
+        minority
+            .wait(Some(Duration::from_secs(10)))
+            .applied_index_at_least(Some(majority_at), "isolated voter catches up after healing")
+            .await
+            .unwrap();
+    } else {
+        stop_node(group_nodes[original].take().unwrap()).await;
+        let replacement = wait_for_leader(&group_nodes, None, "leader stopped").await;
+        assert_ne!(replacement, original);
+        let promoted_at = write(
+            group_nodes[replacement].as_ref().unwrap(),
+            "after leader loss",
+        )
+        .await;
+
+        assert_eq!(
+            read_checkpoint(&group_nodes[replacement].as_ref().unwrap().0).await,
+            Some(checkpoint.clone()),
+            "replacement leader recovers the committed registry with its issuer offline",
+        );
+        let follower = (0..voters.len())
+            .find(|&index| index != replacement && index != original)
+            .unwrap();
+        stop_node(group_nodes[follower].take().unwrap()).await;
+        let survivor = &group_nodes[replacement].as_ref().unwrap().0;
+        let isolated = tokio::time::timeout(
+            Duration::from_secs(3),
+            survivor.client_write("without majority".into()),
+        )
+        .await;
+        assert!(!matches!(isolated, Ok(Ok(_))));
+        assert_eq!(
+            survivor
+                .with_raft_state(|state| state.local_committed().map(|log| log.index()))
+                .await
+                .unwrap(),
+            Some(promoted_at),
+        );
+
+        group_nodes[original] = Some(start(original).await);
+        let leader = wait_for_leader(&group_nodes, None, "quorum restored").await;
+        let restored_at = write(group_nodes[leader].as_ref().unwrap(), "majority restored").await;
+        group_nodes[follower] = Some(start(follower).await);
+        for (raft, _, _) in group_nodes.iter().flatten() {
+            raft.wait(Some(Duration::from_secs(10)))
+                .applied_index_at_least(Some(restored_at), "restarted voter catches up")
+                .await
+                .unwrap();
+            assert_eq!(read_checkpoint(raft).await.as_ref(), Some(&checkpoint));
+        }
+    }
+    for (raft, stop, task) in group_nodes.into_iter().flatten() {
+        stop.cancel();
+        task.await.unwrap().unwrap();
+        raft.shutdown().await.unwrap();
+    }
+    anchor_task.abort();
+}
+
+async fn check_relayed_raft_replication(workspace: Option<&str>) {
+    use crate::quorum::{
+        GroupIdentity, LogStore, ReplicatedState,
+        relay::{ElectionRelay, QuorumGroup, QuorumNode, RelayNetworkFactory, VoteConfig, Voter},
+    };
+    use acheflow_media_api::server_membership::{SetDirectoryVoters, SetWorkspaceVoters};
+    use openraft::entry::RaftEntry;
+    use openraft::network::{NetAppend, NetSnapshot, NetVote, RPCOption};
+    use openraft::raft::{AppendEntriesRequest, AppendError, VoteRequest};
+    use openraft::storage::{
+        RaftLogStorage, RaftLogStorageExt, RaftSnapshotBuilder, RaftStateMachine,
+    };
+    use openraft::testing::log_id;
+    use openraft::type_config::alias::{EntryOf, SnapshotOf, VoteOf};
+    use openraft::{Config, EntryPayload, Raft, RaftLogReader};
+    use std::{future::pending, io::Cursor};
+    use tokio_util::sync::CancellationToken;
+
+    #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+    struct ApplicationState(Vec<String>);
+
+    impl ReplicatedState<VoteConfig> for ApplicationState {
+        fn apply(&mut self, entry: &EntryOf<VoteConfig>) {
+            if let EntryPayload::Normal(value) = &entry.payload {
+                self.0.push(value.clone());
+            }
         }
     }
 
-    const WORKSPACE: &str = "live-workspace";
     let (coord_dir, coordinator, coord_app) = node("directory");
     let (anchor_dir, anchor, anchor_app) = node("anchor-workspace");
-    let (sender_dir, sender, _) = node(WORKSPACE);
-    let (receiver_dir, receiver, _) = node(WORKSPACE);
+    let (sender_dir, sender, _) = node(workspace.unwrap_or("sender-workspace"));
+    let (receiver_dir, receiver, _) = node(workspace.unwrap_or("receiver-workspace"));
+    if workspace.is_none() {
+        *receiver.host.runtime.workspace.write().unwrap() = None;
+    }
     let (coord_url, coord_task) = serve(coord_app).await;
     let (anchor_url, anchor_task) = serve(anchor_app).await;
     let owner = coordinator
@@ -2039,11 +6042,10 @@ async fn openraft_processes_relayed_pre_vote_and_durably_grants_vote() {
         .set_server_anchor(&owner, &anchor.server_id(), Some(&anchor_url), now())
         .unwrap();
     let member_ids = vec![sender.server_id(), receiver.server_id()];
-    let voters = coordinator
-        .registry
-        .set_workspace_voters(
+    let voters = if let Some(workspace) = workspace {
+        coordinator.registry.set_workspace_voters(
             &owner,
-            WORKSPACE,
+            workspace,
             None,
             SetWorkspaceVoters {
                 expected_revision: 0,
@@ -2051,52 +6053,92 @@ async fn openraft_processes_relayed_pre_vote_and_durably_grants_vote() {
             },
             now(),
         )
-        .unwrap();
+    } else {
+        coordinator.registry.set_directory_voters(
+            &owner,
+            SetDirectoryVoters {
+                expected_revision: 0,
+                server_ids: member_ids.clone(),
+            },
+            now(),
+        )
+    }
+    .unwrap();
     for member in [&anchor, &sender, &receiver] {
         server_membership::refresh(member).await;
     }
     coord_task.abort();
     let _ = coord_task.await;
-    let group = WorkspaceGroup {
+    let group = QuorumGroup {
         network_id: coordinator.server_id(),
-        workspace_id: WORKSPACE.into(),
+        workspace_id: workspace.map(str::to_owned),
         voters_revision: voters.revision,
     };
+    let serving_sender = ElectionRelay::new(sender.clone(), group.clone()).unwrap();
+    let serving_receiver = ElectionRelay::new(receiver.clone(), group.clone()).unwrap();
     let directory = tempfile::tempdir().unwrap();
-    let start = async |server: String, configured: Vec<String>, workspace: &str| {
+    let (_, roster, _) = sender.quorum_view(&group).unwrap();
+    let start = async |server: String,
+                       configured: Vec<String>,
+                       workspace: Option<&str>,
+                       wrong_agreement: Option<bool>| {
         let identity = GroupIdentity {
             network_id: group.network_id.clone(),
-            workspace_id: Some(workspace.into()),
+            workspace_id: workspace.map(str::to_owned),
             server_id: server.clone(),
         };
-        let path = directory
-            .path()
-            .join(format!("{server}-{workspace}-{}.redb", configured.len()));
+        let path = directory.path().join(format!(
+            "{server}-{workspace:?}-{}-{wrong_agreement:?}.redb",
+            configured.len()
+        ));
         let mut store = LogStore::<VoteConfig>::create(&path, &identity).unwrap();
-        let initial = membership_ent::<VoteConfig>(
-            0,
-            sender.server_id(),
-            0,
-            vec![configured.into_iter().collect()],
+        let nodes: BTreeMap<_, _> = configured
+            .into_iter()
+            .map(|id| {
+                let mut node = QuorumNode::from_roster(&roster, &id).unwrap();
+                if id == sender.server_id() {
+                    match wrong_agreement {
+                        Some(false) => node.signing_key[0] ^= 1,
+                        Some(true) => node.agreement_key[0] ^= 1,
+                        None => {}
+                    }
+                }
+                (id, node)
+            })
+            .collect();
+        let initial = EntryOf::<VoteConfig>::new_membership(
+            log_id::<VoteConfig>(0, sender.server_id(), 0),
+            openraft::Membership::from(nodes),
         );
         let log_id = initial.log_id();
         store.blocking_append([initial]).await.unwrap();
         store.save_committed(Some(log_id.clone())).await.unwrap();
-        let machine = store.state_machine(NoApplicationState).await.unwrap();
+        let machine = store
+            .state_machine(ApplicationState::default())
+            .await
+            .unwrap();
         let config = Arc::new(Config {
             enable_elect: false,
             ..Config::default()
         });
-        let raft = Raft::new(server, config, NoReplication, store, machine)
+        let relay = if server == sender.server_id() {
+            serving_sender.clone()
+        } else {
+            serving_receiver.clone()
+        };
+        let raft = Raft::new(server, config, RelayNetworkFactory(relay), store, machine)
             .await
             .unwrap();
         (raft, identity, path, log_id)
     };
-    let serving_sender = ElectionRelay::new(sender.clone(), group.clone()).unwrap();
-    let serving_receiver = ElectionRelay::new(receiver.clone(), group.clone()).unwrap();
     let stop = CancellationToken::new();
+    let wrong_scope = if workspace.is_some() {
+        None
+    } else {
+        Some("other-workspace")
+    };
     let (wrong_raft, _, _, _) =
-        start(receiver.server_id(), member_ids.clone(), "other-workspace").await;
+        start(receiver.server_id(), member_ids.clone(), wrong_scope, None).await;
     assert_eq!(
         tokio::time::timeout(
             Duration::from_secs(2),
@@ -2109,8 +6151,13 @@ async fn openraft_processes_relayed_pre_vote_and_durably_grants_vote() {
         std::io::ErrorKind::InvalidInput
     );
     wrong_raft.shutdown().await.unwrap();
-    let (wrong_voters, _, _, _) =
-        start(receiver.server_id(), vec![receiver.server_id()], WORKSPACE).await;
+    let (wrong_voters, _, _, _) = start(
+        receiver.server_id(),
+        vec![receiver.server_id()],
+        workspace,
+        None,
+    )
+    .await;
     assert_eq!(
         tokio::time::timeout(
             Duration::from_secs(2),
@@ -2123,9 +6170,31 @@ async fn openraft_processes_relayed_pre_vote_and_durably_grants_vote() {
         std::io::ErrorKind::PermissionDenied
     );
     wrong_voters.shutdown().await.unwrap();
-    let (raft_sender, _, _, _) = start(sender.server_id(), member_ids.clone(), WORKSPACE).await;
+    for wrong_agreement in [false, true] {
+        let (wrong_keys, _, _, _) = start(
+            receiver.server_id(),
+            member_ids.clone(),
+            workspace,
+            Some(wrong_agreement),
+        )
+        .await;
+        assert_eq!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                serving_receiver.run(&wrong_keys, &stop)
+            )
+            .await
+            .unwrap()
+            .unwrap_err()
+            .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        wrong_keys.shutdown().await.unwrap();
+    }
+    let (raft_sender, _, _, _) =
+        start(sender.server_id(), member_ids.clone(), workspace, None).await;
     let (raft_receiver, identity, path, log_id) =
-        start(receiver.server_id(), member_ids, WORKSPACE).await;
+        start(receiver.server_id(), member_ids, workspace, None).await;
     let before = raft_receiver
         .with_raft_state(|state| state.vote_ref().clone())
         .await
@@ -2153,7 +6222,7 @@ async fn openraft_processes_relayed_pre_vote_and_durably_grants_vote() {
         assert_eq!(actual.vote, ballot);
         let old_vote = VoteRequest::<VoteConfig>::new(
             VoteOf::<VoteConfig>::new(6, sender.server_id()),
-            Some(log_id),
+            Some(log_id.clone()),
         );
         assert!(
             !NetVote::vote(&mut network, old_vote, deadline)
@@ -2161,10 +6230,139 @@ async fn openraft_processes_relayed_pre_vote_and_durably_grants_vote() {
                 .unwrap()
                 .vote_granted
         );
+        let committed = VoteOf::<VoteConfig>::new_committed(7, sender.server_id());
+        let index_one = openraft::testing::log_id::<VoteConfig>(7, sender.server_id(), 1);
+        let index_two = openraft::testing::log_id::<VoteConfig>(7, sender.server_id(), 2);
+        let value = "replicated-value".repeat(9000);
+        let entry = EntryOf::<VoteConfig>::new_normal(index_one.clone(), value.clone());
+        let append = AppendEntriesRequest::<VoteConfig> {
+            vote: committed.clone(),
+            prev_log_id: Some(log_id.clone()),
+            entries: vec![entry.clone()],
+            leader_commit: Some(index_one.clone()),
+        };
+        let deadline = RPCOption::new(Duration::from_secs(8));
+        let mut wrong_sender = serving_receiver.link(sender.server_id());
+        assert!(
+            NetAppend::append_entries(&mut wrong_sender, append.clone(), deadline.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            NetAppend::append_entries(&mut network, append, deadline.clone())
+                .await
+                .unwrap(),
+            Ok(Some(index_one.clone()))
+        );
+        raft_receiver
+            .wait(Some(Duration::from_secs(4)))
+            .applied_index(Some(1), "relayed append")
+            .await
+            .unwrap();
+        let stale = AppendEntriesRequest::<VoteConfig> {
+            vote: VoteOf::<VoteConfig>::new_committed(6, sender.server_id()),
+            prev_log_id: Some(log_id.clone()),
+            entries: Vec::new(),
+            leader_commit: None,
+        };
+        assert_eq!(
+            NetAppend::append_entries(&mut network, stale, deadline.clone())
+                .await
+                .unwrap(),
+            Err(AppendError::HigherVote(committed.clone()))
+        );
+        let conflict = AppendEntriesRequest::<VoteConfig> {
+            vote: committed.clone(),
+            prev_log_id: Some(index_two.clone()),
+            entries: Vec::new(),
+            leader_commit: None,
+        };
+        assert!(matches!(
+            NetAppend::append_entries(&mut network, conflict, deadline.clone()).await.unwrap(),
+            Err(AppendError::Conflict { log_id, .. }) if log_id == index_two
+        ));
+
+        let snapshot_store = LogStore::<VoteConfig>::create(
+            &directory.path().join("snapshot-source.redb"),
+            &GroupIdentity {
+                server_id: sender.server_id(),
+                ..identity.clone()
+            },
+        )
+        .unwrap();
+        let mut machine = snapshot_store
+            .state_machine(ApplicationState::default())
+            .await
+            .unwrap();
+        let nodes: BTreeMap<_, _> = [sender.server_id(), receiver.server_id()]
+            .into_iter()
+            .map(|id| {
+                let node = QuorumNode::from_roster(&roster, &id).unwrap();
+                (id, node)
+            })
+            .collect();
+        let entries = [
+            EntryOf::<VoteConfig>::new_membership(log_id, openraft::Membership::from(nodes)),
+            entry,
+            EntryOf::<VoteConfig>::new_normal(index_two.clone(), "snapshot-tail".into()),
+        ];
+        machine
+            .apply(futures_util::stream::iter(
+                entries.map(|entry| Ok((entry, None))),
+            ))
+            .await
+            .unwrap();
+        let snapshot = machine
+            .get_snapshot_builder()
+            .await
+            .build_snapshot()
+            .await
+            .unwrap();
+        assert!(
+            snapshot.snapshot.get_ref().len() > crate::quorum::replication::MAX_REPLICATION_BYTES
+        );
+        let mut foreign: Value = serde_json::from_slice(snapshot.snapshot.get_ref()).unwrap();
+        foreign["workspace_id"] = json!("foreign-workspace");
+        let foreign = SnapshotOf::<VoteConfig, _> {
+            meta: snapshot.meta.clone(),
+            snapshot: Cursor::new(serde_json::to_vec(&foreign).unwrap()),
+        };
+        assert!(
+            NetSnapshot::<VoteConfig>::full_snapshot(
+                &mut network,
+                committed.clone(),
+                foreign,
+                pending(),
+                deadline.clone()
+            )
+            .await
+            .is_err()
+        );
+        raft_receiver
+            .wait(Some(Duration::from_secs(2)))
+            .applied_index(Some(1), "foreign snapshot rejected")
+            .await
+            .unwrap();
+
+        let reply = NetSnapshot::<VoteConfig>::full_snapshot(
+            &mut network,
+            committed.clone(),
+            snapshot,
+            pending(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.vote, committed);
+        raft_receiver
+            .wait(Some(Duration::from_secs(4)))
+            .applied_index(Some(2), "snapshot installed")
+            .await
+            .unwrap();
         stop.cancel();
-        ballot
+        (committed, value)
     };
-    let (ballot, left, right) = tokio::join!(
+    let ((ballot, value), left, right) = tokio::join!(
         exchange,
         serving_sender.run(&raft_sender, &stop),
         serving_receiver.run(&raft_receiver, &stop)
@@ -2187,13 +6385,18 @@ async fn openraft_processes_relayed_pre_vote_and_durably_grants_vote() {
     drop(raft_receiver);
     let mut store = LogStore::<VoteConfig>::open(&path, &identity).unwrap();
     assert_eq!(store.read_vote().await.unwrap(), Some(ballot));
+    let machine = store
+        .state_machine(ApplicationState::default())
+        .await
+        .unwrap();
+    assert_eq!(machine.applied().await.0, [value, "snapshot-tail".into()]);
     anchor_task.abort();
 }
 
 #[tokio::test]
 async fn replication_frames_require_the_pinned_recipient_and_workspace_after_restart() {
     use crate::quorum::{
-        relay::{Client, MESSAGE_TTL_MS, Poll, Signed, WorkspaceGroup},
+        relay::{Client, MESSAGE_TTL_MS, Poll, QuorumGroup, Signed},
         replication::{
             Header, MAX_REPLICATION_BYTES, ReplicationKind, ReplicationPeer, ReplicationPoll,
             ReplicationRequest, SealedFrame,
@@ -2242,9 +6445,9 @@ async fn replication_frames_require_the_pinned_recipient_and_workspace_after_res
     for member in [&anchor, &sender, &receiver, &other] {
         server_membership::refresh(member).await;
     }
-    let group = WorkspaceGroup {
+    let group = QuorumGroup {
         network_id: coordinator.server_id(),
-        workspace_id: WORKSPACE.into(),
+        workspace_id: Some(WORKSPACE.into()),
         voters_revision: voters.revision,
     };
     let current = sender.registry.upstream().unwrap().roster.unwrap();
@@ -2299,7 +6502,7 @@ async fn replication_frames_require_the_pinned_recipient_and_workspace_after_res
     tampered.header.recipient_id = other.server_id();
     assert!(other.open_frame(&group, &tampered).is_err());
     let mut foreign_group = group.clone();
-    foreign_group.workspace_id = "foreign-workspace".into();
+    foreign_group.workspace_id = Some("foreign-workspace".into());
     assert!(receiver.open_frame(&foreign_group, &frame).is_err());
 
     let mut snapshot = header;

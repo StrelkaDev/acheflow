@@ -105,6 +105,7 @@ async fn call_inner(
     server_provider: Option<&str>,
     device_grant: Option<&crate::access::DeviceGrant>,
 ) -> Result<Value, String> {
+    use acheflow_media_api::access::Permission as P;
     let _command = host.command_lock.lock().await;
     let _report_control = if server_provider.is_none()
         && matches!(&request, ExecutorRequest::Report { .. })
@@ -113,23 +114,35 @@ async fn call_inner(
     } else {
         None
     };
-    if let Some(grant) = device_grant {
-        use acheflow_media_api::access::Permission as P;
+    let device = if let Some(grant) = device_grant {
         let actor = grant.current().ok_or("forbidden: device session expired")?;
         if !actor.allows(P::ExtensionsRun) {
             return Err("forbidden: executor access is no longer granted".into());
         }
-        let uses_chat_send = match &request {
-            ExecutorRequest::Register { registration } => registration
-                .connections
-                .iter()
-                .any(|c| c.capabilities.contains(&Capability::ChatSend)),
-            ExecutorRequest::Claim { .. } | ExecutorRequest::Report { .. } => true,
-            _ => false,
-        };
-        if uses_chat_send && !actor.allows(P::ServerChatSend) {
-            return Err("forbidden: device cannot send chat".into());
-        }
+        Some(actor)
+    } else {
+        None
+    };
+    let allows = |capability| device.as_ref().is_none_or(|actor| match capability {
+        Capability::InteractionTrigger => actor.allows(P::InteractiveManage),
+        Capability::ChatSend | Capability::ChatDelete | Capability::UserTimeout => actor.allows(P::ServerChatSend),
+        _ => true,
+    });
+    if matches!(&request, ExecutorRequest::Claim { .. } | ExecutorRequest::Report { .. })
+        && !allows(Capability::ChatSend)
+        && !allows(Capability::InteractionTrigger)
+    {
+        return Err("forbidden: device cannot send chat".into());
+    }
+    if let ExecutorRequest::Register { registration } = &request
+        && let Some(capability) = registration.connections.iter()
+            .flat_map(|connection| &connection.capabilities).find(|capability| !allows(**capability))
+    {
+        return Err(if *capability == Capability::InteractionTrigger {
+            "forbidden: device cannot execute interactions"
+        } else {
+            "forbidden: device cannot send chat"
+        }.into());
     }
     if server_provider.is_none() && actor.token.is_empty() {
         match &request {
@@ -235,7 +248,7 @@ async fn call_inner(
             host.client_execution
                 .lock()
                 .unwrap()
-                .claim(workspace, &actor.id, generation, limit, now)?
+                .claim_allowed(workspace, &actor.id, generation, limit, now, allows)?
         )),
         ExecutorRequest::Report {
             generation,
@@ -246,9 +259,13 @@ async fn call_inner(
             } else {
                 None
             };
-            host.client_execution
-                .lock()
-                .unwrap()
+            let mut registry = host.client_execution.lock().unwrap();
+            if device.is_some() && registry.instruction(workspace, &receipt.instruction_id, now)
+                .is_some_and(|instruction| !allows(instruction.action.capability()))
+            {
+                return Err("forbidden: device no longer has permission for this instruction".into());
+            }
+            registry
                 .report_with(workspace, &actor.id, generation, receipt, now, |instruction, receipt| {
                     if let Some(access) = &access {
                         access.stage_project_event(workspace, EventInput {
@@ -263,6 +280,7 @@ async fn call_inner(
                     }
                     Ok(())
                 })?;
+            drop(registry);
             host.snapshot(0, 1);
             Ok(json!({"ok":true}))
         }
@@ -410,7 +428,7 @@ pub fn refresh(
             let mut registry = host.client_execution.lock().unwrap();
             let workspace = workspace.unwrap();
             if registry.set_channel_policies(
-                owner, workspace.client_capabilities.clone(), workspace.executor_rules.grants().map(<[_]>::to_vec), now,
+                owner, workspace.client_capabilities.clone(), host.workspace_executor_rules(workspace).grants().map(<[_]>::to_vec), now,
             ).is_err() {
                 registry.withdraw_workspace(owner, now);
             }

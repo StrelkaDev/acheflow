@@ -10,7 +10,7 @@ use std::{io, io::Cursor, sync::Arc};
 use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 const CHECKPOINT: &str = "applied_state_v1";
-const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 
 /// The replicated application state. Apply must be deterministic and perform
 /// no external effects. Only the resulting state and its response are published.
@@ -100,6 +100,14 @@ where
     /// The local applied view. An authoritative read additionally needs a Raft read barrier.
     pub async fn applied(&self) -> S {
         self.current.lock().await.state.clone()
+    }
+
+    pub(crate) fn validate_snapshot(
+        identity: &GroupIdentity,
+        meta: &SnapshotMetaOf<C>,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        parse_snapshot::<C, S>(bytes, identity, meta).map(|_| ())
     }
 
     async fn persist(
@@ -197,12 +205,8 @@ where
     ) -> io::Result<()> {
         let bytes = snapshot.into_inner();
         let identity = self.store.identity.clone();
-        let next = blocking(move || parse::<C, S>(&bytes, &identity)).await?;
-        if &next.meta != meta {
-            return Err(invalid(
-                "Raft snapshot metadata does not match its contents",
-            ));
-        }
+        let meta = meta.clone();
+        let next = blocking(move || parse_snapshot::<C, S>(&bytes, &identity, &meta)).await?;
         let current = self.current.clone().lock_owned().await;
         let next_index = next.meta.last_log_id.as_ref().map(|id| id.index());
         let current_index = current.meta.last_log_id.as_ref().map(|id| id.index());
@@ -253,6 +257,21 @@ fn encode<M: Serialize, S: Serialize>(checkpoint: &Checkpoint<M, S>) -> io::Resu
         return Err(invalid("Raft snapshot exceeds storage limit"));
     }
     Ok(bytes)
+}
+
+fn parse_snapshot<C: RaftTypeConfig, S: DeserializeOwned>(
+    bytes: &[u8],
+    identity: &GroupIdentity,
+    meta: &SnapshotMetaOf<C>,
+) -> io::Result<Applied<C, S>>
+where
+    SnapshotMetaOf<C>: DeserializeOwned,
+{
+    let checkpoint = parse::<C, S>(bytes, identity)?;
+    if &checkpoint.meta != meta {
+        return Err(invalid("Raft snapshot metadata does not match its contents"));
+    }
+    Ok(checkpoint)
 }
 
 fn parse<C: RaftTypeConfig, S: DeserializeOwned>(

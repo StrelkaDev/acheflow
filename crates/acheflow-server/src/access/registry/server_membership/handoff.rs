@@ -101,8 +101,8 @@ impl Membership {
                 || claims.previous_revision != roster.revision
                 || claims.successor_id == local
                 || roster.anchors.get(&claims.successor_id) != Some(&claims.successor_url)
-                || directory_replica::DirectoryReplica::from_membership(self, local).digest()?
-                    != claims.replica_digest
+                || !directory_replica::DirectoryReplica::from_membership(self, local)
+                    .matches_signed_handoff_digest(&claims.replica_digest)?
             {
                 return Err(invalid());
             }
@@ -215,7 +215,7 @@ impl Registry {
         {
             return Ok(TransferCheck::Committed(saved.claims.status()));
         }
-        membership.allow_coordination()?;
+        membership.allow_legacy_directory_writes()?;
         let replica =
             directory_replica::DirectoryReplica::from_membership(membership, &inner.disk.server_id);
         let ready = ready_for_transfer(&inner, &replica, request)?;
@@ -304,7 +304,7 @@ impl Registry {
         {
             return Ok(saved.claims.status());
         }
-        membership.allow_coordination()?;
+        membership.allow_legacy_directory_writes()?;
         let replica = directory_replica::DirectoryReplica::from_membership(membership, local);
         let ready = ready_for_transfer(&inner, &replica, &request)?;
         if challenge.claims.successor_id != request.successor_id
@@ -492,7 +492,7 @@ impl Registry {
             })
             .ok_or_else(invalid)?;
         let signing_key = upstream.successor_signing_key.ok_or_else(invalid)?;
-        if replica.digest()? != claims.replica_digest
+        if !replica.matches_signed_handoff_digest(&claims.replica_digest)?
             || directory_authority::public_key(&signing_key)? != claims.successor_key
         {
             return Err(invalid());
@@ -530,6 +530,12 @@ impl Registry {
             quorum_keys,
             quorum_agreement_keys,
             workspace_voters: replica.workspace_voters.clone(),
+            directory_voters: replica.roster.directory_voters.clone(),
+            directory_quorum_active: replica.roster.directory_quorum_active,
+            directory_writes_sealed: replica.roster.directory_writes_sealed,
+            directory_learners: replica.roster.directory_learners.clone(),
+            directory_voter_change: replica.roster.directory_voter_change.clone(),
+            directory_voter_history: replica.roster.directory_voter_history.clone(),
             ..Default::default()
         };
         next.server_membership.validate(local)?;
@@ -568,12 +574,13 @@ impl Registry {
             || roster.revision <= claims.previous_revision
             || !upstream::valid_roster(&roster, local)
             || !workspace_voters::valid_configs(&snapshot.workspace_voters)
+            || upstream.roster.as_ref().is_some_and(|current| !directory_voters::follows(current, &roster))
         {
             return Err(invalid());
         }
         directory_authority::verify_directory(
             Some(claims.successor_key),
-            snapshot.directory_authority,
+            snapshot.directory_authority.clone(),
             &roster,
             &snapshot.workspace_voters,
         )?;
@@ -589,7 +596,10 @@ impl Registry {
             workspace_voters: snapshot.workspace_voters,
             directory_replica: None,
             directory_authority_key: Some(claims.successor_key),
+            directory_attestation: snapshot.directory_authority,
             successor_signing_key: None,
+            recovery_cursor: None,
+            managed_roles: None,
         });
         next.server_membership.validate(local)?;
         persist(&self.path, &next)?;

@@ -10,15 +10,27 @@ pub(in crate::access) struct DirectoryReplica {
     pub(super) workspace_voters: BTreeMap<String, WorkspaceVoters>,
 }
 
+pub(super) fn credential_verifiers(membership: &Membership) -> BTreeMap<String, String> {
+    membership
+        .peers
+        .iter()
+        .map(|peer| (peer.member.id.clone(), peer.token_hash.clone()))
+        .collect()
+}
+
+pub(super) fn credentials_digest(credentials: &BTreeMap<String, String>) -> String {
+    // Strings are already credential hashes. A sorted map gives the same
+    // commitment to the coordinator and to every replica.
+    let encoded = serde_json::to_string(&("acheflow-directory-verifiers-v1", credentials))
+        .expect("string maps always serialize to JSON");
+    hash(&encoded)
+}
+
 impl DirectoryReplica {
     pub(super) fn from_membership(membership: &Membership, coordinator_id: &str) -> Self {
         Self {
             roster: membership.snapshot(coordinator_id),
-            credentials: membership
-                .peers
-                .iter()
-                .map(|peer| (peer.member.id.clone(), peer.token_hash.clone()))
-                .collect(),
+            credentials: credential_verifiers(membership),
             workspace_voters: membership.workspace_voters.clone(),
         }
     }
@@ -28,10 +40,28 @@ impl DirectoryReplica {
         Ok(hash(&encoded))
     }
 
+    pub(super) fn matches_signed_handoff_digest(&self, digest: &str) -> Result<bool> {
+        if self.digest()? == digest {
+            return Ok(true);
+        }
+        // A delegation can have been durably signed before the roster began
+        // carrying the verifier commitment.
+        let mut legacy = self.clone();
+        if legacy.roster.directory_credentials_digest.take().is_none() {
+            return Ok(false);
+        }
+        Ok(legacy.digest()? == digest)
+    }
+
     pub(super) fn valid(&self, local_id: &str) -> bool {
         upstream::valid_roster(&self.roster, local_id)
             && self.roster.anchors.contains_key(local_id)
             && workspace_voters::valid_configs(&self.workspace_voters)
+            && self
+                .roster
+                .directory_credentials_digest
+                .as_ref()
+                .is_none_or(|digest| *digest == credentials_digest(&self.credentials))
             && self.credentials.len() == self.roster.members.len()
             && self.roster.members.iter().all(|member| {
                 self.credentials

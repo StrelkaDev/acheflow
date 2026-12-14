@@ -54,6 +54,13 @@ fn joined_server_restores_saved_coordinator_and_roster() {
     let roster = ServerRoster {
         quorum_keys: Default::default(),
         quorum_agreement_keys: Default::default(),
+        directory_voters: None,
+        directory_quorum_active: false,
+        directory_learners: Default::default(),
+        directory_voter_change: None,
+        directory_voter_history: Vec::new(),
+        directory_credentials_digest: None,
+        directory_writes_sealed: false,
         network_id: None,
         anchors: Default::default(),
         coordinator_id: "aa".repeat(16),
@@ -188,6 +195,114 @@ fn signed_network_directory_pins_the_coordinator_key_across_restarts() {
     let changed = snapshot(&coordinator);
     assert_ne!(changed.directory_authority.as_ref().unwrap().public_key, public_key);
     assert!(member.accept_upstream_snapshot(changed, Instant::now()).is_err());
+}
+
+#[test]
+fn directory_voters_are_attested_versioned_and_durable() {
+    use acheflow_media_api::server_membership::{
+        PeerSnapshot, ServerJoinRequest, ServerRole, SetDirectoryVoters,
+    };
+    use tokio::time::Instant;
+
+    let (directory, coordinator, owner) = setup();
+    let (peer_directory, peer, peer_owner) = setup();
+    let local = coordinator.server_id();
+    let remote = peer.server_id();
+    let link = peer
+        .prepare_upstream(&peer_owner, "https://coordinator.invalid".into(), NOW)
+        .unwrap();
+    let invite = coordinator
+        .invite_server(&owner, ServerRole::Moderation, NOW)
+        .unwrap();
+    let joined = coordinator
+        .join_server(
+            ServerJoinRequest {
+                code: invite.code,
+                server_id: remote.clone(),
+                name: "Moderation".into(),
+            },
+            Some(&link.token),
+            NOW,
+        )
+        .unwrap();
+    peer.accept_upstream_roster(joined.roster).unwrap();
+    let save = |expected_revision, server_ids| {
+        coordinator.set_directory_voters(
+            &owner,
+            SetDirectoryVoters {
+                expected_revision,
+                server_ids,
+            },
+            NOW,
+        )
+    };
+    assert_eq!(save(0, vec![remote.clone()]).unwrap_err().status(), 409);
+    coordinator
+        .announce_message_support(
+            &link.token,
+            super::peer_messages::support(),
+            None,
+            peer.quorum_registration(&link.token).unwrap(),
+            peer.quorum_agreement(&link.token).unwrap(),
+            3,
+        )
+        .unwrap();
+    assert_eq!(
+        save(0, vec![local.clone(), local.clone()])
+            .unwrap_err()
+            .status(),
+        400
+    );
+    let config = save(0, vec![local.clone(), remote.clone()]).unwrap();
+    assert_eq!(config.revision, 1);
+    assert_eq!(save(0, vec![local.clone()]).unwrap_err().status(), 409);
+    assert_eq!(save(0, vec![remote.clone(), local]).unwrap(), config);
+    let snapshot = |version| {
+        let (roster, workspace_voters, authority) =
+            coordinator.peer_roster(&link.token, version).unwrap();
+        PeerSnapshot {
+            roster,
+            saved_project: None,
+            executor_rules: None,
+            message_support: Vec::new(),
+            workspace_voters,
+            directory_authority: Some(authority),
+        }
+    };
+    let legacy = snapshot(2);
+    assert!(legacy.roster.directory_voters.is_none());
+    assert!(legacy.roster.quorum_agreement_keys.contains_key(&remote));
+    peer.accept_upstream_snapshot(legacy, Instant::now())
+        .unwrap();
+
+    let mut tampered = snapshot(3);
+    tampered.roster.directory_voters.as_mut().unwrap().revision += 1;
+    assert!(
+        peer.accept_upstream_snapshot(tampered, Instant::now())
+            .is_err()
+    );
+    let signed = snapshot(3);
+    assert!(signed.workspace_voters.is_empty());
+    assert_eq!(signed.roster.directory_voters.as_ref(), Some(&config));
+    peer.accept_upstream_snapshot(signed, Instant::now())
+        .unwrap();
+    assert!(
+        peer.accept_upstream_snapshot(snapshot(2), Instant::now())
+            .is_err()
+    );
+    coordinator.revoke_server(&owner, &remote, NOW).unwrap();
+
+    drop(peer);
+    drop(coordinator);
+    let coordinator = Registry::open(directory.path()).unwrap();
+    let peer = Registry::open(peer_directory.path()).unwrap();
+    let roster = coordinator.server_roster(&owner, NOW).unwrap();
+    assert!(!roster.members.iter().any(|member| member.id == remote));
+    assert_eq!(roster.directory_voters.as_ref(), Some(&config));
+    assert_eq!(
+        peer.upstream().unwrap().roster.unwrap().directory_voters,
+        Some(config)
+    );
 }
 
 #[test]

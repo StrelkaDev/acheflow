@@ -162,6 +162,7 @@ struct Inner {
     collectors: server_membership::Collectors,
     shared_chat: Option<server_membership::ChatFeed>,
     discovery: server_membership::Discovery,
+    directory_commit_receipts: HashMap<String, server_membership::directory_voters::CommitReceipt>,
     handoff_readiness: HashMap<String, server_membership::handoff::ReadyAnchor>,
     project_events: project_events::Store,
 }
@@ -233,6 +234,7 @@ impl Registry {
                 disk.validate_users()?;
                 disk.validate_personal()?;
                 disk.server_membership.validate(&disk.server_id)?;
+                disk.server_membership.confirm_directory_seal(&path)?;
                 let original_version = disk.version;
                 if disk.version == 1 {
                     disk.migrate_users()?;
@@ -327,6 +329,7 @@ impl Registry {
                 collectors,
                 shared_chat,
                 discovery: Default::default(),
+                directory_commit_receipts: Default::default(),
                 handoff_readiness: Default::default(),
                 project_events,
             }),

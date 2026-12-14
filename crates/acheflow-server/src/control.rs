@@ -67,6 +67,16 @@ impl ControlHost {
         self.runtime.access()
     }
 
+    pub(crate) fn workspace_executor_rules(
+        &self,
+        workspace: &acheflow_media_api::workspace::Workspace,
+    ) -> acheflow_media_api::server_workspace::SharedExecutorRules {
+        self.access().map_or_else(
+            || workspace.executor_rules.clone(),
+            |access| access.shared_workspace_rules(workspace),
+        )
+    }
+
     pub(crate) fn record_project_event(&self, workspace: &str, source: &str, event: ProjectEvent) {
         let access = self.access();
         if let Some(access) = access {
@@ -262,6 +272,12 @@ impl ControlHost {
                 .unwrap_or_default(),
             client_executors: executors,
             chat_senders,
+            interaction_executors: owner.as_deref().and_then(|workspace| {
+                self.access().map(|access| access.remote_interaction_executors(workspace))
+            }).unwrap_or_default(),
+            workspace_command_routing: owner.as_deref().is_some_and(|workspace| {
+                self.access().is_some_and(|access| access.workspace_command_routing(workspace))
+            }),
             extension_settings: workspace
                 .as_ref()
                 .map(|w| w.extensions.clone())
@@ -745,7 +761,8 @@ impl ControlHost {
         }
         let interaction = match &request.action {
             ControlAction::TriggerInteraction { id }
-                if acheflow_extension_api::integration::valid_id(id, 256) =>
+                if acheflow_extension_api::integration::valid_id(id, 256)
+                    && !self.access().is_some_and(|access| access.workspace_command_routing(&request.workspace_id)) =>
             {
                 let event_id = openssl::sha::sha256(request.request_id.as_bytes())
                     .iter()
@@ -879,7 +896,7 @@ impl ControlHost {
                         Ok(())
                     })?;
                 let shared = self.runtime.workspace.read().unwrap().as_ref()
-                    .and_then(|workspace| workspace.executor_rules.grants().map(<[_]>::to_vec));
+                    .and_then(|workspace| self.workspace_executor_rules(workspace).grants().map(<[_]>::to_vec));
                 self.client_execution.lock().unwrap().set_channel_policies(
                     &request.workspace_id,
                     grants.clone(),
@@ -931,6 +948,7 @@ impl ControlHost {
             | ControlAction::SendChat { .. }
             | ControlAction::SendChatAs { .. }
             | ControlAction::SetInteraction { .. }
+            | ControlAction::TriggerInteractionOn { .. }
             | ControlAction::TriggerInteraction { .. } => {
                 let _control = self.runtime.control.lock().await;
                 if !is_live() {

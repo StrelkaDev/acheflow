@@ -24,20 +24,32 @@ impl Queued for SealedFrame {
     fn proof(&self) -> &DirectoryAttestation {
         &self.proof
     }
+
+    fn sender_key<'a>(&self, scope: &'a Scope) -> Option<&'a [u8; 32]> {
+        scope.frame_sender_key(self)
+    }
 }
 
 impl Scope {
+    fn frame_sender_key(&self, frame: &SealedFrame) -> Option<&[u8; 32]> {
+        let header = &frame.header;
+        if !header.route_allowed(
+            |id| self.voter_key(&header.group, id).is_some(),
+            |id| header.group.active_learner(&self.roster, id).is_some(),
+        ) || ![&header.sender_id, &header.recipient_id].iter().all(|id| {
+            self.roster.quorum_agreement_keys.contains_key(*id)
+        }) {
+            return None;
+        }
+        self.replication_key(&header.group, &header.sender_id)
+    }
+
     pub(super) fn verify_frame(&self, frame: &SealedFrame, time: u64) -> Result<(), Error> {
         let header = &frame.header;
         if !header.valid_at(frame.ciphertext.len(), time) {
             return Err(invalid());
         }
-        for id in [&header.sender_id, &header.recipient_id] {
-            if self.voter_key(id).is_none() || !self.roster.quorum_agreement_keys.contains_key(id) {
-                return Err(forbidden());
-            }
-        }
-        let key = self.voter_key(&header.sender_id).ok_or_else(forbidden)?;
+        let key = self.frame_sender_key(frame).ok_or_else(forbidden)?;
         verify_relay_signature(
             key,
             &frame.proof,
@@ -73,7 +85,8 @@ async fn relay(
             let scope = Scope::load(&access, &body.group)?;
             let key = scope.anchor_key(&local)?;
             validate_poll(&body, &local, time, SealedFrame::POLL_LIMIT)?;
-            scope.verify_poll_signature(&body, &poll.proof, &proof_bytes)?;
+            let recipient = scope.replication_key(&body.group, &body.recipient_id).ok_or_else(forbidden)?;
+            verify_relay_signature(recipient, &poll.proof, &proof_bytes)?;
             let frames = access.replication_relay.poll(&body, &scope, time)?;
             let delivery = ReplicationDelivery {
                 group: body.group,

@@ -14,9 +14,11 @@ fn valid_workspace(id: &str) -> bool {
 }
 
 fn valid_voters(voters: &WorkspaceVoters) -> bool {
-    let ids = &voters.server_ids;
-    voters.revision > 0
-        && !ids.is_empty()
+    voters.revision > 0 && valid_voter_ids(&voters.server_ids)
+}
+
+pub(in crate::access) fn valid_voter_ids(ids: &[String]) -> bool {
+    !ids.is_empty()
         && ids.len() <= MAX_MEMBERS + 1
         && ids.iter().all(|id| hexadecimal(id, 32))
         && ids.windows(2).all(|pair| pair[0] < pair[1])
@@ -46,7 +48,7 @@ impl Registry {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
         inner.disk.administrator(actor, now)?;
         let membership = &inner.disk.server_membership;
-        membership.allow_coordination()?;
+        membership.allow_legacy_directory_writes()?;
         request.server_ids.sort_unstable();
         let current = membership.workspace_voters.get(workspace);
         let revision = current.map_or(0, |voters| voters.revision);

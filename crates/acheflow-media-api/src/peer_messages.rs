@@ -19,6 +19,7 @@ pub const POLL: &str = "project.poll";
 pub const TEAM_CHAT: &str = "team.chat";
 pub const ANCHOR_TEAM_CHAT: &str = "anchor.team_chat";
 pub const ANCHOR_PROJECT_EVENTS: &str = "anchor.project_events";
+pub const ANCHOR_CHAT_COMMANDS: &str = "anchor.chat_commands";
 pub const CHAT_MESSAGE: &str = "chat.message";
 pub const CHAT_DELETE: &str = "chat.delete";
 pub const CHAT_CLEAR: &str = "chat.clear";

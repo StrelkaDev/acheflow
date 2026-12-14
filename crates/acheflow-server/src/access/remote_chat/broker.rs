@@ -7,22 +7,95 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
 const ADVERTISEMENT_MS: u64 = 4_000;
+const ANCHORED_ADVERTISEMENT_MS: u64 = 12_000;
 pub(super) const COMMAND_MS: u64 = 30_000;
-const RETENTION_MS: u64 = 600_000;
+pub(super) const RETENTION_MS: u64 = 600_000;
 const MAX_JOBS: usize = 1024;
+const HOUSEKEEPING_BATCH: usize = 12;
 const MAX_DIRECTORY: usize = 512;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Broker {
     workspace: String,
     epoch: String,
     ads: BTreeMap<String, Advertisement>,
     jobs: BTreeMap<(String, String), Arc<Job>>,
+    raft_scope: Option<(String, u64)>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DispatchPolicy<'a> {
+    pub rules: &'a SharedExecutorRules,
+    pub assigned_server: Option<&'a str>,
+    pub interaction_server: Option<&'a str>,
+    pub assignment_revision: Option<u64>,
+}
+
+impl DispatchPolicy<'_> {
+    fn allows_server(&self, server: &str, interaction: bool) -> bool {
+        let assignment = if interaction {
+            self.interaction_server
+        } else {
+            self.assigned_server
+        };
+        assignment.is_none_or(|assigned| assigned == server)
+    }
+
+    fn allows_sender(&self, sender: &ChatSender) -> bool {
+        let Some((provider, channel)) = sender.target.split_once(':') else {
+            return false;
+        };
+        self.rules.grants().is_none_or(|grants| {
+            grants.iter().any(|grant| {
+                grant.provider == provider
+                    && grant.channel_id == channel
+                    && grant.account_id == sender.account_id
+                    && grant.capabilities.contains(&Capability::ChatSend)
+            })
+        })
+    }
+
+    fn allows_interaction(&self, executor: &InteractionExecutor) -> bool {
+        executor.connection.as_ref().is_none_or(|connection| {
+            self.rules.grants().is_none_or(|grants| {
+                grants.iter().any(|grant| {
+                    grant.provider == connection.provider
+                        && grant.account_id == connection.account_id
+                        && grant.channel_id == connection.channel_id
+                        && grant.capabilities.contains(&Capability::InteractionTrigger)
+                })
+            })
+        })
+    }
+
+    fn allows_command(
+        &self,
+        ads: &BTreeMap<String, Advertisement>,
+        command: &WorkspaceCommand,
+    ) -> bool {
+        match command {
+            WorkspaceCommand::Chat(send) => {
+                select(ads, send).is_some_and(|sender| self.allows_sender(sender))
+            }
+            WorkspaceCommand::Interaction(request) => command
+                .route()
+                .and_then(|route| ads.get(&route.server_id))
+                .is_some_and(|ad| {
+                    ad.interactions.iter().any(|executor| {
+                        executor.target == request.executor
+                            && executor.supports(&request.interaction_id)
+                            && self.allows_interaction(executor)
+                    })
+                }),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Advertisement {
     expires: u64,
     senders: Vec<ChatSender>,
+    interactions: Vec<InteractionExecutor>,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -34,19 +107,148 @@ struct Job {
     route: RemoteChatRoute,
     expires: u64,
     purge: u64,
+    #[serde(default)]
+    interaction: bool,
     state: JobState,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 enum JobState {
-    Pending(SendRequest),
+    Pending(WorkspaceCommand),
+    Queued,
     Taken,
+    Accepted,
     Done(SendOutcome),
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(in crate::access) struct Ledger {
+    pub revision: u64,
+    jobs: BTreeMap<String, (String, Job)>,
+}
+
+impl std::fmt::Debug for Ledger {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Ledger")
+            .field("revision", &self.revision)
+            .field("records", &self.jobs.len())
+            .finish()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(in crate::access) struct LedgerChange {
+    id: String,
+    row: Option<(String, Job)>,
+}
+
+impl Ledger {
+    pub fn validates(&self, changes: &[LedgerChange]) -> bool {
+        let mut ids = BTreeSet::new();
+        let mut size = self.jobs.len();
+        !changes.is_empty()
+            && changes.len() <= HOUSEKEEPING_BATCH * 2 + ANCHOR_BATCH * 3
+            && changes.iter().all(|change| {
+                if !ids.insert(&change.id) {
+                    return false;
+                }
+                let occupied = self.jobs.contains_key(&change.id);
+                match &change.row {
+                    Some((source, job)) => {
+                        size += usize::from(!occupied);
+                        job.id == change.id
+                            && job.id == work_id(source, &job.request_id)
+                            && !matches!(job.state, JobState::Pending(_))
+                    }
+                    None => {
+                        size -= usize::from(occupied);
+                        occupied
+                    }
+                }
+            })
+            && size <= MAX_JOBS
+    }
+
+    pub fn apply(&mut self, changes: Vec<LedgerChange>, revision: u64) {
+        for change in changes {
+            if let Some(row) = change.row {
+                self.jobs.insert(change.id, row);
+            } else {
+                self.jobs.remove(&change.id);
+            }
+        }
+        self.revision = revision;
+    }
+
+    pub fn contains(&self, changes: &[LedgerChange]) -> bool {
+        changes
+            .iter()
+            .all(|change| self.jobs.get(&change.id) == change.row.as_ref())
+    }
 }
 
 impl Broker {
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn restore_ledger(&mut self, workspace: &str, scope: (String, u64), ledger: &Ledger) {
+        if self.workspace != workspace || self.raft_scope.as_ref() != Some(&scope) {
+            *self = Self {
+                workspace: workspace.into(),
+                epoch: acheflow_media_api::workspace::new_token(),
+                raft_scope: Some(scope),
+                ..Self::default()
+            };
+        }
+        self.jobs = ledger
+            .jobs
+            .values()
+            .map(|(source, job)| {
+                let key = (source.clone(), job.request_id.clone());
+                let local = self.jobs.get(&key).filter(|local| {
+                    matches!(job.state, JobState::Queued)
+                        && matches!(local.state, JobState::Pending(_))
+                        && local.fingerprint == job.fingerprint
+                        && local.route == job.route
+                });
+                let job = local.cloned().unwrap_or_else(|| Arc::new(job.clone()));
+                (key, job)
+            })
+            .collect();
+    }
+
+    pub fn ledger_changes(&self, ledger: &Ledger) -> Vec<LedgerChange> {
+        let mut changes = Vec::new();
+        for (id, (source, job)) in &ledger.jobs {
+            if !self
+                .jobs
+                .contains_key(&(source.clone(), job.request_id.clone()))
+            {
+                changes.push(LedgerChange {
+                    id: id.clone(),
+                    row: None,
+                });
+            }
+        }
+        for ((source, _), job) in &self.jobs {
+            let mut receipt = job.as_ref().clone();
+            if matches!(receipt.state, JobState::Pending(_)) {
+                receipt.state = JobState::Queued;
+            }
+            if ledger
+                .jobs
+                .get(&job.id)
+                .is_none_or(|(previous, saved)| previous != source || saved != &receipt)
+            {
+                changes.push(LedgerChange {
+                    id: job.id.clone(),
+                    row: Some((source.clone(), receipt)),
+                });
+            }
+        }
+        changes
     }
 
     pub fn exchange_durable(
@@ -55,10 +257,13 @@ impl Broker {
         actor: &str,
         roster: &ServerRoster,
         request: Exchange,
-        rules: &SharedExecutorRules,
+        policy: DispatchPolicy<'_>,
         now: u64,
     ) -> Result<ExchangePage, Error> {
-        if self.workspace != request.workspace_id || self.epoch.is_empty() {
+        if self.workspace != request.workspace_id
+            || self.epoch.is_empty()
+            || self.raft_scope.is_some()
+        {
             let rows: Vec<(String, Job)> = store.load(&request.workspace_id, "broker")?;
             if rows.len() > MAX_JOBS {
                 return Err(store::unavailable());
@@ -79,8 +284,8 @@ impl Broker {
             let before = loaded.jobs.clone();
             for job in loaded.jobs.values_mut() {
                 let recovered = match job.state {
-                    JobState::Pending(_) => SendOutcome::Rejected {},
-                    JobState::Taken => SendOutcome::Unknown {},
+                    JobState::Pending(_) | JobState::Queued => SendOutcome::Rejected {},
+                    JobState::Taken | JobState::Accepted => SendOutcome::Unknown {},
                     JobState::Done(_) => continue,
                 };
                 Arc::make_mut(job).state = JobState::Done(recovered);
@@ -91,7 +296,7 @@ impl Broker {
             *self = loaded;
         }
         let before = self.jobs.clone();
-        let page = self.exchange(actor, roster, request, rules, now);
+        let page = self.exchange(actor, roster, request, policy, now);
         if self.jobs != before
             && let Err(error) = self.save(store)
         {
@@ -115,7 +320,7 @@ impl Broker {
         actor: &str,
         roster: &ServerRoster,
         request: Exchange,
-        rules: &SharedExecutorRules,
+        policy: DispatchPolicy<'_>,
         now: u64,
     ) -> ExchangePage {
         if self.workspace != request.workspace_id || self.epoch.is_empty() {
@@ -128,31 +333,46 @@ impl Broker {
         let member = |id: &str| {
             id == roster.coordinator_id || roster.members.iter().any(|entry| entry.id == id)
         };
+        let replicated = policy.assignment_revision.is_some();
+        let housekeeping = if replicated {
+            HOUSEKEEPING_BATCH
+        } else {
+            MAX_JOBS
+        };
         self.ads.retain(|id, ad| ad.expires > now && member(id));
-        self.jobs.retain(|_, job| job.purge > now);
-        for ((source, _), job) in &mut self.jobs {
-            if matches!(job.state, JobState::Pending(_))
-                && (!member(source) || !member(&job.route.server_id))
-            {
-                Arc::make_mut(job).state = JobState::Done(SendOutcome::Rejected {});
+        let mut purged = 0;
+        self.jobs.retain(|_, job| {
+            if purged < housekeeping && job.purge <= now {
+                purged += 1;
+                return false;
             }
-        }
+            true
+        });
 
         // Reports from a worker can only finish work previously issued to that node.
         for report in request.reports {
-            if report.coordinator_id != roster.coordinator_id {
+            if report.replicated != replicated
+                || (!replicated && report.coordinator_id != roster.coordinator_id)
+            {
                 continue;
             }
             if let Some(job) = self.jobs.values_mut().find(|job| {
                 job.id == report.id
                     && matches!(
                         job.state,
-                        JobState::Taken | JobState::Done(SendOutcome::Unknown {})
+                        JobState::Taken
+                            | JobState::Accepted
+                            | JobState::Done(SendOutcome::Unknown {})
                     )
                     && job.route.server_id == actor
+                    && job.route.coordinator_id == report.coordinator_id
                     && job.route.node_epoch == report.node_epoch
             }) {
-                Arc::make_mut(job).state = JobState::Done(report.outcome);
+                if let Some(outcome) = report.outcome {
+                    Arc::make_mut(job).state = JobState::Done(outcome);
+                } else if matches!(job.state, JobState::Taken) {
+                    Arc::make_mut(job).state = JobState::Accepted;
+                }
             }
         }
 
@@ -161,46 +381,75 @@ impl Broker {
             .iter()
             .find(|entry| entry.id == actor)
             .map(|entry| entry.name.clone());
-        let advertisement = request
+        let route = RemoteChatRoute {
+            server_id: actor.to_owned(),
+            coordinator_id: roster.coordinator_id.clone(),
+            coordinator_epoch: self.epoch.clone(),
+            node_epoch: request.node_epoch,
+        };
+        let senders = request
             .senders
             .into_iter()
             .map(|mut sender| {
                 sender.server_name = name.clone();
-                sender.sender.route = Some(RemoteChatRoute {
-                    server_id: actor.to_owned(),
-                    coordinator_id: roster.coordinator_id.clone(),
-                    coordinator_epoch: self.epoch.clone(),
-                    node_epoch: request.node_epoch.clone(),
-                });
+                sender.sender.route = Some(route.clone());
                 sender
+            })
+            .collect();
+        let interactions = request
+            .interaction_executors
+            .into_iter()
+            .map(|mut executor| {
+                executor.target.route = Some(route.clone());
+                executor.server_name = name.clone();
+                executor
             })
             .collect();
         self.ads.insert(
             actor.into(),
             Advertisement {
-                expires: now.saturating_add(ADVERTISEMENT_MS),
-                senders: advertisement,
+                expires: now.saturating_add(if policy.assignment_revision.is_some() {
+                    ANCHORED_ADVERTISEMENT_MS
+                } else {
+                    ADVERTISEMENT_MS
+                }),
+                senders,
+                interactions,
             },
         );
 
-        for job in self.jobs.values_mut() {
-            if job.expires <= now {
-                let state = match job.state {
-                    JobState::Pending(_) => JobState::Done(SendOutcome::Rejected {}),
-                    JobState::Taken => JobState::Done(SendOutcome::Unknown {}),
-                    JobState::Done(_) => continue,
-                };
-                Arc::make_mut(job).state = state;
+        let mut transitioned = 0;
+        for ((source, _), job) in &mut self.jobs {
+            if transitioned == housekeeping {
+                break;
             }
+            let outcome = match job.state {
+                JobState::Pending(_)
+                    if job.expires <= now
+                        || !member(source)
+                        || !member(&job.route.server_id)
+                        || !policy.allows_server(&job.route.server_id, job.interaction) =>
+                {
+                    SendOutcome::Rejected {}
+                }
+                JobState::Queued => SendOutcome::Rejected {},
+                JobState::Taken | JobState::Accepted if job.expires <= now => {
+                    SendOutcome::Unknown {}
+                }
+                _ => continue,
+            };
+            Arc::make_mut(job).state = JobState::Done(outcome);
+            transitioned += 1;
         }
 
         let mut results = Vec::new();
         for send in request.outgoing {
-            let key = (actor.to_owned(), send.request_id.clone());
+            let key = (actor.to_owned(), send.request_id().to_owned());
             let existing = self.jobs.get(&key);
-            let request_id = send.request_id.clone();
+            let request_id = send.request_id().to_owned();
+            let interaction = matches!(&send, WorkspaceCommand::Interaction(_));
             let expires = send
-                .request_id
+                .request_id()
                 .split_once(':')
                 .and_then(|(time, _)| time.parse::<u64>().ok())
                 .filter(|time| {
@@ -213,26 +462,30 @@ impl Broker {
                     Some(SendOutcome::Unknown {})
                 } else if let JobState::Done(outcome) = &job.state {
                     Some(outcome.clone())
+                } else if matches!(job.state, JobState::Queued) {
+                    Some(SendOutcome::Rejected {})
                 } else {
                     None
                 }
-            } else if let Some(route) = &send.sender.route
+            } else if let Some(route) = send.route()
                 && route.coordinator_id == roster.coordinator_id
                 && route.coordinator_epoch == self.epoch
             {
                 if let Some(expires) = expires
                     && self.jobs.len() < MAX_JOBS
-                    && self.eligible(&send, rules)
+                    && policy.allows_server(&route.server_id, interaction)
+                    && policy.allows_command(&self.ads, &send)
                 {
                     self.jobs.insert(
                         key,
                         Arc::new(Job {
-                            id: work_id(actor, &send.request_id),
-                            request_id: send.request_id.clone(),
+                            id: work_id(actor, &request_id),
+                            request_id: request_id.clone(),
                             fingerprint,
                             route: route.clone(),
                             expires,
                             purge: now.saturating_add(RETENTION_MS),
+                            interaction,
                             state: JobState::Pending(send),
                         }),
                     );
@@ -251,16 +504,27 @@ impl Broker {
             }
         }
         let mut take = Vec::new();
-        for job in self.jobs.values_mut() {
-            if take.len() == BATCH {
+        let batch = if policy.assignment_revision.is_some() {
+            ANCHOR_BATCH
+        } else {
+            BATCH
+        };
+        for ((source, _), job) in &mut self.jobs {
+            if take.len() == batch {
                 break;
             }
             if job.route.server_id == actor
                 && let JobState::Pending(send) = &job.state
             {
-                if select(&self.ads, send).is_some_and(|sender| allowed(rules, sender)) {
+                if job.expires > now
+                    && member(source)
+                    && member(&job.route.server_id)
+                    && policy.allows_server(&job.route.server_id, job.interaction)
+                    && policy.allows_command(&self.ads, send)
+                {
                     take.push(AssignedSend {
                         workspace_id: self.workspace.clone(),
+                        assignment_revision: policy.assignment_revision,
                         id: job.id.clone(),
                         send: send.clone(),
                         expires_at_ms: job.expires,
@@ -269,28 +533,55 @@ impl Broker {
                     Arc::make_mut(job).state = JobState::Taken;
                 } else {
                     Arc::make_mut(job).state = JobState::Done(SendOutcome::Rejected {});
+                    if replicated {
+                        break;
+                    }
+                }
+            }
+        }
+        if replicated {
+            for request_id in request.lookup {
+                let key = (actor.to_owned(), request_id.clone());
+                if let Some(job) = self.jobs.get(&key) {
+                    let outcome = match &job.state {
+                        JobState::Done(outcome) => outcome.clone(),
+                        JobState::Queued => SendOutcome::Rejected {},
+                        JobState::Taken | JobState::Accepted if job.expires <= now => {
+                            SendOutcome::Unknown {}
+                        }
+                        _ => continue,
+                    };
+                    results.push(SendResult {
+                        request_id,
+                        outcome,
+                    });
                 }
             }
         }
         let senders = self
             .ads
             .iter()
-            .filter(|(id, _)| id.as_str() != actor)
+            .filter(|(id, _)| id.as_str() != actor && policy.allows_server(id, false))
             .flat_map(|(_, ad)| ad.senders.iter())
-            .filter(|sender| allowed(rules, sender))
+            .filter(|sender| policy.allows_sender(sender))
             .take(MAX_DIRECTORY)
             .cloned()
             .collect();
         ExchangePage {
             workspace_id: self.workspace.clone(),
             senders,
+            interaction_executors: self
+                .ads
+                .iter()
+                .filter(|(id, _)| policy.allows_server(id, true))
+                .flat_map(|(_, ad)| ad.interactions.iter())
+                .filter(|executor| policy.allows_interaction(executor))
+                .take(MAX_INTERACTION_EXECUTORS)
+                .cloned()
+                .collect(),
             take,
             results,
         }
-    }
-
-    fn eligible(&self, send: &SendRequest, rules: &SharedExecutorRules) -> bool {
-        select(&self.ads, send).is_some_and(|sender| allowed(rules, sender))
     }
 }
 
@@ -304,21 +595,7 @@ fn select<'a>(
         .find(|sender| sender.target == send.target && sender.sender == send.sender)
 }
 
-fn allowed(rules: &SharedExecutorRules, sender: &ChatSender) -> bool {
-    let Some((provider, channel)) = sender.target.split_once(':') else {
-        return false;
-    };
-    rules.grants().is_none_or(|grants| {
-        grants.iter().any(|grant| {
-            grant.provider == provider
-                && grant.channel_id == channel
-                && grant.account_id == sender.account_id
-                && grant.capabilities.contains(&Capability::ChatSend)
-        })
-    })
-}
-
-fn send_fingerprint(send: &SendRequest) -> [u8; 32] {
+fn send_fingerprint(send: &WorkspaceCommand) -> [u8; 32] {
     let bytes = serde_json::to_vec(send).expect("chat command is serializable");
     openssl::sha::sha256(&bytes)
 }
@@ -351,8 +628,10 @@ mod tests {
             workspace_id: "project".into(),
             node_epoch: "fixture-node-epoch".into(),
             senders,
-            outgoing,
+            outgoing: outgoing.into_iter().map(Into::into).collect(),
+            interaction_executors: Vec::new(),
             reports,
+            lookup: Vec::new(),
         }
     }
 
@@ -372,17 +651,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn durable_handoff_is_saved_before_delivery_and_recovery_only_returns_outcomes() {
-        let directory = crate::access::tests::Directory::new();
-        let path = directory.path().with_extension("remote-chat");
-        let store = store::Store::new(path.clone());
-        let failed_path = directory.path().with_extension("not-a-directory");
-        std::fs::write(&failed_path, "blocked").unwrap();
-        let blocked = store::Store::new(failed_path);
-        let roster = ServerRoster {
+    fn roster() -> ServerRoster {
+        ServerRoster {
             quorum_keys: Default::default(),
             quorum_agreement_keys: Default::default(),
+            directory_voters: None,
+            directory_quorum_active: false,
+            directory_learners: Default::default(),
+            directory_voter_change: None,
+            directory_voter_history: Vec::new(),
+            directory_credentials_digest: None,
+            directory_writes_sealed: false,
             network_id: None,
             anchors: Default::default(),
             coordinator_id: "coordinator".into(),
@@ -392,8 +671,24 @@ mod tests {
                 name: "Live".into(),
                 role: ServerRole::Live,
             }],
+        }
+    }
+
+    #[test]
+    fn durable_handoff_is_saved_before_delivery_and_recovery_only_returns_outcomes() {
+        let directory = crate::access::tests::Directory::new();
+        let path = directory.path().with_extension("remote-chat");
+        let store = store::Store::new(path.clone());
+        let failed_path = directory.path().with_extension("not-a-directory");
+        std::fs::write(&failed_path, "blocked").unwrap();
+        let blocked = store::Store::new(failed_path);
+        let roster = roster();
+        let policy = DispatchPolicy {
+            rules: &SharedExecutorRules::Local,
+            assigned_server: None,
+            interaction_server: None,
+            assignment_revision: None,
         };
-        let rules = SharedExecutorRules::Local;
         let mut broker = Broker::default();
         broker
             .exchange_durable(
@@ -401,7 +696,7 @@ mod tests {
                 "worker",
                 &roster,
                 request(vec![worker()], vec![], vec![]),
-                &rules,
+                policy,
                 1_000,
             )
             .unwrap();
@@ -411,7 +706,7 @@ mod tests {
                 "coordinator",
                 &roster,
                 request(vec![], vec![], vec![]),
-                &rules,
+                policy,
                 1_001,
             )
             .unwrap();
@@ -431,7 +726,7 @@ mod tests {
                     vec![send("confirmed"), send("possibly-sent")],
                     vec![],
                 ),
-                &rules,
+                policy,
                 1_001,
             )
             .unwrap();
@@ -442,7 +737,7 @@ mod tests {
                     "worker",
                     &roster,
                     request(vec![worker()], vec![], vec![]),
-                    &rules,
+                    policy,
                     1_002,
                 )
                 .is_err()
@@ -453,7 +748,7 @@ mod tests {
                 "worker",
                 &roster,
                 request(vec![worker()], vec![], vec![]),
-                &rules,
+                policy,
                 1_003,
             )
             .unwrap();
@@ -463,7 +758,7 @@ mod tests {
         let confirmed = taken
             .take
             .iter()
-            .find(|job| job.send.request_id == "1001:confirmed")
+            .find(|job| job.send.request_id() == "1001:confirmed")
             .unwrap();
         broker
             .exchange_durable(
@@ -477,12 +772,13 @@ mod tests {
                         id: confirmed.id.clone(),
                         coordinator_id: "coordinator".into(),
                         node_epoch: "fixture-node-epoch".into(),
-                        outcome: SendOutcome::Sent {
+                        outcome: Some(SendOutcome::Sent {
                             external_id: Some("platform-receipt".into()),
-                        },
+                        }),
+                        replicated: false,
                     }],
                 ),
-                &rules,
+                policy,
                 1_004,
             )
             .unwrap();
@@ -492,7 +788,7 @@ mod tests {
                 "coordinator",
                 &roster,
                 request(vec![], vec![send("never-taken")], vec![]),
-                &rules,
+                policy,
                 1_005,
             )
             .unwrap();
@@ -504,7 +800,7 @@ mod tests {
                 "worker",
                 &roster,
                 request(vec![worker()], vec![], vec![]),
-                &rules,
+                policy,
                 1_006,
             )
             .unwrap();
@@ -523,7 +819,7 @@ mod tests {
                     ],
                     vec![],
                 ),
-                &rules,
+                policy,
                 1_007,
             )
             .unwrap();
@@ -545,33 +841,26 @@ mod tests {
 
     #[test]
     fn lost_reply_never_reissues_taken_work_and_restart_rejects_the_old_route() {
-        let roster = ServerRoster {
-            quorum_keys: Default::default(),
-            quorum_agreement_keys: Default::default(),
-            network_id: None,
-            anchors: Default::default(),
-            coordinator_id: "coordinator".into(),
-            revision: 1,
-            members: vec![ServerMember {
-                id: "worker".into(),
-                name: "Live".into(),
-                role: ServerRole::Live,
-            }],
+        let roster = roster();
+        let policy = DispatchPolicy {
+            rules: &SharedExecutorRules::Local,
+            assigned_server: None,
+            interaction_server: None,
+            assignment_revision: None,
         };
-        let rules = SharedExecutorRules::Local;
         let mut broker = Broker::default();
         broker.exchange(
             "worker",
             &roster,
             request(vec![worker()], vec![], vec![]),
-            &rules,
+            policy,
             1_000,
         );
         let source_page = broker.exchange(
             "coordinator",
             &roster,
             request(vec![], vec![], vec![]),
-            &rules,
+            policy,
             1_001,
         );
         let send = SendRequest {
@@ -586,7 +875,7 @@ mod tests {
             "coordinator",
             &roster,
             request(vec![], vec![foreign], vec![]),
-            &rules,
+            policy,
             1_001,
         );
         assert_eq!(denied.results[0].outcome, SendOutcome::Unknown {});
@@ -597,7 +886,7 @@ mod tests {
                         "coordinator",
                         &roster,
                         request(vec![], vec![send.clone()], vec![]),
-                        &rules,
+                        policy,
                         time
                     )
                     .results
@@ -608,7 +897,7 @@ mod tests {
             "worker",
             &roster,
             request(vec![worker()], vec![], vec![]),
-            &rules,
+            policy,
             1_003,
         );
         assert_eq!(taken.take.len(), 1);
@@ -618,7 +907,7 @@ mod tests {
                     "worker",
                     &roster,
                     request(vec![worker()], vec![], vec![]),
-                    &rules,
+                    policy,
                     1_004
                 )
                 .take
@@ -628,9 +917,10 @@ mod tests {
             id: taken.take[0].id.clone(),
             coordinator_id: "coordinator".into(),
             node_epoch: "fixture-node-epoch".into(),
-            outcome: SendOutcome::Sent {
+            outcome: Some(SendOutcome::Sent {
                 external_id: Some("fixture-message".into()),
-            },
+            }),
+            replicated: false,
         };
         assert!(
             broker
@@ -638,7 +928,7 @@ mod tests {
                     "coordinator",
                     &roster,
                     request(vec![], vec![send.clone()], vec![report.clone()]),
-                    &rules,
+                    policy,
                     1_005
                 )
                 .results
@@ -648,14 +938,14 @@ mod tests {
             "worker",
             &roster,
             request(vec![worker()], vec![], vec![report]),
-            &rules,
+            policy,
             1_006,
         );
         let received = broker.exchange(
             "coordinator",
             &roster,
             request(vec![], vec![send.clone()], vec![]),
-            &rules,
+            policy,
             1_007,
         );
         assert_eq!(
@@ -670,14 +960,14 @@ mod tests {
             "worker",
             &roster,
             request(vec![worker()], vec![], vec![]),
-            &rules,
+            policy,
             1_008,
         );
         let retry = broker.exchange(
             "coordinator",
             &roster,
             request(vec![], vec![send], vec![]),
-            &rules,
+            policy,
             1_009,
         );
         assert_eq!(retry.results[0].outcome, SendOutcome::Unknown {});
@@ -687,7 +977,7 @@ mod tests {
                     "worker",
                     &roster,
                     request(vec![worker()], vec![], vec![]),
-                    &rules,
+                    policy,
                     1_010
                 )
                 .take
@@ -698,7 +988,7 @@ mod tests {
             "coordinator",
             &roster,
             request(vec![], vec![], vec![]),
-            &rules,
+            policy,
             1_011,
         );
         let send = SendRequest {
@@ -713,20 +1003,23 @@ mod tests {
                     "coordinator",
                     &roster,
                     request(vec![], vec![send.clone()], vec![]),
-                    &rules,
+                    policy,
                     1_011
                 )
                 .results
                 .is_empty()
         );
-        let revoked = SharedExecutorRules::Restricted { grants: vec![] };
+        let revoked = DispatchPolicy {
+            rules: &SharedExecutorRules::Restricted { grants: vec![] },
+            ..policy
+        };
         assert!(
             broker
                 .exchange(
                     "worker",
                     &roster,
                     request(vec![worker()], vec![], vec![]),
-                    &revoked,
+                    revoked,
                     1_012
                 )
                 .take
@@ -736,7 +1029,7 @@ mod tests {
             "coordinator",
             &roster,
             request(vec![], vec![send], vec![]),
-            &revoked,
+            revoked,
             1_013,
         );
         assert_eq!(rejected.results[0].outcome, SendOutcome::Rejected {});
@@ -745,7 +1038,7 @@ mod tests {
             "coordinator",
             &roster,
             request(vec![], vec![], vec![]),
-            &rules,
+            policy,
             1_014,
         );
         let send = SendRequest {
@@ -758,14 +1051,14 @@ mod tests {
             "coordinator",
             &roster,
             request(vec![], vec![send.clone()], vec![]),
-            &rules,
+            policy,
             1_014,
         );
         let mut restarted = request(vec![worker()], vec![], vec![]);
         restarted.node_epoch = "worker-restarted".into();
         assert!(
             broker
-                .exchange("worker", &roster, restarted, &rules, 1_015)
+                .exchange("worker", &roster, restarted, policy, 1_015)
                 .take
                 .is_empty()
         );
@@ -773,9 +1066,212 @@ mod tests {
             "coordinator",
             &roster,
             request(vec![], vec![send], vec![]),
-            &rules,
+            policy,
             1_016,
         );
         assert_eq!(rejected.results[0].outcome, SendOutcome::Rejected {});
+    }
+
+    #[test]
+    fn replicated_handoff_is_not_replayed_and_a_late_receipt_resolves_unknown() {
+        let policy = DispatchPolicy {
+            rules: &SharedExecutorRules::Local,
+            assigned_server: Some("worker"),
+            interaction_server: None,
+            assignment_revision: Some(1),
+        };
+        let mut original = Broker::default();
+        let mut ledger = Ledger::default();
+        original.restore_ledger("project", ("network".into(), 1), &ledger);
+        let roster = roster();
+        original.exchange(
+            "worker",
+            &roster,
+            request(vec![worker()], vec![], vec![]),
+            policy,
+            1_000,
+        );
+        let directory = original.exchange(
+            "coordinator",
+            &roster,
+            request(vec![], vec![], vec![]),
+            policy,
+            1_000,
+        );
+        let send = SendRequest {
+            request_id: "1000:replicated".into(),
+            target: worker().target,
+            sender: directory.senders[0].sender.clone(),
+            text: "plaintext stays at the issuing server".into(),
+        };
+        original.exchange(
+            "coordinator",
+            &roster,
+            request(vec![], vec![send.clone()], vec![]),
+            policy,
+            1_001,
+        );
+        let queued = original.ledger_changes(&ledger);
+        assert!(ledger.validates(&queued));
+        ledger.apply(queued, 1);
+        let snapshot = serde_json::to_string(&ledger).unwrap();
+        assert!(!snapshot.contains(&send.text));
+        ledger = serde_json::from_str(&snapshot).unwrap();
+        let handoff = original
+            .exchange(
+                "worker",
+                &roster,
+                request(vec![worker()], vec![], vec![]),
+                policy,
+                1_002,
+            )
+            .take
+            .pop()
+            .unwrap();
+        let issued = original.ledger_changes(&ledger);
+        ledger.apply(issued, 2);
+
+        let mut successor = Broker::default();
+        successor.restore_ledger("project", ("network".into(), 2), &ledger);
+        let mut roster = roster;
+        roster.coordinator_id = "successor".into();
+        let report = Report {
+            id: handoff.id,
+            coordinator_id: "coordinator".into(),
+            node_epoch: "fixture-node-epoch".into(),
+            outcome: None,
+            replicated: true,
+        };
+        let accepted = successor.exchange(
+            "worker",
+            &roster,
+            request(vec![worker()], vec![], vec![report.clone()]),
+            policy,
+            1_003,
+        );
+        assert!(accepted.take.is_empty());
+        let accepted = successor.ledger_changes(&ledger);
+        ledger.apply(accepted, 3);
+        assert!(matches!(
+            ledger.jobs[&report.id].1.state,
+            JobState::Accepted
+        ));
+
+        let lookup = || Exchange {
+            lookup: vec![send.request_id.clone()],
+            ..request(vec![], vec![], vec![])
+        };
+        let late = 1_000 + COMMAND_MS + 1;
+        let unknown = successor.exchange("coordinator", &roster, lookup(), policy, late);
+        assert_eq!(unknown.results[0].outcome, SendOutcome::Unknown {});
+        let outcome = SendOutcome::Sent {
+            external_id: Some("confirmed".into()),
+        };
+        let confirmed = Report {
+            outcome: Some(outcome.clone()),
+            ..report
+        };
+        successor.exchange(
+            "worker",
+            &roster,
+            request(vec![], vec![], vec![confirmed]),
+            policy,
+            late + 1,
+        );
+        let found = successor.exchange("coordinator", &roster, lookup(), policy, late + 2);
+        assert_eq!(found.results[0].outcome, outcome);
+        assert!(
+            successor
+                .exchange("worker", &roster, lookup(), policy, late + 2)
+                .results
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn workspace_assignment_filters_senders_and_cancels_pending_chat() {
+        let mut roster = roster();
+        roster.members = ["first", "second"]
+            .into_iter()
+            .map(|id| ServerMember {
+                id: id.into(),
+                name: id.into(),
+                role: ServerRole::Live,
+            })
+            .collect();
+        let first = DispatchPolicy {
+            rules: &SharedExecutorRules::Local,
+            assigned_server: Some("first"),
+            interaction_server: None,
+            assignment_revision: Some(12),
+        };
+        let second = DispatchPolicy {
+            assigned_server: Some("second"),
+            ..first
+        };
+        let mut broker = Broker::default();
+        for id in ["first", "second"] {
+            broker.exchange(
+                id,
+                &roster,
+                request(vec![worker()], vec![], vec![]),
+                first,
+                1_000,
+            );
+        }
+        let page = broker.exchange(
+            "coordinator",
+            &roster,
+            request(vec![], vec![], vec![]),
+            first,
+            1_001,
+        );
+        assert_eq!(page.senders.len(), 1);
+        let sender = page.senders[0].sender.clone();
+        assert_eq!(sender.route.as_ref().unwrap().server_id, "first");
+        let pending = SendRequest {
+            request_id: "1001:pending".into(),
+            target: worker().target,
+            sender,
+            text: "hello".into(),
+        };
+        let page = broker.exchange(
+            "coordinator",
+            &roster,
+            request(vec![], vec![pending.clone()], vec![]),
+            first,
+            1_001,
+        );
+        assert!(page.results.is_empty());
+        let stale_sender = SendRequest {
+            request_id: "1002:stale".into(),
+            ..pending.clone()
+        };
+        let page = broker.exchange(
+            "coordinator",
+            &roster,
+            request(vec![], vec![pending, stale_sender], vec![]),
+            second,
+            1_002,
+        );
+        assert_eq!(page.senders.len(), 1);
+        assert_eq!(
+            page.senders[0].sender.route.as_ref().unwrap().server_id,
+            "second"
+        );
+        assert_eq!(page.results.len(), 2);
+        assert!(
+            page.results
+                .iter()
+                .all(|result| result.outcome == SendOutcome::Rejected {})
+        );
+        let page = broker.exchange(
+            "first",
+            &roster,
+            request(vec![worker()], vec![], vec![]),
+            first,
+            1_003,
+        );
+        assert!(page.take.is_empty());
     }
 }

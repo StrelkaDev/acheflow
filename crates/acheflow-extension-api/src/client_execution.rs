@@ -20,6 +20,8 @@ pub enum Capability {
     ChatDelete,
     #[serde(rename = "user.timeout")]
     UserTimeout,
+    #[serde(rename = "interaction.trigger")]
+    InteractionTrigger,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -86,6 +88,9 @@ pub enum ClientAction {
         user_id: String,
         duration_seconds: u32,
     },
+    TriggerInteraction {
+        id: String,
+    },
 }
 impl ClientAction {
     pub fn name(&self) -> &'static str {
@@ -93,6 +98,7 @@ impl ClientAction {
             Self::SendChat { .. } => "chat.send",
             Self::DeleteChat { .. } => "chat.delete",
             Self::TimeoutUser { .. } => "user.timeout",
+            Self::TriggerInteraction { .. } => "interaction.trigger",
         }
     }
     pub fn capability(&self) -> Capability {
@@ -100,6 +106,7 @@ impl ClientAction {
             Self::SendChat { .. } => Capability::ChatSend,
             Self::DeleteChat { .. } => Capability::ChatDelete,
             Self::TimeoutUser { .. } => Capability::UserTimeout,
+            Self::TriggerInteraction { .. } => Capability::InteractionTrigger,
         }
     }
 }

@@ -278,7 +278,8 @@ async fn serve(
         .fallback_service(ServeDir::new(web_root).append_index_html_on_directories(true))
         .layer(axum::middleware::from_fn(diagnostics::requests));
     let app = access.protect(app);
-    let membership_task = tokio::spawn(access.sync_server_membership(runtime.shutdown.clone()));
+    let membership_task = tokio::spawn(access.clone().sync_server_membership(runtime.shutdown.clone()));
+    let directory_quorum_task = tokio::spawn(access.sync_directory_quorum(runtime.shutdown.clone()));
     let rtmp_runtime = runtime.clone();
     let rtmp_task = tokio::spawn(async move {
         if let Err(error) = rtmp::serve(rtmp_listener, rtmp_runtime, rtmp_tls).await {
@@ -314,6 +315,7 @@ async fn serve(
     control_host.providers.suspend(&control_host).await;
     runtime.close().await;
     membership_task.abort();
+    let _ = directory_quorum_task.await;
     if let Some(task) = native_task {
         let _ = task.await;
     }

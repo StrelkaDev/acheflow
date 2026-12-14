@@ -2,9 +2,10 @@
 //! node, its vetted group configuration and its lifetime.
 use super::*;
 use crate::quorum::{ReplicatedState, StateMachine};
+use crate::quorum::relay::QuorumNode;
 use futures_util::{StreamExt, stream};
 use openraft::errors::{RPCError, Unreachable};
-use openraft::network::{NetVote, RPCOption};
+use openraft::network::RPCOption;
 use openraft::raft::{VoteRequest, VoteResponse};
 use openraft::type_config::alias::SnapshotMetaOf;
 use openraft::{Raft, RaftTypeConfig};
@@ -15,17 +16,22 @@ use tokio_util::sync::CancellationToken;
 
 type LeaderId = <VoteConfig as RaftTypeConfig>::LeaderId;
 type Vote = <VoteConfig as RaftTypeConfig>::Vote;
+type Membership = openraft::Membership<String, QuorumNode>;
+mod replication_rpc;
+pub use replication_rpc::RelayNetworkFactory;
 const MAX_IN_FLIGHT: usize = 64;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The two halves of vote routing share one receive loop per workspace voter.
 pub struct ElectionRelay<V: Voter> {
     voter: Arc<V>,
-    group: WorkspaceGroup,
+    group: QuorumGroup,
     local_id: String,
+    members: BTreeMap<String, QuorumNode>,
     client: Client,
     pending: Mutex<BTreeMap<String, Pending>>,
     pump: tokio::sync::Mutex<()>,
+    replication: replication_rpc::Exchange,
 }
 
 struct Pending {
@@ -53,16 +59,29 @@ pub struct ElectionLink<V: Voter> {
     target: String,
 }
 
-impl<V: Voter> ElectionRelay<V> {
-    pub fn new(voter: Arc<V>, group: WorkspaceGroup) -> io::Result<Arc<Self>> {
-        let (local_id, _, _) = voter.quorum_view(&group)?;
+impl<V: Voter + Send> ElectionRelay<V> {
+    pub fn new(voter: Arc<V>, group: QuorumGroup) -> io::Result<Arc<Self>> {
+        let (local_id, roster, voters) = voter.quorum_view(&group)?;
+        let members = voters
+            .server_ids
+            .into_iter()
+            .map(|id| {
+                let node = QuorumNode::from_roster(&roster, &id).ok_or_else(membership_changed)?;
+                Ok((id, node))
+            })
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
+        if !members.contains_key(&local_id) && group.active_learner(&roster, &local_id).is_none() {
+            return Err(membership_changed());
+        }
         Ok(Arc::new(Self {
             voter,
             group,
             local_id,
+            members,
             client: Client::new()?,
             pending: Mutex::default(),
             pump: tokio::sync::Mutex::default(),
+            replication: replication_rpc::Exchange::default(),
         }))
     }
 
@@ -73,16 +92,19 @@ impl<V: Voter> ElectionRelay<V> {
         }
     }
 
-    /// Receive authenticated votes and hand them to OpenRaft. Mailbox receipt
-    /// follows successfully queuing the Raft reply. Starting this loop does
-    /// not enable automatic elections or replication.
+    pub(in crate::access) fn members(&self) -> &BTreeMap<String, QuorumNode> {
+        &self.members
+    }
+
+    /// Serve vote and replication RPCs for a provisioned, committed workspace group.
     pub async fn run<C, S>(
         &self,
         raft: &Raft<C, StateMachine<C, S>>,
         stop: &CancellationToken,
     ) -> io::Result<()>
     where
-        C: RaftTypeConfig<NodeId = String, LeaderId = LeaderId, Vote = Vote>,
+        C: RaftTypeConfig<NodeId = String, Node = QuorumNode, LeaderId = LeaderId, Vote = Vote, Membership = Membership>,
+        V: crate::quorum::replication::ReplicationPeer,
         S: ReplicatedState<C>,
         SnapshotMetaOf<C>: Serialize + DeserializeOwned,
     {
@@ -103,7 +125,7 @@ impl<V: Voter> ElectionRelay<V> {
             .await
             .map_err(|error| io::Error::other(error.to_string()))?;
         if identity.network_id != self.group.network_id
-            || identity.workspace_id.as_deref() != Some(self.group.workspace_id.as_str())
+            || identity.workspace_id != self.group.workspace_id
             || identity.server_id != self.local_id
         {
             return Err(io::Error::new(
@@ -112,6 +134,23 @@ impl<V: Voter> ElectionRelay<V> {
             ));
         }
         self.check_membership(raft).await?;
+        tokio::try_join!(
+            self.run_votes(raft, stop),
+            self.replication.run(self, raft, stop),
+        )?;
+        Ok(())
+    }
+
+    async fn run_votes<C, S>(
+        &self,
+        raft: &Raft<C, StateMachine<C, S>>,
+        stop: &CancellationToken,
+    ) -> io::Result<()>
+    where
+        C: RaftTypeConfig<NodeId = String, Node = QuorumNode, LeaderId = LeaderId, Vote = Vote, Membership = Membership>,
+        S: ReplicatedState<C>,
+        SnapshotMetaOf<C>: Serialize + DeserializeOwned,
+    {
         let mut ticks = tokio::time::interval(POLL_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut receipts = Vec::new();
@@ -124,7 +163,7 @@ impl<V: Voter> ElectionRelay<V> {
             let cycle = async {
                 let batch = self
                     .client
-                    .poll(self.voter.as_ref(), &self.group, &receipts)
+                    .poll(self, &self.group, &receipts)
                     .await?;
                 self.check_membership(raft).await?;
                 let mut requests = Vec::new();
@@ -172,7 +211,7 @@ impl<V: Voter> ElectionRelay<V> {
         received: Received,
     ) -> io::Result<Vec<Receipt>>
     where
-        C: RaftTypeConfig<NodeId = String, LeaderId = LeaderId, Vote = Vote>,
+        C: RaftTypeConfig<NodeId = String, Node = QuorumNode, LeaderId = LeaderId, Vote = Vote, Membership = Membership>,
         S: ReplicatedState<C>,
         SnapshotMetaOf<C>: Serialize + DeserializeOwned,
     {
@@ -180,6 +219,17 @@ impl<V: Voter> ElectionRelay<V> {
         let packet = received.packet;
         if packet.expires_at_ms <= now() {
             return Ok(Vec::new());
+        }
+        if self.group.workspace_id.is_none() || self.group.workspace_raft() {
+            let local = self.local_id.clone();
+            let sender = packet.sender_id.clone();
+            let eligible = raft.with_raft_state(move |state| {
+                let effective: BTreeSet<_> = state.membership_state.effective().voter_ids().collect();
+                effective.contains(&local) && effective.contains(&sender)
+            }).await.map_err(io::Error::other)?;
+            if !eligible {
+                return Ok(received.receipts);
+            }
         }
         let response = match packet.election {
             Election::Vote { request } => raft.vote(convert_request(request)).await,
@@ -201,7 +251,7 @@ impl<V: Voter> ElectionRelay<V> {
                 response: convert_response(response),
             },
         };
-        match self.client.submit(self.voter.as_ref(), reply).await {
+        match self.client.submit(self, reply).await {
             Ok(_) => Ok(received.receipts),
             Err(error)
                 if error.kind() == io::ErrorKind::ConnectionRefused
@@ -215,26 +265,27 @@ impl<V: Voter> ElectionRelay<V> {
 
     async fn check_membership<C, S>(&self, raft: &Raft<C, StateMachine<C, S>>) -> io::Result<()>
     where
-        C: RaftTypeConfig<NodeId = String, LeaderId = LeaderId, Vote = Vote>,
+        C: RaftTypeConfig<NodeId = String, Node = QuorumNode, LeaderId = LeaderId, Vote = Vote, Membership = Membership>,
         S: ReplicatedState<C>,
         SnapshotMetaOf<C>: Serialize + DeserializeOwned,
     {
-        let (id, _, voters) = self.voter.quorum_view(&self.group)?;
-        let configured: BTreeSet<_> = voters.server_ids.into_iter().collect();
+        let (_, roster, _) = self.quorum_view(&self.group)?;
+        let members = self.members.clone();
+        let group = self.group.clone();
         let matches = raft
             .with_raft_state(move |state| {
                 let committed = state.membership_state.committed();
+                let effective = state.membership_state.effective();
                 committed.log_id().is_some()
-                    && committed == state.membership_state.effective()
-                    && committed.voter_ids().collect::<BTreeSet<_>>() == configured
+                    && (group.workspace_id.is_none() || group.workspace_raft() || committed == effective)
+                    && [committed, effective].iter().all(|membership| {
+                        allowed_membership(&members, &roster, membership.membership(), &group)
+                    })
             })
             .await
             .map_err(|error| io::Error::other(error.to_string()))?;
-        if !matches || id != self.local_id {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Committed Raft membership does not match the workspace voters",
-            ));
+        if !matches {
+            return Err(membership_changed());
         }
         Ok(())
     }
@@ -260,18 +311,90 @@ impl<V: Voter> ElectionRelay<V> {
     }
 
     fn check_active(&self) -> io::Result<()> {
-        let (id, _, _) = self.voter.quorum_view(&self.group)?;
-        if id != self.local_id {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Local workspace voter changed",
-            ));
-        }
-        Ok(())
+        self.quorum_view(&self.group).map(|_| ())
     }
 }
 
-impl<V: Voter> ElectionLink<V> {
+fn allowed_membership(
+    genesis: &BTreeMap<String, QuorumNode>,
+    roster: &ServerRoster,
+    membership: &Membership,
+    group: &QuorumGroup,
+) -> bool {
+    if group.workspace_raft() {
+        let config = membership.get_joint_config().as_slice();
+        return (1..=2).contains(&config.len())
+            && config.iter().all(|voters| !voters.is_empty())
+            && config.iter().flatten().all(|id| membership.get_node(id).is_some())
+            && membership.nodes().all(|(id, node)| {
+                genesis.get(id) == Some(node)
+                    || group.active_learner(roster, id).as_ref() == Some(node)
+            });
+    }
+    let directory = group.workspace_id.is_none();
+    let initial: BTreeSet<_> = genesis.keys().cloned().collect();
+    let mut groups = std::iter::once(initial).chain(
+        roster.directory_voter_history.iter().map(|commit| &commit.voters)
+            .chain(roster.directory_voter_change.iter())
+            .filter(|_| directory)
+            .map(|config| config.server_ids.iter().cloned().collect()),
+    );
+    let mut previous = None;
+    let allowed_sets = groups.any(|next| {
+        let matches = match membership.get_joint_config().as_slice() {
+            [voters] => voters == &next,
+            [old, new] => previous.as_ref() == Some(old) && new == &next,
+            _ => false,
+        };
+        previous = Some(next);
+        matches
+    });
+    allowed_sets
+        && genesis.iter().all(|(id, node)| membership.get_node(id) == Some(node))
+        && membership.get_joint_config().iter().flatten().all(|id| membership.get_node(id).is_some())
+        && membership.nodes().all(|(id, node)| {
+            genesis.get(id).or_else(|| {
+                if directory { roster.directory_learners.get(id) } else { None }
+            }) == Some(node)
+        })
+}
+impl<V: Voter + Send> Voter for ElectionRelay<V> {
+    fn quorum_view(
+        &self,
+        group: &QuorumGroup,
+    ) -> io::Result<(String, ServerRoster, QuorumVoters)> {
+        if group != &self.group {
+            return Err(membership_changed());
+        }
+        let (id, roster, voters) = self.voter.quorum_view(group)?;
+        if id != self.local_id
+            || (!self.members.contains_key(&id) && group.active_learner(&roster, &id).is_none())
+            || voters.server_ids.len() != self.members.len()
+            || voters.server_ids.iter().any(|id| {
+                self.members.get(id).is_none_or(|node| {
+                    roster.quorum_keys.get(id) != Some(&node.signing_key)
+                        || roster.quorum_agreement_keys.get(id) != Some(&node.agreement_key)
+                })
+            })
+        {
+            return Err(membership_changed());
+        }
+        Ok((id, roster, voters))
+    }
+
+    fn sign_quorum(&self, key: &[u8; 32], bytes: &[u8]) -> io::Result<DirectoryAttestation> {
+        self.voter.sign_quorum(key, bytes)
+    }
+}
+
+fn membership_changed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Quorum voter identities do not match committed workspace membership",
+    )
+}
+
+impl<V: Voter + Send> ElectionLink<V> {
     async fn exchange(
         &self,
         election: Election,
@@ -314,7 +437,7 @@ impl<V: Voter> ElectionLink<V> {
                 expires_at_ms: now().saturating_add(ttl.as_millis() as u64),
                 election,
             };
-            relay.client.submit(relay.voter.as_ref(), packet).await?;
+            relay.client.submit(relay.as_ref(), packet).await?;
             let response = receive.await.map_err(io::Error::other)?;
             relay.check_active()?;
             Ok(response)
@@ -324,25 +447,7 @@ impl<V: Voter> ElectionLink<V> {
     }
 }
 
-impl<V: Voter + Send + 'static> NetVote<VoteConfig> for ElectionLink<V> {
-    async fn vote(
-        &mut self,
-        rpc: VoteRequest<VoteConfig>,
-        option: RPCOption,
-    ) -> Result<VoteResponse<VoteConfig>, RPCError<VoteConfig>> {
-        ElectionLink::vote(self, rpc, option).await
-    }
-
-    async fn pre_vote(
-        &mut self,
-        rpc: VoteRequest<VoteConfig>,
-        option: RPCOption,
-    ) -> Result<VoteResponse<VoteConfig>, RPCError<VoteConfig>> {
-        ElectionLink::pre_vote(self, rpc, option).await
-    }
-}
-
-impl<V: Voter> ElectionLink<V> {
+impl<V: Voter + Send> ElectionLink<V> {
     pub async fn vote<C>(
         &self,
         rpc: VoteRequest<C>,

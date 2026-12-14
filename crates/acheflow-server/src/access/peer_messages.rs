@@ -2,11 +2,10 @@ use super::{server_membership::bearer, *};
 use acheflow_extension_api::integration::valid_id;
 use acheflow_media_api::{
     peer_messages::{
-        ANCHOR_PROJECT_EVENTS, ANCHOR_TEAM_CHAT, CHAT_CLEAR, CHAT_DELETE, CHAT_MESSAGE, ChatPayload,
-        CLIENT_EXECUTION, DONATION, DONATION_CORRECTION, INTERACTION, INTERACTION_REQUESTED,
-        LIVE_FORMAT, MAX_MESSAGES, MessageSupport, POLL, PROTOCOL_VERSION, PeerBatch, PeerReceipt,
-        ProjectPayload, RELAY_ROUTE, TEAM_CHAT, chat_topic,
-        project_topic,
+        ANCHOR_CHAT_COMMANDS, ANCHOR_PROJECT_EVENTS, ANCHOR_TEAM_CHAT, CHAT_CLEAR, CHAT_DELETE,
+        CHAT_MESSAGE, CLIENT_EXECUTION, ChatPayload, DONATION, DONATION_CORRECTION, INTERACTION,
+        INTERACTION_REQUESTED, LIVE_FORMAT, MAX_MESSAGES, MessageSupport, POLL, PROTOCOL_VERSION,
+        PeerBatch, PeerReceipt, ProjectPayload, RELAY_ROUTE, TEAM_CHAT, chat_topic, project_topic,
     },
     project_events::{EventBatch, EventInput},
     server_membership::{SHARED_CHAT_BATCH, SharedChatItem, SharedChatPublish},
@@ -43,8 +42,11 @@ const HANDLERS: [(&str, Handler); 12] = [
 pub(super) fn support() -> MessageSupport {
     MessageSupport {
         versions: vec![PROTOCOL_VERSION],
-        topics: HANDLERS.iter().map(|(topic, _)| (*topic).into())
-            .chain([ANCHOR_TEAM_CHAT.into(), ANCHOR_PROJECT_EVENTS.into()]).collect(),
+        topics: HANDLERS
+            .iter()
+            .map(|(topic, _)| (*topic).into())
+            .chain([ANCHOR_TEAM_CHAT.into(), ANCHOR_PROJECT_EVENTS.into(), ANCHOR_CHAT_COMMANDS.into()])
+            .collect(),
     }
 }
 

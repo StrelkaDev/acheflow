@@ -342,6 +342,13 @@ mod tests {
         let roster = ServerRoster {
             quorum_keys: Default::default(),
             quorum_agreement_keys: Default::default(),
+            directory_voters: None,
+            directory_quorum_active: false,
+            directory_learners: Default::default(),
+            directory_voter_change: None,
+            directory_voter_history: Vec::new(),
+            directory_credentials_digest: None,
+            directory_writes_sealed: false,
             network_id: None,
             anchors: Default::default(),
             coordinator_id: "coordinator".into(),

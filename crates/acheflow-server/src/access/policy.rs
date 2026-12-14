@@ -32,6 +32,7 @@ impl Principal {
             }
             ControlAction::SetCommand { .. }
             | ControlAction::SetInteraction { .. }
+            | ControlAction::TriggerInteractionOn { .. }
             | ControlAction::TriggerInteraction { .. } => {
                 self.all(&[P::InteractiveManage, P::ScenesManage])
             }
@@ -51,6 +52,9 @@ impl Principal {
         if !self.allows(P::ServerChatSend) {
             snapshot.chat_senders.clear();
         }
+        if !self.all(&[P::InteractiveManage, P::ScenesManage]) {
+            snapshot.interaction_executors.clear();
+        }
         if !self.allows(P::ExtensionsConfigure) {
             for provider in &mut snapshot.server_providers {
                 provider.account_id = None;
@@ -63,6 +67,7 @@ impl Principal {
                 .client_executors
                 .iter_mut()
                 .flat_map(|executor| &mut executor.connections)
+                .chain(snapshot.interaction_executors.iter_mut().filter_map(|executor| executor.connection.as_mut()))
             {
                 connection.account_id.clear();
             }

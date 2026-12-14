@@ -13,22 +13,22 @@ const REPLICATION_DEADLINE: Duration = Duration::from_secs(8);
 const REPLICATION_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const DELIVERY_BYTES: usize = 32 * 1024;
 
-/// The voting node's active workspace and authenticated view of the relay
-/// routes. Read it again after IO so a workspace change fences pending replies.
+/// The voting node's authenticated routes for a quorum group. Read them
+/// again after IO to fence replies after a workspace or configuration change.
 pub trait Voter: Sync {
     fn quorum_view(
         &self,
-        group: &WorkspaceGroup,
-    ) -> io::Result<(String, ServerRoster, WorkspaceVoters)>;
+        group: &QuorumGroup,
+    ) -> io::Result<(String, ServerRoster, QuorumVoters)>;
     fn sign_quorum(&self, public_key: &[u8; 32], bytes: &[u8]) -> io::Result<DirectoryAttestation>;
 }
 
 impl Voter for Access {
     fn quorum_view(
         &self,
-        group: &WorkspaceGroup,
-    ) -> io::Result<(String, ServerRoster, WorkspaceVoters)> {
-        if !self.host.owns(&group.workspace_id) {
+        group: &QuorumGroup,
+    ) -> io::Result<(String, ServerRoster, QuorumVoters)> {
+        if group.workspace_id.as_deref().is_some_and(|id| !self.host.owns(id)) {
             return Err(scope_changed());
         }
         let (roster, voters) = self.registry.quorum_routing(group).map_err(to_io)?;
@@ -47,7 +47,7 @@ impl Voter for Access {
 #[derive(Clone, Debug)]
 pub struct Receipt {
     path: &'static str,
-    group: WorkspaceGroup,
+    group: QuorumGroup,
     anchor_id: String,
     anchor_url: String,
     anchor_key: [u8; 32],
@@ -89,7 +89,7 @@ impl Client {
             return Err(scope_changed());
         }
         let proof = voter.sign_quorum(
-            scope.voter_key(&local).ok_or_else(scope_changed)?,
+            scope.voter_key(&body.group, &local).ok_or_else(scope_changed)?,
             &body.signing_bytes()?,
         )?;
         let packet = Signed { body, proof };
@@ -103,7 +103,7 @@ impl Client {
     async fn upload(
         &self,
         voter: &impl Voter,
-        group: &WorkspaceGroup,
+        group: &QuorumGroup,
         sender: &str,
         path: &'static str,
         request: &impl serde::Serialize,
@@ -153,14 +153,20 @@ impl Client {
     pub async fn poll(
         &self,
         voter: &impl Voter,
-        group: &WorkspaceGroup,
+        group: &QuorumGroup,
         receipts: &[Receipt],
     ) -> io::Result<Vec<Received>> {
         let (local, scope) = view(voter, group)?;
-        let polls = stream::iter(scope.roster.anchors.iter())
-            .filter(|(id, url)| std::future::ready(scope.has_route(id, url)))
+        let routes: Vec<_> = scope
+            .roster
+            .anchors
+            .iter()
+            .filter(|(id, url)| scope.has_route(id, url))
+            .map(|(id, url)| (id.clone(), url.clone()))
+            .collect();
+        let polls = stream::iter(routes)
             .map(|(id, url)| async move {
-                self.poll_anchor(voter, group, id, url, receipts)
+                self.poll_anchor(voter, group, &id, &url, receipts)
                     .await
                     .map(|(poll, delivery)| (poll, url, delivery))
             })
@@ -179,7 +185,7 @@ impl Client {
         let mut contacted = false;
         let mut packets = BTreeMap::<(String, String), (Signed<Packet>, Vec<Receipt>)>::new();
         for (poll, url, delivery) in replies {
-            if !current.has_route(&poll.anchor_id, url)
+            if !current.has_route(&poll.anchor_id, &url)
                 || current.verify_delivery(&poll, &delivery, time).is_err()
             {
                 continue;
@@ -224,7 +230,7 @@ impl Client {
     async fn poll_anchor(
         &self,
         voter: &impl Voter,
-        group: &WorkspaceGroup,
+        group: &QuorumGroup,
         id: &str,
         url: &str,
         receipts: &[Receipt],
@@ -268,7 +274,7 @@ impl Client {
 
 fn prepare_poll(
     voter: &impl Voter,
-    group: &WorkspaceGroup,
+    group: &QuorumGroup,
     id: &str,
     url: &str,
     receipts: &[Receipt],
@@ -291,7 +297,11 @@ fn prepare_poll(
         .take(limit)
         .map(|receipt| receipt.packet_id.clone())
         .collect();
-    let key = *scope.voter_key(&local)?;
+    let key = *if path == super::REPLICATION_PATH {
+        scope.replication_key(group, &local)
+    } else {
+        scope.voter_key(group, &local)
+    }?;
     Some((
         Poll {
             group: group.clone(),
@@ -346,12 +356,12 @@ impl Scope {
     }
 }
 
-fn view(voter: &impl Voter, group: &WorkspaceGroup) -> io::Result<(String, Scope)> {
+fn view(voter: &impl Voter, group: &QuorumGroup) -> io::Result<(String, Scope)> {
     let (local, roster, voters) = voter.quorum_view(group)?;
     let scope = Scope { roster, voters };
     if scope.roster.network_id() != group.network_id
-        || scope.voters.revision != group.voters_revision
-        || scope.voter_key(&local).is_none()
+        || scope.voters.revision != group.bootstrap_revision()
+        || scope.replication_key(group, &local).is_none()
     {
         return Err(scope_changed());
     }

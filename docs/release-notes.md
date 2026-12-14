@@ -1,5 +1,20 @@
 # Release notes
 
+## 0.1.17 — 2026-12-14
+
+- OpenRaft coordinates network directory changes and gives each active
+  workspace its own voting group for executor rules and assignments.
+- Workspace administrators can transfer leadership, change voters, and
+  configure standby voters to replace unavailable members after catching up.
+- Remote chat and interactive commands use the workspace leader and can travel
+  through anchors. Interactive commands can target a server or a registered
+  client.
+- Workspace leaders recover command handoffs and delivery receipts when
+  leadership changes. An unconfirmed result can be reconciled with a later
+  receipt without reissuing the command.
+- Anchor packet encryption works consistently across the OpenSSL versions
+  used by macOS and Linux nodes.
+
 ## 0.1.16 — 2026-12-09
 
 - The broadcast mode menu now includes Moderation with analytics, previews,

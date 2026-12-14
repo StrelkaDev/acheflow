@@ -233,6 +233,7 @@ fn HistoryRow(record: EventRecord) -> Element {
                         p {{tr(match outcome {
                             InteractionOutcome::Completed => "Interaction completed",
                             InteractionOutcome::Failed => "Interaction failed",
+                            InteractionOutcome::Unknown => "Interaction outcome unknown",
                         })}}
                     },
                     ProjectEvent::ClientExecution { action, outcome, .. } => rsx! {
@@ -240,6 +241,7 @@ fn HistoryRow(record: EventRecord) -> Element {
                             Capability::ChatSend => "Send chat message",
                             Capability::ChatDelete => "Delete chat message",
                             Capability::UserTimeout => "Time out user",
+                            Capability::InteractionTrigger => "Trigger interaction",
                             _ => "Client execution",
                         })}}
                         p {{tr(match outcome {

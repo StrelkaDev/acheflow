@@ -7,6 +7,14 @@ use acheflow_media_api::{
 };
 use tokio::time::Instant;
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecoveryCursor {
+    pub term: u64,
+    pub index: u64,
+    pub candidate: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::access) struct Upstream {
@@ -25,15 +33,56 @@ pub(in crate::access) struct Upstream {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) directory_authority_key: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) directory_attestation: Option<DirectoryAttestation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) successor_signing_key: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) recovery_cursor: Option<RecoveryCursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) managed_roles: Option<directory_recovery::DirectoryRoles>,
 }
 
 impl Upstream {
+    pub(super) fn display_roster(&self) -> Option<ServerRoster> {
+        let mut roster = self.roster.clone()?;
+        if let Some(roles) = &self.managed_roles {
+            roles.apply(&mut roster);
+        }
+        Some(roster)
+    }
+
+    pub(super) fn workspace_configuration(&self, workspace: &str) -> Option<&WorkspaceVoters> {
+        self.managed_roles.as_ref().and_then(|view| view.workspace_voters.get(workspace))
+            .or_else(|| self.workspace_voters.get(workspace))
+    }
+
+    pub(in crate::access) fn recovery_route(&self) -> Option<(&str, &str)> {
+        let roster = self.roster.as_ref().filter(|roster| roster.directory_writes_sealed)?;
+        let cursor = self.recovery_cursor.as_ref()?;
+        let endpoint = roster.anchors.get(&cursor.candidate)?;
+        Some((&cursor.candidate, endpoint))
+    }
+
     pub(super) fn validate(&self, local_id: &str) -> Result<()> {
         if self.successor_signing_key.is_some() && self.directory_replica.is_none()
+            || self.recovery_cursor.as_ref().is_some_and(|cursor| {
+                cursor.term == 0 || cursor.index == 0 || !hexadecimal(&cursor.candidate, 32)
+                    || self.roster.as_ref().is_none_or(|roster| !roster.directory_writes_sealed)
+            })
+            || self.managed_roles.as_ref().is_some_and(|roles| {
+                self.recovery_cursor.is_none() || self.roster.as_ref().is_none_or(|roster| !roles.valid(roster))
+            })
             || !workspace_voters::valid_configs(&self.workspace_voters)
             || (self.roster.is_none()
                 && (!self.workspace_voters.is_empty() || self.directory_authority_key.is_some()))
+            || self.directory_attestation.as_ref().is_some_and(|proof| {
+                self.roster.as_ref().is_none_or(|roster| {
+                    self.directory_authority_key.is_none()
+                        || directory_authority::verify_directory(
+                            self.directory_authority_key, Some(proof.clone()), roster, &self.workspace_voters,
+                        ).is_err()
+                })
+            })
             || self.directory_replica.as_ref().is_some_and(|replica| {
                 !replica.valid(local_id)
                     || self.roster.as_ref().is_none_or(|roster| {
@@ -63,7 +112,12 @@ impl Upstream {
             || self
                 .roster
                 .as_ref()
-                .is_some_and(|roster| !valid_roster(roster, local_id))
+                .is_some_and(|roster| {
+                    let base_member = self.recovery_cursor.as_ref()
+                        .filter(|_| self.managed_roles.as_ref().is_some_and(|view| view.admitted.contains_key(local_id)))
+                        .map_or(local_id, |cursor| cursor.candidate.as_str());
+                    !valid_roster(roster, base_member)
+                })
         {
             return Err(unavailable());
         }
@@ -97,6 +151,14 @@ pub(super) fn valid_roster(roster: &ServerRoster, local_id: &str) -> bool {
         && hexadecimal(&roster.coordinator_id, 32)
         && hexadecimal(roster.network_id(), 32)
         && roster.revision > 0
+        && directory_voters::valid_config(roster.directory_voters.as_ref())
+        && (!roster.directory_quorum_active || roster.directory_voters.is_some())
+        && (!roster.directory_writes_sealed || roster.directory_quorum_active)
+        && directory_voters::valid_learners(roster.directory_quorum_active, &roster.directory_learners)
+        && directory_voters::valid_change(roster)
+        && roster.directory_credentials_digest.as_ref().is_none_or(|digest| {
+            roster.directory_quorum_active && hexadecimal(digest, 64)
+        })
         && roster.members.len() <= MAX_MEMBERS
         && roster.members.iter().all(|member| {
             member.id != roster.coordinator_id
@@ -153,6 +215,9 @@ impl Registry {
                 message_support,
                 workspace_voters: membership.workspace_voters.clone(),
                 directory_replica: None,
+                directory_recovery: None,
+                directory_roles_writable: false,
+                workspace_rules_writable: None,
                 directory_handoff: membership
                     .directory_handoff
                     .as_ref()
@@ -168,12 +233,17 @@ impl Registry {
         Ok(ServerConnection {
             state,
             directory_handoff: None,
+            directory_recovery: None,
+            directory_roles_writable: false,
+            workspace_rules_writable: None,
             coordinator_url: Some(upstream.endpoint.clone()),
-            roster: upstream.roster.clone(),
+            roster: upstream.display_roster(),
             can_connect: can_connect && matches!(state, Pending | Revoked),
             local_project: None,
             coordinator_project: upstream.saved_project.clone(),
-            workspace_voters: upstream.workspace_voters.clone(),
+            workspace_voters: upstream.workspace_voters.keys()
+                .filter_map(|workspace| upstream.workspace_configuration(workspace)
+                    .map(|config| (workspace.clone(), config.clone()))).collect(),
             directory_replica: upstream.directory_replica.as_ref().map(|replica| {
                 DirectoryReplicaStatus {
                     roster_revision: replica.roster.revision,
@@ -201,6 +271,9 @@ impl Registry {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
         let disk = &inner.disk;
         let actor = disk.administrator(actor, now)?;
+        if disk.server_membership.directory_writes_sealed {
+            return Err(Error(409, "Legacy directory writes have been sealed."));
+        }
         if disk.server_membership.directory_handoff.is_some() {
             return Err(Error(
                 409,
@@ -240,7 +313,10 @@ impl Registry {
             workspace_voters: BTreeMap::new(),
             directory_replica: None,
             directory_authority_key: None,
+            directory_attestation: None,
             successor_signing_key: None,
+            recovery_cursor: None,
+            managed_roles: None,
         };
         let mut next = disk.clone();
         next.server_membership.upstream = Some(upstream.clone());
@@ -325,14 +401,14 @@ impl Registry {
         if let Some(current) = &upstream.roster {
             if current.coordinator_id != roster.coordinator_id
                 || current.network_id() != roster.network_id()
-                || current != &roster && current.revision >= roster.revision
+                || !roster_follows(current, &roster)
             {
                 return Err(invalid());
             }
         }
         let directory_authority_key = directory_authority::verify_directory(
             upstream.directory_authority_key,
-            directory_authority,
+            directory_authority.clone(),
             &roster,
             &workspace_voters,
         )?;
@@ -377,6 +453,7 @@ impl Registry {
             return Err(invalid());
         }
         let executor_rules = accepted_rules.clone().or(previous_rules);
+        let signed_voters = directory_authority.as_ref().map(|_| workspace_voters.clone());
         for (workspace, current) in &upstream.workspace_voters {
             use std::collections::btree_map::Entry;
             match workspace_voters.entry(workspace.clone()) {
@@ -397,13 +474,18 @@ impl Registry {
         if !workspace_voters::valid_configs(&workspace_voters) {
             return Err(invalid());
         }
-        let clear_replica = !roster.anchors.contains_key(&inner.disk.server_id)
-            && upstream.directory_replica.is_some();
+        let directory_authority = directory_authority
+            .filter(|_| signed_voters.as_ref() == Some(&workspace_voters));
+        let clear_replica = upstream.directory_replica.as_ref().is_some_and(|replica| {
+            !roster.anchors.contains_key(&inner.disk.server_id)
+                || (replica.roster.revision == roster.revision && replica.roster != roster)
+        });
         if upstream.roster.as_ref() != Some(&roster)
             || upstream.saved_project != saved_project
             || upstream.executor_rules != executor_rules
             || upstream.workspace_voters != workspace_voters
             || upstream.directory_authority_key != directory_authority_key
+            || upstream.directory_attestation != directory_authority
             || clear_replica
         {
             upstream.roster = Some(roster.clone());
@@ -411,6 +493,7 @@ impl Registry {
             upstream.executor_rules = executor_rules;
             upstream.workspace_voters = workspace_voters;
             upstream.directory_authority_key = directory_authority_key;
+            upstream.directory_attestation = directory_authority;
             if clear_replica {
                 upstream.directory_replica = None;
                 upstream.successor_signing_key = None;
@@ -439,9 +522,50 @@ impl Registry {
         upstream.workspace_voters.clear();
         upstream.directory_replica = None;
         upstream.directory_authority_key = None;
+        upstream.directory_attestation = None;
         upstream.successor_signing_key = None;
+        upstream.recovery_cursor = None;
+        upstream.managed_roles = None;
         persist(&self.path, &next)?;
         inner.disk = next;
         Ok(())
     }
+}
+
+pub(super) fn roster_follows(current: &ServerRoster, incoming: &ServerRoster) -> bool {
+    if !directory_voters::follows(current, incoming) {
+        return false;
+    }
+    if incoming.revision != current.revision {
+        return incoming.revision > current.revision;
+    }
+    if current.directory_voters.is_none() && incoming.directory_voters.is_some() {
+        // A newly upgraded peer may already have the signed legacy projection.
+        let mut projection = incoming.clone();
+        projection.directory_voters = None;
+        projection.directory_quorum_active = false;
+        projection.directory_learners.clear();
+        projection.directory_voter_change = None;
+        projection.directory_voter_history.clear();
+        projection.directory_credentials_digest = None;
+        projection.directory_writes_sealed = false;
+        return &projection == current;
+    }
+    let mut projection = incoming.clone();
+    if !current.directory_writes_sealed {
+        projection.directory_writes_sealed = false;
+    }
+    if current.directory_credentials_digest.is_none() {
+        projection.directory_credentials_digest = None;
+    }
+    if current.directory_voter_history.is_empty() {
+        directory_voters::project_first_change(&mut projection);
+    }
+    if current.directory_learners.is_empty() {
+        projection.directory_learners.clear();
+    }
+    if current.directory_voter_change.is_none() {
+        projection.directory_voter_change = None;
+    }
+    &projection == current
 }

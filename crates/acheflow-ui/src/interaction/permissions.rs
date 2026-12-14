@@ -75,12 +75,14 @@ fn PermissionCard(grant: CapabilityGrant) -> Element {
         ]);
     let send_supported =
         provider.is_some_and(|i| i.manifest.subscriptions.iter().any(|s| s == "chat.send"));
+    let interaction_supported =
+        provider.is_some_and(|i| i.manifest.subscriptions.iter().any(|s| s == "interaction.trigger"));
     let identity = grant.clone();
     rsx! {article {class:"permission-card",
         div {class:"permission-heading",div {h3 {"{name}"}p {class:"permission-channel","{title}"}}span {class:if revoked {"badge permission-revoked"} else if connected {"badge account-connected"} else {"badge"},{tr(label)}}}
         div {class:"permission-controls",role:"group","aria-label":trf("{0} channel permissions", &[&name]),
-            for (capability, label) in [(Capability::ChatRead,"Read chat"),(Capability::AudienceRead,"Read audience"),(Capability::ChatSend,"Send chat")] {
-                if capability != Capability::ChatSend || send_supported || grant.capabilities.contains(&capability) {
+            for (capability, label, supported) in [(Capability::ChatRead,"Read chat",true),(Capability::AudienceRead,"Read audience",true),(Capability::ChatSend,"Send chat",send_supported),(Capability::InteractionTrigger,"Trigger interaction",interaction_supported)] {
+                if supported || grant.capabilities.contains(&capability) {
                     {let active=grant.capabilities.contains(&capability);let identity=grant.clone();
                     rsx! {ActionButton {
                         class:if capability==Capability::ChatSend && !active {"permission-toggle allow-chat-send"} else {"permission-toggle"},

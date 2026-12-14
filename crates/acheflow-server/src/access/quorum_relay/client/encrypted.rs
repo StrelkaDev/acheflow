@@ -37,13 +37,13 @@ impl Client {
     pub async fn poll_replication(
         &self,
         voter: &(impl Voter + ReplicationPeer),
-        group: &WorkspaceGroup,
+        group: &QuorumGroup,
         receipts: &[Receipt],
     ) -> io::Result<Vec<ReceivedFrame>> {
         let (local, scope) = view(voter, group)?;
-        let replies = stream::iter(scope.roster.anchors.iter())
+        let replies = stream::iter(scope.roster.anchors)
             .map(|(id, url)| async move {
-                self.poll_replication_anchor(voter, group, id, url, receipts)
+                self.poll_replication_anchor(voter, group, &id, &url, receipts)
                     .await
                     .map(|(poll, delivery)| (poll, url, delivery))
             })
@@ -60,7 +60,7 @@ impl Client {
             if current_local != local {
                 return Err(scope_changed());
             }
-            if !current.has_route(&poll.anchor_id, url)
+            if !current.has_route(&poll.anchor_id, &url)
                 || current
                     .verify_replication_delivery(&poll, &delivery, now())
                     .is_err()
@@ -115,7 +115,7 @@ impl Client {
     async fn poll_replication_anchor(
         &self,
         voter: &impl Voter,
-        group: &WorkspaceGroup,
+        group: &QuorumGroup,
         id: &str,
         url: &str,
         receipts: &[Receipt],

@@ -4018,6 +4018,32 @@ async fn server_membership_is_scoped_versioned_and_revocable() {
             StatusCode::UNAUTHORIZED
         );
     }
+    let can_read_and_manage = [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(peer.token.as_str()), StatusCode::UNAUTHORIZED),
+        (Some(viewer.as_str()), StatusCode::FORBIDDEN),
+    ];
+    for (token, status) in can_read_and_manage {
+        assert_eq!(
+            call(&app, "GET", registry, token, empty.clone(), None)
+                .await
+                .status(),
+            status,
+        );
+        assert_eq!(
+            call(
+                &app,
+                "PUT",
+                server_membership::DIRECTORY_VOTERS_PATH,
+                token,
+                json!({"expected_revision":0,"server_ids":[id]}),
+                None,
+            )
+            .await
+            .status(),
+            status,
+        );
+    }
 
     let second_invite =
         value(call(&app, "POST", invitations, Some(&owner), role, None).await).await;

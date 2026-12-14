@@ -1,6 +1,6 @@
 use super::{directory_authority, *};
-use crate::quorum::relay::WorkspaceGroup;
-use acheflow_media_api::server_membership::QuorumAgreement;
+use crate::quorum::relay::QuorumGroup;
+use acheflow_media_api::server_membership::{QuorumAgreement, QuorumVoters};
 use openssl::pkey::{Id, PKey, Private};
 
 mod replication;
@@ -18,7 +18,7 @@ fn agreement_key(disk: &Disk) -> Result<PKey<Private>> {
     PKey::private_key_from_raw_bytes(private, Id::X25519).map_err(|_| unavailable())
 }
 
-fn agreement_public(disk: &Disk) -> Result<[u8; 32]> {
+pub(super) fn agreement_public(disk: &Disk) -> Result<[u8; 32]> {
     agreement_key(disk)?
         .raw_public_key()
         .ok()
@@ -71,10 +71,26 @@ fn registration_bytes(network: &str, server: &str) -> Result<Vec<u8>> {
 }
 
 impl Registry {
+    pub(in crate::access) fn workspace_group(&self, workspace: &str) -> Option<QuorumGroup> {
+        let inner = self.inner.lock().ok()?;
+        let membership = &inner.disk.server_membership;
+        let (network_id, voters) = if let Some(upstream) = &membership.upstream {
+            (upstream.roster.as_ref()?.network_id(), upstream.workspace_configuration(workspace)?)
+        } else {
+            (membership.network_id.as_deref().unwrap_or(&inner.disk.server_id),
+                membership.workspace_voters.get(workspace)?)
+        };
+        Some(QuorumGroup {
+            network_id: network_id.to_owned(),
+            workspace_id: Some(workspace.to_owned()),
+            voters_revision: if voters.revision == 1 { 0 } else { voters.revision },
+        })
+    }
+
     pub(in crate::access) fn quorum_routing(
         &self,
-        group: &WorkspaceGroup,
-    ) -> Result<(ServerRoster, WorkspaceVoters)> {
+        group: &QuorumGroup,
+    ) -> Result<(ServerRoster, QuorumVoters)> {
         let inner = self.inner.lock().map_err(|_| unavailable())?;
         quorum_routing_for(&inner.disk, group)
     }
@@ -271,25 +287,27 @@ pub(super) fn register_agreement(
 
 fn quorum_routing_for(
     disk: &Disk,
-    group: &WorkspaceGroup,
-) -> Result<(ServerRoster, WorkspaceVoters)> {
+    group: &QuorumGroup,
+) -> Result<(ServerRoster, QuorumVoters)> {
     let membership = &disk.server_membership;
     let roster = membership
-        .anchor_roster(&disk.server_id)
+        .routing_roster(&disk.server_id)
         .filter(|roster| roster.network_id() == group.network_id)
         .ok_or(Error(409, "Quorum network is not available."))?;
-    let configs = match &membership.upstream {
-        Some(upstream) if upstream.directory_authority_key.is_some() => &upstream.workspace_voters,
-        Some(_) => return Err(Error(409, "Quorum directory has not been authenticated.")),
-        None => &membership.workspace_voters,
-    };
-    let voters = configs
-        .get(&group.workspace_id)
-        .filter(|voters| voters.revision == group.voters_revision)
+    let upstream = membership.upstream.as_ref();
+    if upstream.is_some_and(|upstream| upstream.directory_authority_key.is_none()) {
+        return Err(Error(409, "Quorum directory has not been authenticated."));
+    }
+    let voters = match (group.workspace_id.as_deref(), upstream) {
+        (Some(workspace), Some(upstream)) => upstream.workspace_configuration(workspace),
+        (Some(workspace), None) => membership.workspace_voters.get(workspace),
+        (None, _) => roster.directory_voters.as_ref(),
+    }
+    .filter(|voters| voters.revision == group.bootstrap_revision())
         .cloned()
         .ok_or(Error(
             409,
-            "Quorum workspace configuration is not available.",
+            "Quorum voting configuration is not available.",
         ))?;
     Ok((roster, voters))
 }

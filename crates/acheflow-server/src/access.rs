@@ -1,5 +1,7 @@
 //! Device authentication is required even for requests arriving over loopback.
 mod anchor_transport;
+mod directory_quorum;
+mod workspace_quorum;
 mod direct_actions;
 mod packages;
 mod personal_accounts;
@@ -38,6 +40,11 @@ pub(crate) struct Access {
     account_checks: tokio::sync::Semaphore,
     monitor_slots: Arc<tokio::sync::Semaphore>,
     membership_link: server_membership::Link,
+    directory_quorum_root: PathBuf,
+    workspace_quorum_root: PathBuf,
+    workspace_authority: workspace_quorum::Authority,
+    directory_recovery: directory_quorum::recovery::RecoveryInbox,
+    directory_writer: directory_quorum::managed::Writer,
     anchor_transport: anchor_transport::Transport,
     quorum_relay: quorum_relay::Mailbox<crate::quorum::relay::Signed<crate::quorum::relay::Packet>>,
     replication_relay: quorum_relay::Mailbox<crate::quorum::replication::SealedFrame>,
@@ -87,6 +94,8 @@ impl Access {
         host: Arc<crate::control::ControlHost>,
     ) -> Result<Arc<Self>, String> {
         let package_root = path.with_extension("packages");
+        let directory_quorum_root = path.with_extension("directory-raft");
+        let workspace_quorum_root = path.with_extension("workspace-raft");
         let project_copies = project_transfer::Copies::new(path.with_extension("project-copies"));
         let remote_chat = remote_chat::Network::new(path.with_extension("remote-chat"));
         let registry = Registry::open(path).map_err(|e| e.1.to_owned())?;
@@ -115,6 +124,11 @@ impl Access {
             account_checks: tokio::sync::Semaphore::new(2),
             monitor_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             membership_link: server_membership::Link::new()?,
+            directory_quorum_root,
+            workspace_quorum_root,
+            workspace_authority: Default::default(),
+            directory_recovery: Default::default(),
+            directory_writer: Default::default(),
             anchor_transport: anchor_transport::Transport::new()?,
             quorum_relay: Default::default(),
             replication_relay: Default::default(),
@@ -200,6 +214,23 @@ impl Access {
         );
     }
 
+    pub(crate) async fn sync_directory_quorum(self: Arc<Self>, shutdown: crate::Shutdown) {
+        tokio::join!(
+            directory_quorum::sync(self.clone(), shutdown.clone()),
+            workspace_quorum::sync(self, shutdown),
+        );
+    }
+
+    pub(crate) fn shared_workspace_rules(
+        &self,
+        workspace: &acheflow_media_api::workspace::Workspace,
+    ) -> acheflow_media_api::server_workspace::SharedExecutorRules {
+        let Some(group) = self.registry.workspace_group(&workspace.id) else {
+            return workspace.executor_rules.clone();
+        };
+        self.workspace_authority.cached_rules(&group)
+    }
+
     pub(crate) async fn claim_chat_collector(
         &self,
         request: acheflow_media_api::server_membership::ChatCollectorRequest,
@@ -248,6 +279,26 @@ impl Access {
         &self, workspace: &str, send: acheflow_media_api::remote_chat::SendRequest,
     ) -> Result<bool, String> {
         remote_chat::queue(self, workspace, send)
+    }
+
+    pub(crate) fn queue_remote_interaction(
+        &self, workspace: &str, request: acheflow_media_api::remote_chat::InteractionRequest,
+    ) -> Result<bool, String> {
+        let queued = remote_chat::queue_interaction(self, workspace, request.clone())?;
+        if queued {
+            remote_chat::record_interaction_request(self, workspace, &request);
+        }
+        Ok(queued)
+    }
+
+    pub(crate) fn remote_interaction_executors(
+        &self, workspace: &str,
+    ) -> Vec<acheflow_media_api::remote_chat::InteractionExecutor> {
+        remote_chat::interaction_directory(self, workspace)
+    }
+
+    pub(crate) fn workspace_command_routing(&self, workspace: &str) -> bool {
+        self.registry.workspace_group(workspace).is_some()
     }
 
     pub(crate) fn restore_remote_chat(&self, workspace: &str, interaction: &mut acheflow_control::interaction::Interaction) {
@@ -356,6 +407,9 @@ async fn authorize(
         (&Method::POST, "/api/server-membership/join")
             | (&Method::GET, "/api/server-membership/peer-roster")
             | (&Method::POST, server_membership::DISCOVERY_PATH)
+            | (&Method::POST, server_membership::DIRECTORY_COMMIT_PATH)
+            | (&Method::POST, server_membership::DIRECTORY_RECOVERY_RECEIPT_PATH)
+            | (&Method::GET, server_membership::DIRECTORY_RECOVERY_CERTIFICATE_PATH)
             | (&Method::GET, server_membership::DIRECTORY_REPLICA_PATH)
             | (&Method::POST, server_membership::HANDOFF_READY_PATH)
             | (&Method::POST, server_membership::HANDOFF_CHALLENGE_PATH)
@@ -492,6 +546,9 @@ async fn authorize(
             principal.allows(P::AccessManage)
         }
         (&Method::GET, "/api/server-membership/roster")
+        | (&Method::PUT, server_membership::DIRECTORY_VOTERS_PATH)
+        | (&Method::PUT, server_membership::DIRECTORY_CHANGE_PATH)
+        | (&Method::PUT, server_membership::DIRECTORY_WRITE_SEAL_PATH)
         | (&Method::POST, server_membership::HANDOFF_PATH)
         | (&Method::GET | &Method::POST, anchor_transport::PROBES)
         | (&Method::GET | &Method::POST | &Method::DELETE, "/api/server-membership/connection")
@@ -501,8 +558,15 @@ async fn authorize(
         (&Method::PUT, path) if path.starts_with("/api/server-membership/anchors/") => {
             principal.allows(P::AccessManage)
         }
+        (&Method::PUT, path) if path.starts_with(server_membership::DIRECTORY_LEARNERS_PATH) => {
+            principal.allows(P::AccessManage)
+        }
         (&Method::PUT, path) if path.starts_with("/api/server-membership/workspaces/")
             && path.ends_with("/voters") => principal.allows(P::AccessManage),
+        (&Method::GET | &Method::PUT, path) if path.starts_with("/api/server-membership/workspaces/")
+            && path.ends_with("/voter-replacement") => principal.allows(P::AccessManage),
+        (&Method::POST, path) if path.starts_with("/api/server-membership/workspaces/")
+            && path.ends_with("/leadership-transfer") => principal.allows(P::AccessManage),
         (&Method::DELETE | &Method::PUT, path) if path.starts_with("/api/server-membership/members/") => {
             principal.allows(P::AccessManage)
         }
@@ -548,7 +612,7 @@ async fn authorize(
         (&Method::POST, "/api/project-team-chat") => principal.allows(P::TeamChatSend),
         (&Method::GET, "/api/project-chat-history") => principal.allows(P::ChatRead),
         (&Method::GET, project_transfer::TRANSFER | project_transfer::COPIES | project_transfer::BINDINGS)
-        | (&Method::GET | &Method::PUT, project_transfer::RULES)
+        | (&Method::GET | &Method::PUT, project_transfer::RULES | project_transfer::ASSIGNMENTS)
         | (&Method::POST, project_transfer::TRANSFER | project_transfer::RESTORE | project_transfer::APPLY) => {
             project_transfer::allowed(&principal)
         }

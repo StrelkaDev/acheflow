@@ -48,8 +48,13 @@ impl Key {
                 donation.id.clone(),
                 *source_revision,
             ),
-            ProjectEvent::Interaction { event_id, .. } => {
-                Self::Interaction(input.source.clone(), event_id.clone())
+            ProjectEvent::Interaction { event_id, outcome, .. } => {
+                let key = if matches!(outcome, acheflow_media_api::project_events::InteractionOutcome::Unknown) {
+                    format!("{event_id}:unknown")
+                } else {
+                    event_id.clone()
+                };
+                Self::Interaction(input.source.clone(), key)
             }
             ProjectEvent::InteractionRequested { event_id, .. } => {
                 Self::InteractionRequested(input.source.clone(), event_id.clone())
@@ -507,7 +512,7 @@ pub(in crate::access) fn validate_input(input: &EventInput) -> Result<()> {
         }
         ProjectEvent::ClientExecution { event_id, action, .. } => {
             if !valid_id(event_id, 256)
-                || !matches!(action, Capability::ChatSend | Capability::ChatDelete | Capability::UserTimeout)
+                || !matches!(action, Capability::ChatSend | Capability::ChatDelete | Capability::UserTimeout | Capability::InteractionTrigger)
             {
                 return Err(invalid());
             }

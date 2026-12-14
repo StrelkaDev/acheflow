@@ -16,7 +16,7 @@ impl ReplicationPeer for Access {
             .map_err(|_| to_io(unavailable()))?;
         let disk = &disk.disk;
         let context =
-            keys(disk, &header.group, &header.sender_id, &header.recipient_id).map_err(to_io)?;
+            keys(disk, &header, &header.sender_id, &header.recipient_id).map_err(to_io)?;
         if !header.valid_at(data.len(), crate::control::now_ms()) {
             return Err(to_io(invalid()));
         }
@@ -51,7 +51,7 @@ impl ReplicationPeer for Access {
         })
     }
 
-    fn open_frame(&self, expected: &WorkspaceGroup, frame: &SealedFrame) -> io::Result<Vec<u8>> {
+    fn open_frame(&self, expected: &QuorumGroup, frame: &SealedFrame) -> io::Result<Vec<u8>> {
         let _workspace = self.replication_workspace(expected)?;
         let header = &frame.header;
         if &header.group != expected
@@ -66,7 +66,7 @@ impl ReplicationPeer for Access {
             .map_err(|_| to_io(unavailable()))?;
         let disk = &disk.disk;
         let context =
-            keys(disk, expected, &header.recipient_id, &header.sender_id).map_err(to_io)?;
+            keys(disk, header, &header.recipient_id, &header.sender_id).map_err(to_io)?;
         let signed = signing_bytes(header, &frame.nonce, &frame.tag, &frame.ciphertext)?;
         directory_authority::verify_message(&context.remote_signing, &frame.proof, &signed)
             .map_err(|_| to_io(invalid()))?;
@@ -86,9 +86,12 @@ impl ReplicationPeer for Access {
 impl Access {
     fn replication_workspace(
         &self,
-        group: &WorkspaceGroup,
-    ) -> io::Result<std::sync::RwLockReadGuard<'_, Option<acheflow_media_api::workspace::Workspace>>>
+        group: &QuorumGroup,
+    ) -> io::Result<Option<std::sync::RwLockReadGuard<'_, Option<acheflow_media_api::workspace::Workspace>>>>
     {
+        let Some(workspace_id) = group.workspace_id.as_deref() else {
+            return Ok(None);
+        };
         let workspace = self
             .host
             .runtime
@@ -97,11 +100,11 @@ impl Access {
             .map_err(|_| to_io(unavailable()))?;
         if workspace
             .as_ref()
-            .is_none_or(|active| active.id != group.workspace_id)
+            .is_none_or(|active| active.id != workspace_id)
         {
             return Err(to_io(forbidden()));
         }
-        Ok(workspace)
+        Ok(Some(workspace))
     }
 }
 
@@ -111,19 +114,17 @@ struct Keys {
     remote_signing: [u8; 32],
 }
 
-fn keys(disk: &Disk, group: &WorkspaceGroup, local: &str, remote: &str) -> Result<Keys> {
+fn keys(disk: &Disk, header: &Header, local: &str, remote: &str) -> Result<Keys> {
     if local != disk.server_id || local == remote {
         return Err(forbidden());
     }
+    let group = &header.group;
     let (roster, voters) = quorum_routing_for(disk, group)?;
-    for id in [local, remote] {
-        if voters
-            .server_ids
-            .binary_search_by(|voter| voter.as_str().cmp(id))
-            .is_err()
-        {
-            return Err(forbidden());
-        }
+    if !header.route_allowed(
+        |id| group.permits_voter(&roster, &voters, id),
+        |id| group.active_learner(&roster, id).is_some(),
+    ) {
+        return Err(forbidden());
     }
     if roster.quorum_agreement_keys.get(local) != Some(&agreement_public(disk)?) {
         return Err(forbidden());

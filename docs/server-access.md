@@ -110,8 +110,10 @@ Relay, and deactivate connected inputs and running extensions before applying.
 **Restore previous copy** swaps the two saved revisions. Apply the restored
 revision explicitly if it should replace the saved workspace.
 
-On the coordinator, open **Shared executor rules** to allow only listed
-provider, account and channel combinations. Select capabilities per entry.
+Open **Shared executor rules** on the active workspace leader when workspace
+voters are configured. For a workspace without configured voters, open the panel
+on the coordinator. Select the permitted provider, account and channel
+combinations and their capabilities.
 These rules limit registered server and client executors and preserve their
 local grants and provider authorization. An empty list blocks registered
 execution. **Local permissions** uses the server's own settings. The rules
@@ -240,12 +242,72 @@ the coordinator or sign in to it from a member with **Manage device access**.
 Select servers currently active in that workspace. A configured voter stays
 on the list after it disconnects, changes workspace or is removed from the
 network roster. The majority is half the configured list rounded down plus one.
-A stale edit asks you to review the current list before retrying. This list
-configures the voters for future workspace elections.
-The panel shows a preferred candidate when enough configured voters have
-fresh announcements for that workspace. It lists an active anchor voter ahead
-of an equally eligible server. This display uses announcements. Workspace
-elections will also check replication progress and require a majority vote.
+The initial voter configuration starts a Raft group for that workspace.
+The leader commits shared executor rules and command assignments with the
+configured majority. If the leader goes offline, the remaining majority can
+elect a successor and continue editing. Configured workspaces start with an
+empty shared grant list until the leader saves a policy. Shared policies are
+available on the voters and servers already following the workspace log.
+
+Edit an existing voting set on the active workspace leader. The workspace
+logs the requested set, synchronizes new servers as learners and lets OpenRaft
+commit the new membership. The leader stays in the requested set. Switch to
+the server hosting the workspace to see the committed revision. Changes keep
+the shared rules and existing command assignments, including assignments to
+servers that stop voting and remain enrolled.
+
+To remove the current leader from the voting set, open **Transfer workspace
+leadership** on that server and select another voter. The target must be
+reachable and caught up. Once the target commits an entry as leader, open
+the voter settings on that server to remove the former leader. A second
+transfer request is rejected while a transfer is in progress. If the selected
+server drops out before committing, the remaining majority can elect a
+leader and resume editing with the committed rules and assignments.
+
+On the active workspace leader, open **Automatic voter replacement** to set
+the offline interval and authorize standby servers in order of preference.
+The initial interval is 30 seconds. An empty list disables replacement.
+An eligible standby first follows the workspace log as a learner. After a
+voter has been unavailable for the configured interval, the leader proposes
+one replacement using a caught-up standby. The current voting majority must
+commit the proposal before OpenRaft changes the voting set. The size of the
+voting set stays the same, and a promoted server is removed from the reserve
+list.
+
+The same policy is available through
+`GET /api/server-membership/workspaces/{workspace_id}/voter-replacement` and
+`PUT /api/server-membership/workspaces/{workspace_id}/voter-replacement`. Send
+the last returned `revision`, `offline_after_secs` between 10 and 3600, and
+`standby_ids` in preference order.
+
+Administrators can read or replace the assignment map through
+`GET /api/server-membership/command-assignments` and
+`PUT /api/server-membership/command-assignments`. Use the active `workspace_id`,
+the last returned `revision`, and an `executors` map from command names to
+server IDs in the workspace voting set.
+
+For `chat.send`, an assignment limits remote chat senders to the selected
+server. In a workspace with a quorum, participants exchange remote chat work
+with that workspace's leader through the anchor transport. The server receiving
+a command confirms its assignment revision with the leader before issuing a
+local send instruction. The leader, sender and receiving server must be active
+in the same workspace.
+
+The workspace quorum records the command identity before handing off remote
+chat, then replicates executor acceptance and the delivery result. The
+receiving server can report to the next leader using the original handoff
+identity. A handoff with no confirmed outcome expires as unknown. A later
+receipt can resolve that outcome. Message text stays out of the replicated
+receipt log.
+
+In a workspace with a quorum, **Interactions** shows available server and
+client executors. Select a destination when several executors support an
+interaction. An `interaction.trigger` assignment limits the selection to
+one server, including its authorized clients. Server bindings must be enabled
+on the selected server. Client extensions must advertise and have permission
+for `interaction.trigger`. A command targets the selected client generation
+and connection. The workspace quorum records the handoff and result under
+one command identity across leadership changes.
 
 In **Servers**, enable **Anchor server** beside any server with a stable HTTPS
 address and save that address. You can mark multiple servers. The network
@@ -258,8 +320,10 @@ Both participants must have the same active workspace. The response identifies
 the relay that queued the probe. Read `GET /api/server-membership/anchor-probes`
 on the destination to confirm receipt by probe ID. Participants make outbound
 requests and anchors queue encrypted probes in memory. The network coordinator
-issues short-lived transport credentials. Chat, project events and commands
-use their existing coordinator routes on networks without anchors.
+issues short-lived transport credentials. Without configured anchors, remote
+chat for a workspace quorum uses the network coordinator's mailbox. Chat in
+workspaces without a quorum and project events retain their existing
+coordinator routes on networks without anchors.
 
 On a network with anchors, senders try the configured anchors first. If none
 accepts within the routing deadline, the network coordinator can queue the

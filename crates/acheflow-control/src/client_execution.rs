@@ -127,6 +127,9 @@ fn valid_action(action: &ClientAction) -> bool {
     match action {
         ClientAction::SendChat { text } => !text.trim().is_empty() && text.len() <= 8192,
         ClientAction::DeleteChat { message_id } => valid_id(message_id, 256),
+        ClientAction::TriggerInteraction { id } => id.split_once(':').is_some_and(|(provider, name)| {
+            valid_provider_id(provider) && valid_id(name, 128)
+        }),
         ClientAction::TimeoutUser {
             user_id,
             duration_seconds,
@@ -494,6 +497,18 @@ impl ExecutionRegistry {
         limit: usize,
         now: u64,
     ) -> Result<Vec<ClaimedInstruction>, String> {
+        self.claim_allowed(workspace, actor, generation, limit, now, |_| true)
+    }
+
+    pub fn claim_allowed(
+        &mut self,
+        workspace: &str,
+        actor: &str,
+        generation: u64,
+        limit: usize,
+        now: u64,
+        allows: impl Fn(Capability) -> bool,
+    ) -> Result<Vec<ClaimedInstruction>, String> {
         self.maintain(now);
         self.current(workspace, actor, generation)?;
         if !(1..=64).contains(&limit) {
@@ -511,6 +526,7 @@ impl ExecutionRegistry {
                     && p.instruction.client_id == actor
                     && p.instruction.generation == generation
                     && p.instruction.state == InstructionState::Queued
+                    && allows(p.instruction.action.capability())
             })
             .map(|(key, p)| (key.clone(), p.order))
             .collect();
