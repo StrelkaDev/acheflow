@@ -4,6 +4,8 @@ mod project_copies;
 mod executor_rules;
 mod workspace_voters;
 mod anchors;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 use super::{AccessState, decode, get, request};
 use crate::{
@@ -80,7 +82,7 @@ pub(super) fn Servers(endpoint: String) -> Element {
         .unwrap_or_default();
     let reload = Callback::new(move |()| *refresh.write() += 1);
     rsx! {
-        section { class:"access-card access-devices-card",
+        section { class:"access-card access-devices-card access-servers-card",
             div {class:"access-card-heading", h3 {{tr("Servers")}}}
             if stale() {
                 p {class:"access-error", role:"alert", {tr("Cannot refresh the server list.")}}
@@ -226,14 +228,30 @@ fn server_label<'a>(local_id: &str, roster: Option<&'a ServerRoster>, id: &'a st
 }
 
 #[component]
+fn ServerDisclosure(label: &'static str, children: Element) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        div {class:"access-server-disclosure",
+            ActionButton {
+                class:"access-server-disclosure-toggle",
+                expanded:open(),
+                onclick:move |_|open.toggle(),
+                span {"{label}"}
+                span {"aria-hidden":"true", if open() {"−"} else {"+"}}
+            }
+            div {hidden:!open(), {children}}
+        }
+    }
+}
+
+#[component]
 fn SupportedMessages(
     local_id: String,
     roster: Option<ServerRoster>,
     nodes: Vec<ServerMessageSupport>,
 ) -> Element {
     rsx! {
-        details {
-            summary {{tr("Supported server messages")}}
+        ServerDisclosure {label:tr("Supported server messages"),
             for node in nodes {
                 {
                     let name = server_label(&local_id, roster.as_ref(), &node.server_id);
@@ -399,7 +417,7 @@ fn MembershipControls(
                     }
                 }
                 if current.members.is_empty() {
-                    p {class:"access-footnote", {tr("No other servers have joined.")}}
+                    p {class:"access-servers-note", {tr("No other servers have joined.")}}
                 }
                 for member in current.members.iter().cloned() {
                     div {key:"{member.id}", class:"access-device-row",
@@ -458,18 +476,20 @@ fn MembershipControls(
                         }
                     }
                 } else {
-                    KeyedPanelSelect {
-                        label:tr("Server role"),
-                        value:selected.1.to_owned(),
-                        options:role_options(),
-                        onselect:move |key:String| {
-                            if let Some(selected) = role_for_key(&key) {
-                                role.set(selected);
-                            }
-                        },
-                    }
-                    ActionButton {class:"primary", disabled:busy(), onclick:create,
-                        {tr("Invite server")}
+                    div {class:"access-server-invite",
+                        KeyedPanelSelect {
+                            label:tr("Server role"),
+                            value:selected.1.to_owned(),
+                            options:role_options(),
+                            onselect:move |key:String| {
+                                if let Some(selected) = role_for_key(&key) {
+                                    role.set(selected);
+                                }
+                            },
+                        }
+                        ActionButton {class:"primary", disabled:busy(), onclick:create,
+                            {tr("Invite server")}
+                        }
                     }
                 }
             }

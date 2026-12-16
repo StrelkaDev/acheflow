@@ -1,4 +1,4 @@
-use super::{KeyedPanelSelect, decode, get, request, server_label};
+use super::{KeyedPanelSelect, ServerDisclosure, decode, get, request, server_label};
 use crate::localization::{tr, tr_text, trf};
 use acheflow_media_api::server_membership::{
     ServerConnection, SetWorkspaceVoters, TransferWorkspaceLeadership, WorkspaceVoterReplacement, WorkspaceVoters,
@@ -25,8 +25,7 @@ pub(super) fn WorkspaceGroups(
     }
     let label = |id| server_label(&local_id, connection.roster.as_ref(), id);
     rsx! {
-        details {
-            summary {{tr("Active workspace groups")}}
+        ServerDisclosure {label:tr("Active workspace groups"),
             for workspace in workspaces {
                 {
                     let active = groups.get(workspace).map_or(&[][..], Vec::as_slice);

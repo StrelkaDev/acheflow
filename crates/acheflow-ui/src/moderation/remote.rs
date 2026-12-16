@@ -2,6 +2,7 @@ use crate::{
     localization::{tr, tr_text},
     project::Workspace,
     server_access::{self, AccessState},
+    server_settings::ActionButton,
 };
 use acheflow_media_api::{
     access::Permission as P, control::ControlSnapshot, live::LiveStatus,
@@ -18,7 +19,11 @@ pub(super) fn ServerPicker(
 ) -> Element {
     let mut address = use_signal(String::new);
     let mut error = use_signal(String::new);
+    let mut adding_server = use_signal(|| false);
     let connect = use_callback(move |()| {
+        if address.read().trim().is_empty() {
+            return;
+        }
         let result = normalize_server_url(&address()).and_then(|url| {
             server_access::validate_pairing_transport(&url)?;
             Ok(url)
@@ -36,6 +41,7 @@ pub(super) fn ServerPicker(
                 }
                 address.set(String::new());
                 error.set(String::new());
+                adding_server.set(false);
             }
             Err(message) => error.set(message),
         }
@@ -43,14 +49,22 @@ pub(super) fn ServerPicker(
     let mut options = vec![(String::new(), tr("Workspace server").to_owned())];
     options.extend(servers.read().iter().map(|url| (url.clone(), url.clone())));
     rsx! {
-        section {class:"panel padded",
-            crate::extension_panel::KeyedPanelSelect {
-                label:tr("Monitor server"), value:endpoint(), options,
-                onselect:move |value| endpoint.set(value),
+        section {class:"panel moderation-monitor-picker",
+            div {class:"moderation-monitor-controls",
+                crate::extension_panel::KeyedPanelSelect {
+                    label:tr("Monitor server"), value:endpoint(), options,
+                    onselect:move |value| endpoint.set(value),
+                }
+                ActionButton {
+                    class:"moderation-monitor-toggle",
+                    expanded:adding_server(),
+                    onclick:move |_| adding_server.toggle(),
+                    span {"aria-hidden":"true", if adding_server() {"−"} else {"+"}}
+                    {tr("Add monitor server")}
+                }
             }
-            details {
-                summary {{tr("Add monitor server")}}
-                form {
+            if adding_server() {
+                div {class:"moderation-monitor-form","data-text-submit":"",
                     onsubmit: move |event| {
                         event.prevent_default();
                         connect.call(());
@@ -58,9 +72,13 @@ pub(super) fn ServerPicker(
                     label {class:"field",span {{tr("Server address")}}
                         input {r#type:"text",required:true,value:address(),oninput:move |e| address.set(e.value())}
                     }
-                    button {r#type:"button",onclick:move |_|connect.call(()),{tr("Connect")}}
+                    ActionButton {
+                        disabled:address.read().trim().is_empty(),
+                        onclick:move |_|connect.call(()),
+                        {tr("Connect")}
+                    }
                     if !error.read().is_empty() {
-                        p {role:"alert",{tr_text(error.read().as_str())}}
+                        p {class:"form-help",role:"alert",{tr_text(error.read().as_str())}}
                     }
                 }
             }

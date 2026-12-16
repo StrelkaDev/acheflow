@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.1.18 — 2026-12-16
+
+- Server management has aligned sections and invitation controls, keyboard-accessible
+  disclosures, and a compact anchor switch that reveals the address field when enabled.
+- Moderation uses compact server and preview source selectors. The add-server
+  form opens on demand, and the empty preview uses less space.
+
 ## 0.1.17 — 2026-12-14
 
 - OpenRaft coordinates network directory changes and gives each active

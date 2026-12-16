@@ -149,7 +149,7 @@ fn LivePreviewTargets(targets: Vec<(String, String, String)>) -> Element {
         options.push((String::new(), tr("Local preview").to_owned()));
     }
     rsx! {
-        section {class:"panel",
+        section {class:"panel moderation-preview",
             div {class:"panel-heading",h2 {{tr("Preview")}}}
             crate::platform_preview::PreviewSource {
                 options,local_value:active.map(|(key, _, _)|key.clone()).unwrap_or_default(),
@@ -160,7 +160,7 @@ fn LivePreviewTargets(targets: Vec<(String, String, String)>) -> Element {
                         class:"studio-source-image separate-source-image",fit:true,
                     }
                 } else {
-                    p {class:"padded form-help",role:"status",{tr("No active Live video sources.")}}
+                    p {class:"moderation-preview-empty form-help",role:"status",{tr("No active Live video sources.")}}
                 }
             }
         }
