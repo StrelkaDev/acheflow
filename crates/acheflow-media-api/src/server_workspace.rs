@@ -129,6 +129,13 @@ pub enum SharedSourceKind {
     Srt {},
     Camera {},
     Microphone {},
+    ApplicationAudio {},
+    AudioIndicator {
+        appearance: crate::visual::AudioIndicatorSource,
+    },
+    StaticImage {
+        appearance: crate::visual::StaticImageSource,
+    },
     Chat {
         appearance: ChatSource,
     },
@@ -218,6 +225,9 @@ pub enum ProjectSourceType {
     Srt,
     Camera,
     Microphone,
+    ApplicationAudio,
+    AudioIndicator,
+    StaticImage,
     Chat,
     Extension,
 }

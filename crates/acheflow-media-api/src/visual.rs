@@ -24,9 +24,59 @@ pub enum SourceKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<MicrophoneMode>,
     },
+    ApplicationAudio {
+        bundle_id: String,
+    },
+    StaticImage(StaticImageSource),
+    AudioIndicator(AudioIndicatorSource),
     Chat(ChatSource),
     Extension(ExtensionSource),
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StaticImageSource {
+    pub image_data: std::sync::Arc<str>,
+}
+
+impl StaticImageSource {
+    pub const MAX_DATA: usize = 360_000;
+
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        if self.image_data.len() > Self::MAX_DATA {
+            return None;
+        }
+        let data = self.image_data.strip_prefix("data:image/png;base64,")?;
+        let header = STANDARD.decode(data.get(..32)?).ok()?;
+        if !header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+            return None;
+        }
+        let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+        ((1..=1024).contains(&width) && (1..=1024).contains(&height)).then_some((width, height))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioIndicatorSource {
+    pub audio_source_id: Option<u32>,
+    pub track_id: u8,
+    pub threshold_db: i16,
+    pub release_ms: u32,
+}
+
+impl Default for AudioIndicatorSource {
+    fn default() -> Self {
+        Self {
+            audio_source_id: None,
+            track_id: 0,
+            threshold_db: -35,
+            release_ms: 250,
+        }
+    }
+}
+
 impl SourceKind {
     pub fn is_rtmp(&self) -> bool {
         matches!(self, Self::Rtmp)
@@ -35,7 +85,10 @@ impl SourceKind {
         matches!(self, Self::Rtmp | Self::Srt { .. } | Self::Camera { .. })
     }
     pub fn is_audio_only(&self) -> bool {
-        matches!(self, Self::Microphone { .. })
+        matches!(
+            self,
+            Self::Microphone { .. } | Self::ApplicationAudio { .. }
+        )
     }
     pub fn is_media_input(&self) -> bool {
         self.is_video_input() || self.is_audio_only()
@@ -43,7 +96,7 @@ impl SourceKind {
     pub fn has_audio_input(&self) -> bool {
         matches!(
             self,
-            Self::Rtmp | Self::Srt { .. } | Self::Microphone { .. }
+            Self::Rtmp | Self::Srt { .. } | Self::Microphone { .. } | Self::ApplicationAudio { .. }
         )
     }
     pub fn validate(&self) -> Result<(), String> {
@@ -74,6 +127,29 @@ impl SourceKind {
                 }
                 if mode.is_some_and(|mode| !mode.is_valid()) {
                     return Err("Invalid microphone capture mode".into());
+                }
+                Ok(())
+            }
+            Self::ApplicationAudio { bundle_id } => {
+                if bundle_id.is_empty()
+                    || bundle_id.len() > 512
+                    || bundle_id
+                        .chars()
+                        .any(|c| c.is_control() || c.is_whitespace())
+                {
+                    return Err("Invalid application bundle identity".into());
+                }
+                Ok(())
+            }
+            Self::StaticImage(config) => config
+                .dimensions()
+                .map(|_| ())
+                .ok_or_else(|| "Invalid static image".into()),
+            Self::AudioIndicator(config) => {
+                if !(-70..=-5).contains(&config.threshold_db)
+                    || !(50..=2000).contains(&config.release_ms)
+                {
+                    return Err("Invalid audio indicator settings".into());
                 }
                 Ok(())
             }
@@ -285,6 +361,9 @@ pub fn source_documents(
                 SourceKind::Rtmp
                 | SourceKind::Srt { .. }
                 | SourceKind::Camera { .. }
+                | SourceKind::StaticImage(_)
+                | SourceKind::AudioIndicator(_)
+                | SourceKind::ApplicationAudio { .. }
                 | SourceKind::Microphone { .. } => {
                     return None;
                 }
@@ -442,5 +521,44 @@ mod tests {
             }),
         };
         assert!(invalid.validate().is_err());
+    }
+    #[test]
+    fn application_audio_persists_identity_and_rejects_duplicate_routes() {
+        let kind = SourceKind::ApplicationAudio {
+            bundle_id: "org.example.player".into(),
+        };
+        assert!(kind.is_audio_only() && kind.has_audio_input() && !kind.is_video_input());
+        let encoded = serde_json::to_value(&kind).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({"type":"application_audio","bundle_id":"org.example.player"})
+        );
+        assert_eq!(serde_json::from_value::<SourceKind>(encoded).unwrap(), kind);
+        assert!(serde_json::from_value::<SourceKind>(serde_json::json!({"type":"application_audio","bundle_id":"org.example.player","pid":42})).is_err());
+        let mut workspace = crate::workspace::Workspace::default();
+        workspace.add_source();
+        workspace.sources[0].kind = kind.clone();
+        workspace.validate().unwrap();
+        workspace.add_source();
+        workspace.sources[1].kind = kind;
+        assert!(
+            workspace
+                .validate()
+                .unwrap_err()
+                .contains("application can only")
+        );
+        workspace.sources[1].kind = SourceKind::ApplicationAudio {
+            bundle_id: "org.example.other".into(),
+        };
+        workspace.validate().unwrap();
+        for bundle_id in ["", "org.example.\nplayer", "org.example. player"] {
+            assert!(
+                SourceKind::ApplicationAudio {
+                    bundle_id: bundle_id.into()
+                }
+                .validate()
+                .is_err()
+            );
+        }
     }
 }

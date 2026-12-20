@@ -33,7 +33,7 @@ audience or automation for a production broadcast.
 ## Start the desktop studio
 
 For a packaged macOS installation, copy `Acheflow.app` to Applications and open it.
-The desktop starts its local server when needed. Settings / Server provides
+The desktop starts its local server when needed. Network / Servers provides
 connection state, ports and Start/Stop/Restart. FFmpeg is required for media work;
 the application can open without it. See [installation](docs/desktop-installation.md).
 

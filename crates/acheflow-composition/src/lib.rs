@@ -5,6 +5,7 @@ mod gpu_profile;
 pub mod headless;
 pub mod spatial;
 mod visual;
+pub mod visual_inputs;
 // Reference CPU processing for fixed-effect regression tests.
 use acheflow_media_api::layer::ColorCorrection;
 use acheflow_media_api::workspace::{EffectKind, LayerEffect, Resolution, SourceCrop};

@@ -498,6 +498,15 @@ impl Workspace {
     }
     pub fn remove_source(&mut self, id: u32) {
         self.sources.retain(|s| s.id != id);
+        // IDs are reused, so an unrelated new input must not drive this indicator.
+        for source in &mut self.sources {
+            if let crate::visual::SourceKind::AudioIndicator(indicator) = &mut source.kind
+                && indicator.audio_source_id == Some(id)
+            {
+                indicator.audio_source_id = None;
+                indicator.track_id = 0;
+            }
+        }
         for scene in &mut self.scenes {
             scene.layers.retain(|l| l.source_id != id);
             if let Some(spatial) = &mut scene.spatial {
@@ -763,8 +772,19 @@ impl Workspace {
         let mut srt_ports = std::collections::HashSet::new();
         let mut cameras = std::collections::HashSet::new();
         let mut microphones = std::collections::HashSet::new();
+        let mut applications = std::collections::HashSet::new();
         for source in &self.sources {
             source.kind.validate()?;
+            if let crate::visual::SourceKind::AudioIndicator(config) = &source.kind
+                && let Some(id) = config.audio_source_id
+                && !self.sources.iter().any(|s| {
+                    s.id == id
+                        && s.kind.has_audio_input()
+                        && (!s.kind.is_audio_only() || config.track_id == 0)
+                })
+            {
+                return Err("Invalid indicator audio input".into());
+            }
             if source.id == 0 || !ids.insert(source.id) || source.name.trim().is_empty() {
                 return Err("Invalid or duplicate source".into());
             }
@@ -799,6 +819,13 @@ impl Workspace {
             {
                 return Err(
                     "A microphone can only be added once. Route it in each scene mixer.".into(),
+                );
+            }
+            if let crate::visual::SourceKind::ApplicationAudio { bundle_id } = &source.kind
+                && !applications.insert(bundle_id)
+            {
+                return Err(
+                    "An application can only be added once. Route it in each scene mixer.".into(),
                 );
             }
             if !source.kind.is_audio_only()

@@ -586,9 +586,10 @@ async fn authorize(
         (&Method::GET, "/api/live/status" | "/api/live/telemetry") => {
             principal.any(&[P::StudioView, P::ScenesManage, P::MediaManage])
         }
-        (&Method::GET, "/api/media/cameras" | "/api/media/microphones") => {
-            principal.allows(P::MediaManage)
-        }
+        (
+            &Method::GET,
+            "/api/media/cameras" | "/api/media/microphones" | "/api/media/audio-applications",
+        ) => principal.allows(P::MediaManage),
         (
             &Method::POST,
             "/api/media/capabilities"

@@ -9,7 +9,7 @@ desktop starts the same executable as its managed local server when needed.
 1. Extract the ZIP and copy `Acheflow.app` to Applications. Keep the app intact;
    its executable depends on the packaged runtime libraries and assets.
 2. Open Acheflow. A workspace targeting its configured local endpoint starts a
-   server if none is available. Settings / Server exposes state, Start/Stop/Restart
+   server if none is available. Network / Servers exposes state, Start/Stop/Restart
    and ports (initial HTTP 21295, RTMP 1935). A remote target stays remote.
 3. **Start local server with the desktop app** also starts a local server for
    remote workspaces. **Keep local server running when the app closes** defaults
@@ -59,7 +59,7 @@ started with an absolute `ACHEFLOW_WORKSPACE_FILE` uses that file and its siblin
 `server/` directory instead. No user settings, credentials, tokens or provider
 application secrets are copied into the distribution.
 
-For a remote server, enter its HTTP(S) endpoint in Settings / Server and Connect.
+For a remote server, enter its HTTPS endpoint in Network / Servers and Connect.
 Local startup preserves a remote endpoint until **Use local server** is chosen.
 Configure the server's permitted browser origins and HTTPS when hosting a remote
 browser client; desktop process control is available only for the client's own child.

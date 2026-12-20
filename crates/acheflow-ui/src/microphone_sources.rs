@@ -1,5 +1,6 @@
 use crate::localization::{tr, tr_text, trf};
 use crate::{
+    audio_input_source::AudioInputSource,
     live::{Choice, DeviceInventory},
     project::Workspace,
 };
@@ -81,7 +82,7 @@ pub(crate) fn MicrophoneSources(
     inventory: Inventory,
     mut refresh: Signal<u32>,
     status: Option<LiveStatus>,
-    mut expanded: Signal<std::collections::HashSet<u32>>,
+    expanded: Signal<std::collections::HashSet<u32>>,
     #[props(default = true)] visible: bool,
 ) -> Element {
     let workspace = project.read();
@@ -97,36 +98,15 @@ pub(crate) fn MicrophoneSources(
             if let SourceKind::Microphone{device_id,mode}=&source.kind {
                 {
                     let id=source.id;
-                    let open=expanded.read().contains(&id);
                     let active=devices.iter().position(|device| device.id==*device_id);
                     let selected=active.map(|index|device_name(devices,index)).unwrap_or_else(||"Saved microphone unavailable".into());
                     let options=devices.iter().enumerate()
                         .filter(|(_,device)|!assigned(&workspace,&device.id,Some(id)))
                         .map(|(index,device)|(device_name(devices,index),device.id.clone())).collect::<Vec<_>>();
-                    let input=status.as_ref().and_then(|status|status.sources.iter().find(|input|input.id==id));
-                    let track=input.and_then(|input|input.audio_tracks.iter().find(|track|track.track_id==0));
-                    rsx! {section {key:"microphone-{id}",class:"panel",
-                        div {class:"panel-heading",
-                            crate::server_settings::ActionButton {class:"destination-toggle",expanded:open,onclick:move |_|{
-                                let mut expanded=expanded.write();
-                                if !expanded.remove(&id) {expanded.insert(id);}
-                            },
-                                span {if open {"▾"} else {"▸"}}
-                                h2 {"{source.name}"}
-                            }
-                            span {class:"badge",{tr("Microphone")}}
-                            span {class:"badge",
-                                if track.is_some_and(|track|track.active) {{tr("Receiving")}}
-                                else if input.is_some_and(|input|input.error.is_some()) {{tr("Source error")}}
-                                else if input.is_some() {{tr("Waiting for input")}}
-                                else {{tr("Inactive")}}
-                            }
-                            crate::source_settings::OpenSourcePreview {source_id:id}
-                            crate::source_settings::RemoveSource {project,source_id:id}
-                        }
-                        div {hidden:!open,
-                        div {class:"form-grid",
-                            crate::source_settings::SourceName {project,source_id:id,value:source.name.clone()}
+                    let input=status.as_ref().and_then(|status|status.sources.iter().find(|input|input.id==id)).cloned();
+                    rsx! {AudioInputSource {key:"microphone-{id}",project,source:source.clone(),kind:"Microphone",
+                            route_hint:"Choose a scene in Live / Mixer and set this microphone’s send to Program or another bus.",
+                            input,activated:status.as_ref().is_some_and(|status|status.activated),visible,expanded,
                             if pending {
                                 p {class:"form-help",{tr("Looking for server microphones…")}}
                             } else if !options.is_empty() {
@@ -151,14 +131,6 @@ pub(crate) fn MicrophoneSources(
                                 }
                             }
                             button {disabled:pending,onclick:move |_|*refresh.write()+=1,{tr("Refresh microphones")}}
-                        }
-                        crate::source_settings::SourceCaptureActions {source:source.clone()}
-                        if let Some(error)=input.and_then(|input|input.error.as_ref()){p {class:"field-error padded",{tr_text(error)}}}
-                        if visible && open {
-                            crate::source_settings::SourcePreview {source_id:id,video:false,activated:status.as_ref().is_some_and(|status|status.activated),input:input.cloned()}
-                        }
-                        p {class:"panel-note",{tr("Choose a scene in Live / Mixer and set this microphone’s send to Program or another bus.")}}
-                        }
                     }}
                 }
             }

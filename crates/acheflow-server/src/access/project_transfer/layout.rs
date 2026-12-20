@@ -35,6 +35,13 @@ pub(super) fn export(workspace: &Workspace) -> SharedProject {
                     SourceKind::Srt { .. } => Kind::Srt {},
                     SourceKind::Camera { .. } => Kind::Camera {},
                     SourceKind::Microphone { .. } => Kind::Microphone {},
+                    SourceKind::ApplicationAudio { .. } => Kind::ApplicationAudio {},
+                    SourceKind::AudioIndicator(indicator) => Kind::AudioIndicator {
+                        appearance: indicator.clone(),
+                    },
+                    SourceKind::StaticImage(image) => Kind::StaticImage {
+                        appearance: image.clone(),
+                    },
                     SourceKind::Chat(chat) => {
                         let mut appearance = chat.clone();
                         appearance.channels.clear();
@@ -60,6 +67,9 @@ fn compatible(shared: &Kind, local: &SourceKind) -> bool {
         | (Kind::Srt {}, SourceKind::Srt { .. })
         | (Kind::Camera {}, SourceKind::Camera { .. })
         | (Kind::Microphone {}, SourceKind::Microphone { .. })
+        | (Kind::ApplicationAudio {}, SourceKind::ApplicationAudio { .. })
+        | (Kind::AudioIndicator { .. }, SourceKind::AudioIndicator(_))
+        | (Kind::StaticImage { .. }, SourceKind::StaticImage(_))
         | (Kind::Chat { .. }, SourceKind::Chat(_)) => true,
         (
             Kind::Extension {
@@ -106,6 +116,9 @@ pub(super) fn binding_plan(
                     Kind::Srt {} => ProjectSourceType::Srt,
                     Kind::Camera {} => ProjectSourceType::Camera,
                     Kind::Microphone {} => ProjectSourceType::Microphone,
+                    Kind::ApplicationAudio {} => ProjectSourceType::ApplicationAudio,
+                    Kind::AudioIndicator { .. } => ProjectSourceType::AudioIndicator,
+                    Kind::StaticImage { .. } => ProjectSourceType::StaticImage,
                     Kind::Chat { .. } => ProjectSourceType::Chat,
                     Kind::Extension { .. } => ProjectSourceType::Extension,
                 },
@@ -113,7 +126,10 @@ pub(super) fn binding_plan(
                     id: source.id,
                     name: source.name.clone(),
                 },
-                required: !matches!(source.kind, Kind::Chat { .. }),
+                required: !matches!(
+                    source.kind,
+                    Kind::Chat { .. } | Kind::StaticImage { .. } | Kind::AudioIndicator { .. }
+                ),
                 selected,
                 choices,
             }
@@ -170,6 +186,16 @@ fn materialize(
             target.name.clone_from(&source.name);
             target.resolution.clone_from(&source.resolution);
             match &source.kind {
+                Kind::AudioIndicator { appearance } => {
+                    target.kind = SourceKind::AudioIndicator(appearance.clone());
+                    target.key.clear();
+                    target.url.clear();
+                }
+                Kind::StaticImage { appearance } => {
+                    target.kind = SourceKind::StaticImage(appearance.clone());
+                    target.key.clear();
+                    target.url.clear();
+                }
                 Kind::Chat { appearance } => {
                     let mut chat = appearance.clone();
                     if let Some(Source {
@@ -210,6 +236,11 @@ fn materialize(
                         mode: None,
                         mirrored: false,
                     }
+                }
+                Kind::ApplicationAudio {} if validate_only => {
+                    target.kind = SourceKind::ApplicationAudio {
+                        bundle_id: format!("validation.application.{}", source.id),
+                    };
                 }
                 Kind::Microphone {} if validate_only => {
                     target.kind = SourceKind::Microphone {

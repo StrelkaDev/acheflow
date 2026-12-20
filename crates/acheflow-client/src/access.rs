@@ -49,7 +49,8 @@ pub fn restore(endpoint: &str) -> Result<(), String> {
         sessions()
             .write()
             .map_err(|_| "Device session unavailable.")?
-            .insert(server, token);
+            .entry(server)
+            .or_insert(token);
     }
     Ok(())
 }
@@ -112,12 +113,51 @@ pub fn attach_owned(endpoint: &str, path: &std::path::Path) -> Result<(), String
         .as_str()
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("Invalid local server authority.")?;
-    remember(endpoint, token)
+    install_owner(endpoint, token, |server, token| {
+        #[cfg(target_os = "macos")]
+        return vault::save(server, token);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (server, token);
+            Ok(())
+        }
+    })
+}
+
+// A running child has already proved ownership. Keychain persistence is
+// only needed for a later connection after the desktop detaches.
+fn install_owner(
+    endpoint: &str,
+    token: &str,
+    persist: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let server = base(endpoint)?;
+    sessions()
+        .write()
+        .map_err(|_| "Device session unavailable.")?
+        .insert(server.clone(), token.into());
+    persist(&server, token).map_err(|_| {
+        "Local access is active for this session. Could not save it for reconnection.".to_owned()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn owned_session_survives_unavailable_vault() {
+        let endpoint = "http://127.0.0.1:41239";
+        let result = install_owner(endpoint, "fixture", |server, _| {
+            assert_eq!(sessions().read().unwrap()[server], "fixture");
+            Err("vault unavailable".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            sessions().write().unwrap().remove(endpoint).as_deref(),
+            Some("fixture")
+        );
+    }
+
     #[test]
     fn tokens_are_attached_only_to_the_matching_server_and_proxy_base_path() {
         let server = "https://access-fixture.example/proxy/api/studio";

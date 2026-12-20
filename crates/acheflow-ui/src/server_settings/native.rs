@@ -118,13 +118,21 @@ pub(super) fn provide(
             }
         }
     });
-    use_future(move || {
-        let manager = manager.clone();
-        async move {
-            if let Some(manager) = manager {
-                start_when_needed(state, &manager, preferences.peek().clone(), project).await;
-            }
+    // Switching from a remote workspace to a local draft also needs a server.
+    // Watch selection only, so editing a scene or stopping the child cannot restart it.
+    let selection = use_memo(move || catalog.read().active_id());
+    use_effect(move || {
+        selection();
+        let Some(manager) = manager.clone() else {
+            return;
+        };
+        if *state.busy.peek() || manager.status().pid.is_some() {
+            return;
         }
+        let settings = preferences.peek().clone();
+        spawn(async move {
+            start_when_needed(state, &manager, settings, project).await;
+        });
     });
     // Discovery of a configured local endpoint never grants ownership.
     use_resource(move || {

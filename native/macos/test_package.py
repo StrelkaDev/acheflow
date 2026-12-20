@@ -59,6 +59,7 @@ class PackageTests(unittest.TestCase):
             self.assertIn("NSUserActivityTypeBrowsingWeb", info["NSUserActivityTypes"])
             self.assertTrue(info["NSCameraUsageDescription"])
             self.assertTrue(info["NSMicrophoneUsageDescription"])
+            self.assertTrue(info["NSAudioCaptureUsageDescription"])
             self.assertIs(info["NSCameraUseContinuityCameraDeviceType"], True)
     def test_dual_part_artifacts_are_copied_without_losing_server_only_modules(self):
         with tempfile.TemporaryDirectory() as temporary:

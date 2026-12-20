@@ -281,7 +281,14 @@ async fn pair_device(
     name: String,
     expected_server: Option<&str>,
 ) -> Result<Session, String> {
-    pair(endpoint, code, name, expected_server, expected_server.is_some()).await
+    pair(
+        endpoint,
+        code,
+        name,
+        expected_server,
+        expected_server.is_some(),
+    )
+    .await
 }
 
 pub(crate) async fn pair_monitor(endpoint: &str, code: String, name: String) -> Result<(), String> {
@@ -318,7 +325,10 @@ async fn pair(
     };
     let paired: PairResponse = decode(
         request
-            .header("x-acheflow-client", if bearer { "bearer" } else { "native" })
+            .header(
+                "x-acheflow-client",
+                if bearer { "bearer" } else { "native" },
+            )
             .json(&PairRequest { code, name })
             .timeout(std::time::Duration::from_secs(10))
             .send()
@@ -508,7 +518,11 @@ fn PermissionEditor(
 }
 
 #[component]
-pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool) -> Element {
+pub(crate) fn Panel(
+    project: Signal<Workspace>,
+    #[props(default)] compact: bool,
+    #[props(default = "Devices")] section: &'static str,
+) -> Element {
     let mut state = use_context::<AccessState>();
     let clipboard = try_consume_context::<crate::live_client::LiveClient>();
     let mut name = use_signal(|| {
@@ -607,7 +621,9 @@ pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool)
         code.set(String::new());
         spawn(async move {
             let result = match target.clone() {
-                Ok(target) => pair_device(&format!("{target}/pair"), secret, device_name, None).await,
+                Ok(target) => {
+                    pair_device(&format!("{target}/pair"), secret, device_name, None).await
+                }
                 Err(e) => Err(e),
             };
             if endpoint.peek().as_ref() != target.as_ref() {
@@ -747,10 +763,10 @@ pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool)
         });
     };
     rsx! {div {class:"access-page",
-        if !compact {div {class:"access-intro",div {h2 {{tr("Your studio, together")}}p {{tr("Connect your devices and choose who can watch or take control.")}}}
+        if !compact && section=="Devices" {div {class:"access-intro",div {h2 {{tr("Your studio, together")}}p {{tr("Connect your devices and choose who can watch or take control.")}}}
             span {class:if session.is_some(){"access-status connected"}else{"access-status"},span {class:"access-status-dot"}if session.is_some(){{tr("Connected")}}else{{tr("Not connected")}}}
         }}
-        if let Some(session)=session.as_ref() {
+        if section=="Devices" {if let Some(session)=session.as_ref() {
             div {class:"access-current",span {class:"access-device-icon","aria-hidden":"true","◈"}div {strong {"{session.device.name}"}p {if session.device.id=="owner"{{tr("This computer owns the server.")}}else{{tr("This device is connected to the server.")}}}}
                 span {class:"access-role-badge",{tr(role_name(&session.device.permissions))}}
                 if session.device.id!="owner" {ActionButton {class:"access-text-button",disabled:busy(),onclick:disconnect,{tr("Disconnect")}}}
@@ -765,9 +781,9 @@ pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool)
                 p {class:"access-footnote",{tr("Invitations are private, work once and expire after 10 minutes.")}}
             }
         }
-        if session.is_some() {identity::Identity {project}}
+        if session.is_some() {identity::Identity {project}}}
         if !warning.is_empty(){div {class:"access-error",role:"alert","{warning}"}}
-        if administrator {div {class:"access-layout",
+        if administrator {if section=="Participants" {div {class:"access-layout",
             section {class:"access-card",div {class:"access-card-heading",span {class:"access-eyebrow",{tr("SHARE YOUR STUDIO")}}h3 {{tr("Invite a participant")}}p {{tr("Create a separate profile for someone else. Choose their access below.")}}}
                 if let Some(ready)=invitation.read().clone() {
                     div {class:"access-invitation-ready",span {class:"access-ready-icon","aria-hidden":"true","✓"}h4 {{tr("Your invitation is ready")}}
@@ -794,12 +810,13 @@ pub(crate) fn Panel(project: Signal<Workspace>, #[props(default)] compact: bool)
                 }}
                 p {class:"access-devices-note",{tr("Removing a device ends its access to this server.")}}
             }
-            if let (Some(session), Some(endpoint)) = (session.as_ref(), membership_endpoint) {
+            }}
+            if matches!(section,"Servers"|"Synchronization") {if let (Some(session), Some(endpoint)) = (session.as_ref(), membership_endpoint) {
                 server_membership::Servers {
                     key: "{endpoint}/{session.server_id}/{session.device.id}",
-                    endpoint,
-                }
+                    endpoint, sync:section=="Synchronization",
+                }}
             }
-        }}
+        }
     }}
 }

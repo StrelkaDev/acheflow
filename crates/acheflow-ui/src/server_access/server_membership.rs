@@ -1,11 +1,11 @@
+mod anchors;
 mod coordinator;
 mod directory_handoff;
-mod project_copies;
 mod executor_rules;
-mod workspace_voters;
-mod anchors;
+mod project_copies;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+mod workspace_voters;
 
 use super::{AccessState, decode, get, request};
 use crate::{
@@ -45,7 +45,7 @@ fn role_for_key(key: &str) -> Option<ServerRole> {
 }
 
 #[component]
-pub(super) fn Servers(endpoint: String) -> Element {
+pub(super) fn Servers(endpoint: String, sync: bool) -> Element {
     let mut connection = use_signal(|| None::<ServerConnection>);
     let mut stale = use_signal(|| false);
     let mut refresh = use_signal(|| 0u64);
@@ -83,11 +83,24 @@ pub(super) fn Servers(endpoint: String) -> Element {
     let reload = Callback::new(move |()| *refresh.write() += 1);
     rsx! {
         section { class:"access-card access-devices-card access-servers-card",
-            div {class:"access-card-heading", h3 {{tr("Servers")}}}
+            div {class:"access-card-heading", h3 {{tr(if sync {"Synchronization"} else {"Servers"})}}}
             if stale() {
                 p {class:"access-error", role:"alert", {tr("Cannot refresh the server list.")}}
             }
             if let Some(current) = current.as_ref() {
+                if !sync {
+                    div {class:"network-summary",
+                        strong {{tr("This server")}}
+                        if current.roster.as_ref().is_some_and(|r| r.coordinator_id==local_id) {
+                            span {{tr("Coordinator")}}
+                        }
+                        if let Some(roster)=current.roster.as_ref() {
+                            for member in roster.members.iter() {
+                                span {key:"{member.id}", "{member.name} · ",{ROLES.iter().find(|(role,_,_)| *role==member.role).map(|(_,_,label)|tr(label)).unwrap_or_default()}}
+                            }
+                        }
+                    }
+                }
                 if current.directory_roles_writable && !stale() {
                     p {role:"status", {tr("Server membership changes are committed through OpenRaft")}}
                 } else if let Some(recovery) = current.directory_recovery.as_ref().filter(|_| !stale()) {
@@ -131,7 +144,7 @@ pub(super) fn Servers(endpoint: String) -> Element {
                         ProjectVersion {label:"Coordinator saved project", project:project.clone()}
                     }
                 }
-                if !stale() && (!current.message_support.is_empty() || current.directory_roles_writable || current.workspace_rules_writable == Some(true)) {
+                if sync && !stale() && (!current.message_support.is_empty() || current.directory_roles_writable || current.workspace_rules_writable == Some(true)) {
                     if current.state != State::Connected || current.directory_roles_writable || current.workspace_rules_writable == Some(true) {
                         workspace_voters::WorkspaceGroups {
                             local_id:local_id.clone(), connection:current.clone(),
@@ -151,7 +164,7 @@ pub(super) fn Servers(endpoint: String) -> Element {
                 }
             }
             if let Some(current) = current.as_ref() {
-                if crate::server_access::allows_all(&acheflow_media_api::access::Permission::WORKSPACE_MANAGEMENT) {
+                if sync && crate::server_access::allows_all(&acheflow_media_api::access::Permission::WORKSPACE_MANAGEMENT) {
                     if let Some(local_project) = &current.local_project {
                         div {key:"{endpoint}",
                             if let Some(summary) = &local_project.summary {
@@ -173,7 +186,7 @@ pub(super) fn Servers(endpoint: String) -> Element {
                         }
                     }
                 }
-                if current.state == State::Standalone {
+                if !sync {if current.state == State::Standalone {
                     MembershipControls {
                         role_endpoint:None,
                         endpoint:(current.directory_handoff.is_none()
@@ -202,8 +215,8 @@ pub(super) fn Servers(endpoint: String) -> Element {
                         onchanged:reload,
                     }
                 }
-            }
-            if let Some(current) = current.filter(|current| current.can_connect) {
+            }}
+            if let Some(current) = current.filter(|current| !sync && current.can_connect) {
                 JoinCoordinator {
                     key: "{connection_url}",
                     url: connection_url,
@@ -222,7 +235,8 @@ fn server_label<'a>(local_id: &str, roster: Option<&'a ServerRoster>, id: &'a st
     } else if roster.is_some_and(|roster| roster.coordinator_id == id) {
         tr("Coordinator")
     } else {
-        roster.and_then(|roster| roster.members.iter().find(|member| member.id == id))
+        roster
+            .and_then(|roster| roster.members.iter().find(|member| member.id == id))
             .map_or(id, |member| member.name.as_str())
     }
 }

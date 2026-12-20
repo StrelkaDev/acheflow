@@ -35,17 +35,41 @@ fn rendered_layers(scene: &SceneConfig) -> impl Iterator<Item = &Layer> {
         )
 }
 
+/// Whether the visible scene editor needs source meters for an indicator.
+#[derive(Clone, Copy)]
+pub(crate) struct IndicatorTelemetry(pub Signal<bool>);
+
+pub(crate) fn scene_has_audio_indicator(workspace: &Workspace, scene: &SceneConfig) -> bool {
+    rendered_layers(scene).any(|layer| {
+        workspace.sources.iter().any(|source| {
+            source.id == layer.source_id
+                && matches!(
+                    source.kind,
+                    acheflow_media_api::visual::SourceKind::AudioIndicator(_)
+                )
+        })
+    })
+}
+
 pub(crate) fn draft_capture_sources(workspace: &Workspace, scene: &SceneConfig) -> BTreeSet<u32> {
     let visible = rendered_layers(scene)
         .map(|layer| layer.source_id)
         .collect::<BTreeSet<_>>();
-    let routed = scene
+    let mut routed = scene
         .audio
         .strips
         .iter()
         .filter(|strip| strip.sends.values().any(|gain| *gain != 0))
         .map(|strip| strip.source_id)
         .collect::<BTreeSet<_>>();
+    for source in &workspace.sources {
+        if visible.contains(&source.id)
+            && let acheflow_media_api::visual::SourceKind::AudioIndicator(config) = &source.kind
+            && let Some(audio_id) = config.audio_source_id
+        {
+            routed.insert(audio_id);
+        }
+    }
     workspace
         .sources
         .iter()
@@ -64,6 +88,7 @@ struct Snapshot {
     server: String,
     frame: Option<SceneFrame>,
     patterns: HashMap<u32, SourceFrame>,
+    visual_inputs: acheflow_composition::visual_inputs::VisualInputRenderer,
     anchor: Instant,
     boxes: Vec<LayerBox>,
     error: Option<String>,
@@ -105,6 +130,7 @@ pub fn ScenePreview(
             server: String::new(),
             frame: None,
             patterns: HashMap::new(),
+            visual_inputs: Default::default(),
             anchor: Instant::now(),
             boxes: vec![],
             error: None,
@@ -148,6 +174,7 @@ pub fn ScenePreview(
             state.server = workspace.server_url.clone();
             state.boxes.clear();
             state.patterns.clear();
+            state.visual_inputs = Default::default();
         }
         if state.live_clock != live_time.is_some() {
             state.visual_epoch_ms = if live_time.is_some() {
@@ -249,6 +276,9 @@ pub fn ScenePreview(
         version.set(state.revision);
     }));
     let fetch_shared = shared.clone();
+    let client_telemetry = client.telemetry;
+    let client_status = client.status;
+    let client_connection = client.connection;
     use_future(move || {
         let shared = fetch_shared.clone();
         async move {
@@ -270,6 +300,13 @@ pub fn ScenePreview(
                 };
                 if let Some((owner, server, ids)) = request {
                     let workspace = project.peek().clone();
+                    let animated = workspace.sources.iter().any(|source| {
+                        ids.contains(&source.id)
+                            && matches!(
+                                source.kind,
+                                acheflow_media_api::visual::SourceKind::AudioIndicator(_)
+                            )
+                    });
                     let downloaded = futures_util::future::join_all(
                         ids.into_iter()
                             .filter(|id| {
@@ -294,6 +331,7 @@ pub fn ScenePreview(
                                     Some((
                                         id,
                                         SourceFrame {
+                                            alpha: None,
                                             image: Arc::new(image),
                                             size,
                                         },
@@ -302,12 +340,50 @@ pub fn ScenePreview(
                             }),
                     )
                     .await;
-                    received = downloaded.iter().any(Option::is_some);
+                    received = animated || downloaded.iter().any(Option::is_some);
                     let mut state = shared.lock().unwrap();
                     if state.owner == owner && state.server == server {
                         let patterns = state.patterns.clone();
+                        let telemetry = client_telemetry.peek();
+                        let status = client_status.peek();
+                        let telemetry = telemetry
+                            .as_ref()
+                            .filter(|t| t.workspace_id.as_deref() == Some(owner.as_str()));
+                        let status = status
+                            .as_ref()
+                            .filter(|s| s.workspace_id.as_deref() == Some(owner.as_str()));
+                        let time = state
+                            .frame
+                            .as_ref()
+                            .map_or(0., |f| f.time + state.anchor.elapsed().as_secs_f64());
+                        let mut inputs = downloaded.into_iter().flatten().collect();
+                        state.visual_inputs.update(
+                            &workspace.sources,
+                            &mut inputs,
+                            time,
+                            |source_id, track_id| {
+                                if client_connection.peek().is_some() {
+                                    return None;
+                                }
+                                let source = status?
+                                    .sources
+                                    .iter()
+                                    .find(|s| s.id == source_id && s.connected)?;
+                                source
+                                    .audio_tracks
+                                    .iter()
+                                    .find(|t| t.track_id == track_id && t.active)?;
+                                let target = acheflow_media_api::live::MeterTarget::Source {
+                                    source_id,
+                                    track_id,
+                                };
+                                let meter =
+                                    &telemetry?.meters.iter().find(|m| m.target == target)?.meter;
+                                Some(meter.peak.into_iter().fold(0., f32::max))
+                            },
+                        );
                         if let Some(frame) = state.frame.as_mut() {
-                            frame.inputs = downloaded.into_iter().flatten().collect();
+                            frame.inputs = inputs;
                             for (id, pattern) in patterns {
                                 frame.inputs.entry(id).or_insert(pattern);
                             }
@@ -567,6 +643,38 @@ mod draft_capture_tests {
         spatial::{ObjectKind, SceneObject},
         visual::SourceKind,
     };
+
+    #[test]
+    fn indicator_telemetry_and_capture_follow_visible_scene_layers() {
+        let mut workspace = Workspace::default();
+        workspace.add_source();
+        workspace.add_source();
+        workspace.sources[0].kind =
+            SourceKind::AudioIndicator(acheflow_media_api::visual::AudioIndicatorSource {
+                audio_source_id: Some(2),
+                ..Default::default()
+            });
+        workspace.sources[1].kind = SourceKind::Microphone {
+            device_id: "test-device".into(),
+            mode: None,
+        };
+        let scene_id = workspace.add_scene(Orientation::Horizontal);
+        workspace.add_layer(scene_id, 1);
+        workspace.add_scene(Orientation::Vertical);
+        assert!(scene_has_audio_indicator(&workspace, &workspace.scenes[0]));
+        assert!(!scene_has_audio_indicator(&workspace, &workspace.scenes[1]));
+        assert_eq!(
+            draft_capture_sources(&workspace, &workspace.scenes[0]),
+            BTreeSet::from([2])
+        );
+        workspace.migrate_spatial();
+        workspace.scenes[0].spatial.as_mut().unwrap().objects[0].visible = false;
+        assert!(!scene_has_audio_indicator(&workspace, &workspace.scenes[0]));
+        assert!(draft_capture_sources(&workspace, &workspace.scenes[0]).is_empty());
+        workspace.scenes[0].spatial.as_mut().unwrap().objects[0].visible = true;
+        workspace.scenes[0].layers.clear();
+        assert!(!scene_has_audio_indicator(&workspace, &workspace.scenes[0]));
+    }
 
     #[test]
     fn draft_capture_uses_rendered_viewports_and_routed_audio_only() {

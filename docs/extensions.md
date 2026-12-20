@@ -91,7 +91,7 @@ of one lifetime prompt. Browser platform tokens remain in the current session.
 
 ## Moderate chat
 
-In **Settings → Device access**, grant **Read chat** and the individual actions
+In **Network → Participants**, grant **Read chat** and the individual actions
 **Delete chat messages** or **Timeout chat users**. Sending is independent.
 On the moderator’s device, open **Extensions → Client**, enable the corresponding
 switches for Twitch or YouTube under **Account & settings**, then reconnect

@@ -374,6 +374,9 @@ impl Runtime {
             SourceKind::Camera { .. } => {
                 crate::camera_input::start(input, &self.shutdown);
             }
+            SourceKind::ApplicationAudio { .. } => {
+                crate::application_audio::start(input, &self.shutdown);
+            }
             SourceKind::Microphone { .. } => {
                 crate::microphone_input::start(input, &self.shutdown);
             }

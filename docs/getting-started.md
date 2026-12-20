@@ -39,6 +39,23 @@ cargo build -p acheflow --release --locked
 
 For a macOS app bundle or ZIP, follow the [distribution build](desktop-installation.md#build-a-distribution-maintainers).
 
+## Choose a workspace
+
+Open the workspace selector and choose **+ New workspace**.
+
+- **Local project** creates a draft on this computer using the configured
+  local port. The running project stays intact.
+- **Join existing** uses the server’s HTTPS address. In **Network → Devices**,
+  enter a device link or participant invitation if prompted. The client follows
+  the project saved on that server.
+- **Distributed project** starts with a local draft and opens **Network →
+  Servers**. Invite each server and assign a role. Joining the network does
+  not publish the draft or replace another server’s project. Review copies
+  under **Network → Synchronization**.
+
+The Network page shows API availability, device access and workspace status
+separately. See [device and server access](server-access.md) for pairing.
+
 ## Desktop with a local server
 
 ```sh
@@ -48,7 +65,7 @@ cargo run -p acheflow --release --locked
 ```
 
 The desktop starts its configured local server if the selected local workspace
-needs one. Settings / Server shows readiness, endpoint, ports, logs and ownership.
+needs one. Network / Servers shows readiness, endpoint, ports, logs and ownership.
 Default ports are HTTP 21295 and RTMP 1935. Choose unused ports there if needed.
 Stop/Restart controls only this client's child. A compatible independently started
 server remains external. A workspace targeting a remote server stays remote.
@@ -109,7 +126,7 @@ The browser shows a startup screen while downloading the application and
 initializing graphics. It disappears after the first canvas frame finishes on
 the GPU. Slow startup keeps a reload option available; missing WebGPU or a failed
 startup shows an explanation instead of an empty page.
-Use **Settings → Device access** to pair additional devices with a one-time
+Use **Network → Devices** to pair additional devices with a one-time
 invitation from the server owner; see [device access](server-access.md). The desktop
 that starts its own server restores local owner authority automatically.
 
@@ -133,7 +150,7 @@ allow that exact origin. Browser and native catalogs are separate.
 
 Set an explicit server listener for remote access, such as `--listen 0.0.0.0`;
 use `--rtmp-listen 0.0.0.0` only when remote publishers need it. Connect the native
-workspace to the server's actual HTTP(S) endpoint in Settings / Server.
+workspace to the server's actual HTTP(S) endpoint in Network / Servers.
 The media/control HTTP API has no user-login system: provide a trusted network or
 an authenticated proxy rather than exposing it directly. Configure TLS as needed.
 A browser on another origin also needs `ACHEFLOW_UI_ORIGINS` with its exact origin;

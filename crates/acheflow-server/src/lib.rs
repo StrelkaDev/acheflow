@@ -4,6 +4,7 @@ use std::{error::Error, time::Duration};
 use axum::{Router, routing::get};
 use tower_http::services::ServeDir;
 mod access;
+mod application_audio;
 mod assets;
 mod audio_input;
 mod audio_meter;
@@ -236,6 +237,10 @@ async fn serve(
     let app = Router::new()
         .route("/api/media/cameras", get(camera_input::list))
         .route("/api/media/microphones", get(microphone_input::list))
+        .route(
+            "/api/media/audio-applications",
+            get(application_audio::list),
+        )
         .route("/api/server/logs", get(diagnostics::get))
         .route("/healthz", get(|| async { "ok\n" }))
         .route(

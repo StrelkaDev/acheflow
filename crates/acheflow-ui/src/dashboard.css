@@ -842,3 +842,7 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
 @media (max-width:650px) {
     .moderation-monitor-picker,.moderation-preview-empty,.moderation-preview .preview-source-picker { padding-inline:16px; }
 }
+
+.network-summary { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:18px; }
+.network-summary span { padding:7px 12px; color:#bcd1e7; background:#141e2b; border:1px solid #334255; border-radius:8px; }
+.access-servers-card .network-summary { padding-inline:20px; align-items:center; }

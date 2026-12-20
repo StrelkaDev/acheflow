@@ -115,6 +115,7 @@ pub(crate) fn SourceCaptureActions(source: Source) -> Element {
         match source.kind {
             SourceKind::Camera { .. } => "Reconnect camera",
             SourceKind::Microphone { .. } => "Reconnect microphone",
+            SourceKind::ApplicationAudio { .. } => "Reconnect application audio",
             _ => "Reconnect input",
         }
     };

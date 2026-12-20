@@ -17,17 +17,18 @@ account. See [extension ownership](extensions.md#connect-chat-and-send).
 ## Connect devices
 
 The desktop that launches its own server reads its protected local owner authority
-and connects as **Local server owner**. On macOS this authority is retained in the
-OS vault for reconnection to a detached server. Merely discovering an unrelated
+and connects as **Local server owner**. On macOS the desktop also attempts to save this authority in the
+OS vault for reconnection to a detached server. A busy vault does not block
+access to the child in the current desktop session. Merely discovering an unrelated
 server on localhost grants neither authority nor process ownership.
 
-In **Settings → Device access**, use **Your profile & devices** to change your
+In **Network → Devices**, use **Your profile & devices** to change your
 display name or **Link my other device**. A device link attaches another device to
 your user with the issuing device’s current permissions. Use it only on your own
 devices: linked devices share an Acheflow identity. Platform accounts remain device-local,
 and linking never combines device permissions.
 
-To add someone else, use **Invite a participant**, choose a role and select
+To add someone else, open **Network → Participants** and use **Invite a participant**, choose a role and select
 **Create invitation**. This always creates a separate user, even if names match.
 Viewer, Chat, Scene operator, Operator and Administrator presets cover common
 needs. **Customize permissions** exposes individual grants when needed.
@@ -35,7 +36,7 @@ Share the code privately. Open the server in a browser to see **Connect this
 device** and the language selector. Enter a device name and the code, then select
 **Connect device**. The browser then shows the pages and controls available to
 that device. Disconnecting or losing access returns it to the pairing screen.
-On the desktop, enter the device name and code in **Settings → Device access**.
+On the desktop, enter the device name and code in **Network → Devices**.
 Codes expire after ten minutes and work once. Pairing accepts ten attempts per
 peer IP per fifteen minutes; reverse-proxy clients share the proxy's peer budget.
 Forwarded headers do not grant trust.
@@ -64,7 +65,7 @@ fails closed on corruption or unsafe Unix permissions rather than resetting acce
 
 ## Connect servers
 
-1. On the coordinator, open **Settings → Device access → Servers**, select the
+1. On the coordinator, open **Network → Servers**, select the
    participating server's role and select **Invite server**. Share the one-use
    code privately. It expires after ten minutes.
 2. On the participating server, sign in as the server owner. In **Servers**,
@@ -87,7 +88,7 @@ on the coordinator. The same panel can then issue server invitations, change
 roles and remove members. For cross-origin browser sessions, the coordinator
 must trust the UI origin through `ACHEFLOW_UI_ORIGINS`.
 
-The panel shows the saved project and revision on both servers. In **Project
+Open **Network → Synchronization** to compare projects. The panel shows the saved project and revision on both servers. In **Project
 copies**, an administrator with workspace management permissions can review the
 coordinator project and save a copy on the participating server. The review
 lists scenes, sources and missing local bindings. Saving checks both server

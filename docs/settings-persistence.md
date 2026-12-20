@@ -132,7 +132,7 @@ management access fetches the full authorized configuration before editing resum
 and `restart_required`. `PUT /api/server/settings` validates and saves listener/TLS
 path settings, leaving the currently bound listeners unchanged. Invalid settings or
 certificate/key files do not replace the saved JSON. The main UI has no listener
-TLS/bind-address editor. Desktop Settings / Server manages the owned process,
+TLS/bind-address editor. Desktop Network / Servers manages the owned process,
 local launch ports and connection; those controls do not hot-rebind active listeners.
 
 Priority on startup: CLI arguments > environment overrides > saved JSON > defaults.

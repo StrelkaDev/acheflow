@@ -325,6 +325,8 @@ fn LayerInspector(
                     }
                 },{tr("Remove layer")}}}
                 if workspace.sources.iter().any(|s|s.id==layer.source_id && matches!(s.kind,acheflow_media_api::visual::SourceKind::Chat(_))){crate::visual_sources::ChatSettings{project,source_id:layer.source_id}}
+                if workspace.sources.iter().any(|s|s.id==layer.source_id && matches!(s.kind,acheflow_media_api::visual::SourceKind::StaticImage(_))){crate::visual_sources::ImageSettings{project,source_id:layer.source_id}}
+                if workspace.sources.iter().any(|s|s.id==layer.source_id && matches!(s.kind,acheflow_media_api::visual::SourceKind::AudioIndicator(_))){crate::visual_sources::IndicatorSettings{project,source_id:layer.source_id}}
                 div {class:"panel-heading",h3 {{tr("Layer CSS")}}}
                 p {class:"inspector-help form-help",{tr("One stylesheet controls position, size, crop and appearance. Target .layer (or :layer). Crop uses --crop-left/top/right/bottom in source px or %. Use object-fit and object-position to place the image inside.")}}
                 div {class:"row padded",

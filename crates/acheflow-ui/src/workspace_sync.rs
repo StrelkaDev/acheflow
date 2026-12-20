@@ -21,6 +21,7 @@ use dioxus_native::prelude::*;
 pub(crate) struct WorkspaceSync {
     pub following: Signal<bool>,
     pub ready: Signal<bool>,
+    pub empty: Signal<bool>,
     pub error: Signal<Option<String>>,
     project: Signal<Workspace>,
     catalog: Signal<Catalog>,
@@ -316,6 +317,7 @@ impl WorkspaceSync {
     ) -> Result<(), String> {
         let mut next = self.catalog.peek().clone();
         let update = next.sync_server(&self.project.peek(), state)?;
+        self.empty.set(state.summary.is_none());
         if let Some(update) = update {
             if *self.project.peek() != update.project {
                 self.project.set(update.project);
@@ -324,6 +326,7 @@ impl WorkspaceSync {
                 self.catalog.set(next);
             }
             self.control.sync_conflict.set(update.conflict);
+            self.empty.set(false);
             self.ready.set(true);
         } else if state.summary.is_none() {
             self.ready.set(false);
@@ -375,6 +378,7 @@ pub(crate) fn provide(
         control,
         following: use_signal(|| true),
         ready: use_signal(|| false),
+        empty: use_signal(|| false),
         error: use_signal(|| None),
     };
     use_context_provider(|| sync);
@@ -390,6 +394,7 @@ pub(crate) fn provide(
     use_resource(move || {
         let owner = identity();
         sync.ready.set(false);
+        sync.empty.set(false);
         sync.error.set(None);
         if owner.1.is_none() || !owner.2 {
             sync.control.sync_conflict.set(false);

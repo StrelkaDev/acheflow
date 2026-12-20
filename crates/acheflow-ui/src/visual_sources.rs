@@ -1,3 +1,4 @@
+mod visual_inputs;
 use crate::localization::{tr, tr_text, trf};
 use crate::{
     code_editor::{CodeEditor, CodeKind},
@@ -10,6 +11,7 @@ use acheflow_media_api::{
     visual::{ChatSource, ExtensionSource, SourceKind},
 };
 use dioxus_native::prelude::*;
+pub(crate) use visual_inputs::{ImageSettings, IndicatorSettings};
 fn edit(
     mut project: Signal<Workspace>,
     id: u32,
@@ -37,8 +39,16 @@ fn add(mut project: Signal<Workspace>, kind: SourceKind, name: String) {
         source.kind = kind;
         source.url.clear();
         source.key.clear();
-        source.resolution.width = 420;
-        source.resolution.height = 720;
+        let (width, height) = match &source.kind {
+            SourceKind::StaticImage(config) => config
+                .dimensions()
+                .map(|(w, h)| (w.max(16).next_multiple_of(2), h.max(16).next_multiple_of(2)))
+                .unwrap_or((256, 256)),
+            SourceKind::AudioIndicator(_) => (256, 256),
+            _ => (420, 720),
+        };
+        source.resolution.width = width;
+        source.resolution.height = height;
     }
 }
 #[component]
@@ -50,6 +60,7 @@ pub(crate) fn AddSourceOptions(
     on_refresh_ffmpeg: EventHandler<()>,
     camera_choices: Element,
     microphone_choices: Element,
+    application_audio_choices: Element,
     on_rtmp: EventHandler<()>,
     on_srt: EventHandler<()>,
     on_added: EventHandler<()>,
@@ -68,6 +79,14 @@ pub(crate) fn AddSourceOptions(
             }
             {camera_choices}
             {microphone_choices}
+            {application_audio_choices}
+            visual_inputs::ImagePicker {onpick:move |data:String|{
+                add(project,SourceKind::StaticImage(acheflow_media_api::visual::StaticImageSource{image_data:std::sync::Arc::from(data)}),tr("Static Image").into());
+                on_added.call(());
+            }}
+            crate::server_settings::ActionButton{id:"add-audio-indicator",onclick:move |_|{
+                add(project,SourceKind::AudioIndicator(Default::default()),tr("Audio indicator").into());on_added.call(());
+            },strong{{tr("Audio indicator")}}span{{tr("Highlight a layer when audio is active")}}}
             button{id:"add-chat-source",onclick:move |_|{add(project,SourceKind::Chat(ChatSource::default()),"Chat".into());on_added.call(());},onkeydown:move |event|{if activates(&event){event.prevent_default();add(project,SourceKind::Chat(ChatSource::default()),"Chat".into());on_added.call(());}},strong{{tr("Chat")}}span{{tr("Chat overlay")}}}
             for definition in source_types {
                 {
@@ -91,7 +110,7 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
     rsx! {
         for source in project.read().sources.iter().filter(|s|!s.kind.is_media_input()).cloned().collect::<Vec<_>>() {
             section{key:"visual-{source.id}",class:"panel",
-                div{class:"panel-heading",button{id:"toggle-visual-{source.id}",class:"destination-toggle",onkeydown:move |event|{if activates(&event){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2{"{source.name}"}}span{class:"badge",if matches!(source.kind,SourceKind::Chat(_)){{tr("Chat overlay")}}else{{tr("Extension source")}}}crate::source_settings::RemoveSource {project,source_id:source.id}}
+                div{class:"panel-heading",button{id:"toggle-visual-{source.id}",class:"destination-toggle",onkeydown:move |event|{if activates(&event){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2{"{source.name}"}}span{class:"badge",if matches!(source.kind,SourceKind::StaticImage(_)){{tr("Static Image")}}else if matches!(source.kind,SourceKind::AudioIndicator(_)){{tr("Audio indicator")}}else if matches!(source.kind,SourceKind::Chat(_)){{tr("Chat overlay")}}else{{tr("Extension source")}}}crate::source_settings::RemoveSource {project,source_id:source.id}}
                 div{style:if expanded.read().contains(&source.id){"display:block"}else{"display:none"},
                 crate::source_settings::SourceCaptureActions {source:source.clone()}
                 div{class:"form-grid",
@@ -100,6 +119,8 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
                     NumberField{label:tr("Initial layer height"),value:source.resolution.height,min:16,max:1080,step:2,change:move|v|crate::source_settings::edit_source(project,source.id,SourceEdit::PreviewHeight(v))}
                 }
                 match source.kind {
+                    SourceKind::AudioIndicator(_)=>rsx!{IndicatorSettings{project,source_id:source.id}},
+                    SourceKind::StaticImage(_)=>rsx!{ImageSettings{project,source_id:source.id}},
                     SourceKind::Chat(_)=>rsx!{
                         ChatSettings{project,source_id:source.id}
                     },
@@ -115,7 +136,7 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
                             CodeEditor{label:tr("Source CSS"),kind:CodeKind::Css,value:settings.css,change:move|v|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.css=v;})}
                         }}
                     },
-                    SourceKind::Rtmp | SourceKind::Srt { .. } | SourceKind::Camera { .. } | SourceKind::Microphone { .. }=>rsx!{}
+                    SourceKind::Rtmp | SourceKind::Srt { .. } | SourceKind::Camera { .. } | SourceKind::Microphone { .. } | SourceKind::ApplicationAudio { .. }=>rsx!{}
                 }
                 }
             }
@@ -219,7 +240,7 @@ mod tests {
         };
         use_context_provider(|| client);
         rsx! {
-            AddSourceOptions{project,server_connected:true,srt_available:harness.srt_available,checking_srt:false,on_refresh_ffmpeg:|_|{},camera_choices:rsx!{},microphone_choices:rsx!{},on_rtmp:|_|{},on_srt:|_|{},on_added:|_|{}}
+            AddSourceOptions{project,server_connected:true,srt_available:harness.srt_available,checking_srt:false,on_refresh_ffmpeg:|_|{},camera_choices:rsx!{},microphone_choices:rsx!{},application_audio_choices:rsx!{},on_rtmp:|_|{},on_srt:|_|{},on_added:|_|{}}
             VisualSources{project}
         }
     }
@@ -294,6 +315,43 @@ mod tests {
         );
         assert_eq!(settings, original);
     }
+    #[tokio::test]
+    async fn audio_indicator_is_an_independent_keyboard_accessible_source() {
+        let harness = Rc::new(Harness::default());
+        let mut doc = dioxus_native::DioxusDocument::new(
+            VirtualDom::new(app).with_root_context(harness.clone()),
+            DocumentConfig::default(),
+        );
+        doc.initial_build();
+        settle(&mut doc);
+        let id = doc
+            .inner
+            .borrow()
+            .query_selector("#add-audio-indicator")
+            .unwrap()
+            .unwrap();
+        doc.inner.borrow_mut().set_focus_to(id);
+        let event = BlitzKeyEvent {
+            key: Key::Named(NamedKey::Enter),
+            code: Code::Enter,
+            modifiers: Modifiers::empty(),
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: None,
+        };
+        doc.handle_ui_event(UiEvent::KeyDown(event));
+        settle(&mut doc);
+        let project = harness.project.get().unwrap();
+        assert_eq!(project.peek().sources.len(), 1);
+        assert!(matches!(
+            project.peek().sources[0].kind,
+            SourceKind::AudioIndicator(_)
+        ));
+        project.peek().validate().unwrap();
+    }
+
     #[tokio::test]
     async fn chat_source_is_created_by_keyboard_and_preserves_css_on_roundtrip() {
         let harness = Rc::new(Harness::default());

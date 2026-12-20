@@ -20,6 +20,23 @@ and verification boundaries.
   decoder; unsupported packet types/codecs produce an explicit input error.
   Actual codec availability depends on the installed FFmpeg and producer.
 
+## Show who is speaking
+
+1. Add an audio input. For **Application audio**, select a running application
+   on the server Mac (macOS 14.2 or later) and allow audio capture when prompted.
+   This provides track 0 with all sounds from the selected application.
+2. Add **Static Image**, choose a PNG or JPEG and place it in the scene.
+   Acheflow stores a resized copy in the workspace, preserving aspect ratio
+   and PNG transparency. The longest side is at most 1024 pixels. Large images
+   are reduced further to fit the inline image limit.
+3. Add **Audio indicator** as a separate layer above the image. Align the
+   transparent frame with the picture and choose the input and track in its
+   settings. Adjust the activation threshold and fade time while speaking.
+4. Route the sound separately in the mixer if viewers should hear it.
+   The frame uses input peaks before gain and mute. Other sounds can also
+   trigger it. For independent indicators use separate inputs or tracks,
+   one per participant.
+
 ## Implementation
 
 - `audio_packet.rs` preserves wire track IDs. `audio_input.rs` decodes up to

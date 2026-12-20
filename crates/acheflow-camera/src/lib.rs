@@ -1,6 +1,8 @@
 #![cfg(target_os = "macos")]
 //! Synchronous device discovery and RAII capture over a small AVFoundation bridge.
 
+pub mod application_audio;
+
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     panic::{AssertUnwindSafe, catch_unwind},

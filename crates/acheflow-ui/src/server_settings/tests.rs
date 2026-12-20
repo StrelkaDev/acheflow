@@ -74,7 +74,11 @@ fn app() -> Element {
     harness.state.set(Some(state));
     harness.project.set(Some(project));
     harness.catalog.set(Some(catalog));
-    rsx! {style {{include_str!("../dashboard.css")}}div {class:"content",crate::dashboard::GeneralSettings {effects,project,catalog,storage_status}}}
+    let section = use_signal(|| "Servers");
+    rsx! {style {{include_str!("../dashboard.css")}}div {class:"content",
+        crate::dashboard::Network {project,catalog,storage_status,section,status:"Local draft"}
+        crate::dashboard::GeneralSettings {effects,project,catalog}
+    }}
 }
 fn settle(doc: &mut DioxusDocument) {
     for _ in 0..40 {
@@ -137,7 +141,7 @@ async fn device_access_opens_from_its_own_tab_with_keyboard_and_masks_invitation
     });
     settle(&mut doc);
     assert!(!exists(&doc, ".access-connect-card"));
-    focus(&mut doc, "#settings-access");
+    focus(&mut doc, "#network-devices");
     press(&mut doc, Key::Named(NamedKey::Enter), Code::Enter);
     assert!(exists(&doc, ".access-connect-card"));
     assert!(exists(&doc, ".access-connect-form input[type='password']"));
@@ -164,7 +168,7 @@ async fn device_access_opens_from_its_own_tab_with_keyboard_and_masks_invitation
             );
         }
     }
-    focus(&mut doc, "#settings-general");
+    focus(&mut doc, "#network-servers");
     press(&mut doc, Key::Character(" ".into()), Code::Space);
     assert!(!exists(&doc, ".access-connect-card"));
 }

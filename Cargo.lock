@@ -92,6 +92,7 @@ dependencies = [
  "acheflow-media-api",
  "anyrender",
  "anyrender_vello_hybrid",
+ "base64 0.22.1",
  "blitz-dom",
  "blitz-html",
  "blitz-paint",
@@ -145,6 +146,7 @@ name = "acheflow-media-api"
 version = "0.1.19"
 dependencies = [
  "acheflow-extension-api",
+ "base64 0.22.1",
  "cssparser",
  "getrandom 0.4.3",
  "naga 30.0.1",

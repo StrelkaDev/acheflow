@@ -969,6 +969,37 @@ richer scene assets can build on the same architecture, with separate designs fo
 recording/export, asset import, materials, lights and animation where needed.
 These are development directions, not completed features or delivery commitments.
 
+### AUDIO-01: Independent audio indicators and macOS application audio
+
+- [x] Add **Static Image** and **Audio indicator** as separate visual sources.
+  Place the transparent indicator above any image or video, select an input
+  track and adjust its activation threshold and release time. Keep mixer
+  routing independent of the indicator. See the [audio guide](audio-capabilities.md).
+- [x] **Application audio source.** List eligible applications on the server
+  Mac and capture only the selected app using
+  [Core Audio taps](https://developer.apple.com/documentation/CoreAudio/capturing-system-audio-with-core-audio-taps).
+  Check OS availability and packaged app permissions. Preserve local playback,
+  exclude Acheflow itself and handle helper processes. Feed timestamped PCM
+  through the existing input pipeline for meters, monitoring, routing and the
+  indicator. Keep callbacks nonblocking and buffers bounded.
+- [x] Save application identity independently of transient process IDs.
+  On exit, wait for an unambiguous match or request reselection. Never fall
+  back to system-wide capture. Explain denied access and unsupported hosts,
+  allow retry and release taps and aggregate devices on stop or workspace switch.
+- [ ] Test indicator timing with silence, impulses and reconnects.
+  Verify preview and encoded output with a microphone and with two apps playing
+  distinct tones simultaneously. Only the selected tone should reach the mix.
+  Check mute, app restart, permission denial and repeated start/stop in a
+  packaged macOS build. Confirm existing inputs still work on other platforms.
+
+### AUDIO-02: Individual speaker feeds
+
+- [ ] Receive separate participant audio feeds from a compatible sender or
+  integration. Preserve participant identity through reconnects and track
+  changes. Bind each independent indicator to its own speaker.
+- [ ] Check simultaneous speech, silence and participant departure. A mixed
+  application stream cannot identify individual speakers.
+
 ## Current product limits
 
 The server persists its active workspace configuration. The coordinator retains

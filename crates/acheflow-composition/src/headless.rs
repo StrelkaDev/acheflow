@@ -351,6 +351,67 @@ mod tests {
 
     #[test]
     #[ignore = "requires an actual GPU adapter"]
+    fn static_image_indicator_reaches_program_pixels_and_preserves_transparency() {
+        use acheflow_media_api::visual::{AudioIndicatorSource, SourceKind, StaticImageSource};
+        use base64::Engine;
+        let size = Resolution {
+            width: 64,
+            height: 64,
+        };
+        let mut workspace = Workspace::default();
+        workspace.horizontal.base = size.clone();
+        workspace.add_source();
+        let mut image = image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255]));
+        image.put_pixel(32, 32, image::Rgba([255, 0, 0, 0]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        workspace.sources[0].kind = SourceKind::StaticImage(StaticImageSource {
+            image_data: format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+            )
+            .into(),
+        });
+        workspace.sources[0].resolution = size.clone();
+        workspace.add_source();
+        workspace.sources[1].resolution = size.clone();
+        workspace.sources[1].kind = SourceKind::AudioIndicator(AudioIndicatorSource {
+            audio_source_id: Some(3),
+            track_id: 1,
+            threshold_db: -35,
+            release_ms: 250,
+        });
+        let scene = workspace.add_scene(Orientation::Horizontal);
+        workspace.add_layer(scene, 1);
+        workspace.add_layer(scene, 2);
+        let mut frame = SceneFrame {
+            source_documents: Default::default(),
+            epoch_ms: 0,
+            scene: workspace.scenes[0].clone(),
+            size: size.clone(),
+            inputs: HashMap::new(),
+            time: 0.,
+        };
+        let mut visual_inputs = crate::visual_inputs::VisualInputRenderer::default();
+        let mut gpu = Headless::new(size).unwrap();
+        visual_inputs.update(&workspace.sources, &mut frame.inputs, 0., |id, track| {
+            assert_eq!((id, track), (3, 1));
+            Some(0.)
+        });
+        let silent = gpu.render(&frame).unwrap();
+        assert_eq!(silent.get_pixel(0, 0).0, [255, 0, 0]);
+        assert_eq!(silent.get_pixel(32, 32).0, [0, 0, 0]);
+        visual_inputs.update(&workspace.sources, &mut frame.inputs, 0.1, |_, _| Some(0.5));
+        let talking = gpu.render(&frame).unwrap();
+        assert!(talking.get_pixel(0, 0)[1] > 150);
+        assert_eq!(talking.get_pixel(24, 24).0, [255, 0, 0]);
+        visual_inputs.update(&workspace.sources, &mut frame.inputs, 0.2, |_, _| None);
+        let disconnected = gpu.render(&frame).unwrap();
+        assert_eq!(disconnected.get_pixel(0, 0).0, [255, 0, 0]);
+    }
+
+    #[test]
+    #[ignore = "requires an actual GPU adapter"]
     fn chroma_key_removes_the_configured_color_and_can_change_it_live() {
         use acheflow_media_api::layer::ChromaKey;
         let size = Resolution {
@@ -383,6 +444,7 @@ mod tests {
             inputs: HashMap::from([(
                 1,
                 SourceFrame {
+                    alpha: None,
                     image: Arc::new(source),
                     size: size.clone(),
                 },
@@ -443,6 +505,7 @@ mod tests {
         frame.inputs.insert(
             1,
             SourceFrame {
+                alpha: None,
                 image: Arc::new(RgbImage::from_fn(64, 32, |x, _| {
                     if x < 32 {
                         image::Rgb([0, 255, 0])
@@ -511,6 +574,7 @@ mod tests {
             inputs: HashMap::from([(
                 1,
                 SourceFrame {
+                    alpha: None,
                     image,
                     size: size.clone(),
                 },
@@ -633,6 +697,7 @@ mod tests {
             inputs: HashMap::from([(
                 1,
                 SourceFrame {
+                    alpha: None,
                     image: Arc::new(source),
                     size: w.sources[0].resolution.clone(),
                 },
@@ -717,6 +782,7 @@ mod tests {
         frame.inputs.insert(
             1,
             SourceFrame {
+                alpha: None,
                 image: Arc::new(RgbImage::from_pixel(320, 180, image::Rgb([0, 0, 255]))),
                 size: pattern.size.clone(),
             },
@@ -766,6 +832,7 @@ mod tests {
             inputs: HashMap::from([(
                 1,
                 SourceFrame {
+                    alpha: None,
                     image: Arc::new(RgbImage::from_pixel(128, 64, image::Rgb([0, 0, 255]))),
                     size: size.clone(),
                 },

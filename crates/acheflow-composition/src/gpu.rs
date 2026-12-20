@@ -21,6 +21,8 @@ use std::{
 
 #[derive(Clone)]
 pub struct SourceFrame {
+    /// Optional per-pixel alpha, sharing the RGB image dimensions.
+    pub alpha: Option<Arc<Vec<u8>>>,
     pub image: Arc<RgbImage>,
     pub size: Resolution,
 }
@@ -78,6 +80,7 @@ impl SourceFrame {
         });
         Self {
             image: Arc::new(image),
+            alpha: None,
             size: size.clone(),
         }
     }
@@ -422,7 +425,20 @@ impl GpuScene {
                 let rgba: Vec<u8> = source
                     .image
                     .pixels()
-                    .flat_map(|p| [p[0], p[1], p[2], 255])
+                    .enumerate()
+                    .flat_map(|(i, p)| {
+                        [
+                            p[0],
+                            p[1],
+                            p[2],
+                            source
+                                .alpha
+                                .as_ref()
+                                .and_then(|a| a.get(i))
+                                .copied()
+                                .unwrap_or(255),
+                        ]
+                    })
                     .collect();
                 self.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {

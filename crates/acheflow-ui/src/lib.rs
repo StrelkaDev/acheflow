@@ -1,3 +1,5 @@
+mod application_audio_sources;
+mod audio_input_source;
 mod audio_mixer;
 mod audio_monitor;
 mod client_authorization;

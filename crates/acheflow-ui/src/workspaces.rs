@@ -238,6 +238,7 @@ pub fn Workspaces(
     mut catalog: Signal<Catalog>,
     storage_status: Signal<StorageStatus>,
     mut open: Signal<bool>,
+    onnetwork: EventHandler<&'static str>,
 ) -> Element {
     let flush = use_context::<FlushCatalog>().0;
     let client_catalog = use_context::<Rc<ClientCatalog>>();
@@ -286,13 +287,13 @@ pub fn Workspaces(
                 if creating() {
                     WorkspaceCreation {
                         name:format!("Workspace {}",catalog.read().workspaces.len()+1),
-                        server:server.clone(),
+                        server:server.clone(),local_port:catalog.read().server_preferences().http_port,
                         cancel:move |_|creating.set(false),
-                        create:move |config:Workspace| {
+                        create:move |(config,mode):(Workspace,&'static str)| {
                             let mut next=catalog.peek().clone();next.update(project.peek().clone());
-                            if let Some(sync)=sync {sync.local();}
+                            if let Some(mut sync)=sync {if mode=="Join existing" {sync.following.set(true);} else {sync.local();}}
                             next.add(config.clone());project.set(config);catalog.set(next);flush.call(());
-                            creating.set(false);notice.set("Workspace created. Connecting to its server…".into());
+                            creating.set(false);open.set(false);if mode!="Local project" {onnetwork.call(if mode=="Join existing" {"Devices"} else {"Servers"});}
                         }
                     }
                 }
@@ -319,29 +320,63 @@ fn new_workspace(name: &str, server: &str) -> Result<Workspace, String> {
 fn WorkspaceCreation(
     name: String,
     server: String,
-    create: EventHandler<Workspace>,
+    local_port: u16,
+    create: EventHandler<(Workspace, &'static str)>,
     cancel: EventHandler<()>,
 ) -> Element {
     let mut name = use_signal(|| name);
-    let mut server = use_signal(|| server);
+    let local = format!("http://127.0.0.1:{local_port}");
+    let mut mode = use_signal(|| {
+        if crate::media::can_choose_server() {
+            "Local project"
+        } else {
+            "Join existing"
+        }
+    });
+    let mut server = use_signal(|| {
+        if crate::media::can_choose_server() && server == local {
+            String::new()
+        } else {
+            server
+        }
+    });
     let mut error = use_signal(|| None::<String>);
     let choose_server = crate::media::can_choose_server();
-    let mut submit = move || match new_workspace(&name.peek(), &server.peek()) {
-        Ok(config) => create.call(config),
-        Err(message) => error.set(Some(message)),
+    let mut submit = move || {
+        let address = if *mode.peek() == "Join existing" {
+            server.peek().clone()
+        } else {
+            format!("http://127.0.0.1:{local_port}")
+        };
+        if choose_server
+            && *mode.peek() == "Join existing"
+            && let Err(message) = crate::server_access::validate_pairing_transport(address.trim())
+        {
+            error.set(Some(message));
+            return;
+        }
+        match new_workspace(&name.peek(), &address) {
+            Ok(config) => create.call((config, *mode.peek())),
+            Err(message) => error.set(Some(message)),
+        }
     };
     rsx! {form {class:"workspace-create","data-text-submit":"",onsubmit:move |event|{event.prevent_default();submit();},onkeydown:move |event| {
         if event.key()==Key::Named(NamedKey::Enter) {event.prevent_default();submit();}
     },
         h3 {{tr("New workspace")}}
+        if choose_server {
+            div {class:"settings-tabs",for label in ["Local project","Join existing","Distributed project"] {
+                button {r#type:"button",onkeydown:move |event|event.stop_propagation(),class:if mode()==label{"selected"}else{""},"aria-pressed":(mode()==label).to_string(),onclick:move |_|{mode.set(label);error.set(None);},{tr(label)}}
+            }}
+        }
         div {class:"form-grid",
             label {class:"field",span {{tr("Workspace name")}}input {r#type:"text","aria-label":tr("New workspace name"),value:name.peek().clone(),oninput:move |event|name.set(event.value())}}
-            div {class:"field",span {{tr("Server address")}}
-                if choose_server {input {r#type:"text","aria-label":tr("Server address"),placeholder:"http://127.0.0.1:21295",value:server.peek().clone(),oninput:move |event|server.set(event.value())}}
+            if mode()=="Join existing" {div {class:"field",span {{tr("Server address")}}
+                if choose_server {input {r#type:"text","aria-label":tr("Server address"),placeholder:"http://127.0.0.1:21295",value:server(),oninput:move |event|server.set(event.value())}}
                 else {div {class:"readonly-field",role:"textbox","aria-label":tr("Server address"),"aria-readonly":"true",tabindex:"0","{server.peek()}"}}
-            }
+            }}
         }
-        p {class:"form-help",if choose_server {{tr("Enter the server's HTTP(S) address. API requests, previews and RTMP connection details use this server.")}}else{{tr("This workspace uses the server hosting this interface. RTMP connection details are discovered automatically.")}}}
+        p {class:"form-help",if mode()=="Distributed project" {{tr("Start locally, then invite servers and assign roles in Network.")}}else if mode()=="Local project" {{tr("Edit a local draft without replacing the running project.")}}else if choose_server {{tr("Enter the server's HTTP(S) address. API requests, previews and RTMP connection details use this server.")}}else{{tr("This workspace uses the server hosting this interface. RTMP connection details are discovered automatically.")}}}
         if let Some(message)=error(){p {class:"field-error",role:"alert",{tr_text(&message)}}}
         div {class:"row",button {r#type:"button",class:"primary",onclick:move |_|submit(),{tr("Create workspace")}}button {r#type:"button",onclick:move |_|cancel.call(()),{tr("Cancel")}}}
     }}

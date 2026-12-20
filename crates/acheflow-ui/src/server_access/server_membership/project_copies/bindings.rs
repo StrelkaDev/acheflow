@@ -72,6 +72,9 @@ pub(super) fn BindingEditor(
                             ProjectSourceType::Srt => "SRT",
                             ProjectSourceType::Camera => tr("Camera"),
                             ProjectSourceType::Microphone => tr("Microphone"),
+                            ProjectSourceType::ApplicationAudio => tr("Application audio"),
+                            ProjectSourceType::AudioIndicator => tr("Audio indicator"),
+                            ProjectSourceType::StaticImage => tr("Static Image"),
                             ProjectSourceType::Chat => tr("Chat"),
                             ProjectSourceType::Extension => tr("Extension source"),
                         };

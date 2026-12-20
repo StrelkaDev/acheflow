@@ -12,6 +12,12 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
         use_device_inventory(project, connected, "/api/media/cameras", "cameras");
     let (microphone_scan, microphone_inventory, mut refresh_microphones) =
         use_device_inventory(project, connected, "/api/media/microphones", "microphones");
+    let (application_scan, application_inventory, mut refresh_applications) = use_device_inventory(
+        project,
+        connected,
+        "/api/media/audio-applications",
+        "applications",
+    );
     let (mut capabilities, mut rescan_ffmpeg) = use_capabilities(project);
     let checking_srt = capabilities.read().is_none();
     let srt_available = capabilities
@@ -37,16 +43,28 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
                     ) && expanded.peek().contains(&source.id)
                 });
             let microphone_visible = picker_open
-                || workspace
-                    .sources
-                    .iter()
-                    .any(|source| source.kind.is_audio_only());
+                || workspace.sources.iter().any(|source| {
+                    matches!(
+                        source.kind,
+                        acheflow_media_api::visual::SourceKind::Microphone { .. }
+                    )
+                });
+            let application_visible = picker_open
+                || workspace.sources.iter().any(|source| {
+                    matches!(
+                        source.kind,
+                        acheflow_media_api::visual::SourceKind::ApplicationAudio { .. }
+                    ) && expanded.peek().contains(&source.id)
+                });
             if *connected.peek() {
                 if camera_visible && *camera_scan.peek() != UseResourceState::Pending {
                     *refresh_cameras.write() += 1;
                 }
                 if microphone_visible && *microphone_scan.peek() != UseResourceState::Pending {
                     *refresh_microphones.write() += 1;
+                }
+                if application_visible && *application_scan.peek() != UseResourceState::Pending {
+                    *refresh_applications.write() += 1;
                 }
             }
         }
@@ -57,17 +75,23 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
         None
     };
     let activated = state.as_ref().is_some_and(|status| status.activated);
+    let toggle_picker = Callback::new(move |()| {
+        let opening = !picking();
+        picking.set(opening);
+        camera_picker.set(false);
+        if opening {
+            *refresh_cameras.write() += 1;
+            *refresh_microphones.write() += 1;
+            *refresh_applications.write() += 1;
+            capabilities.restart();
+        }
+    });
     rsx! {
-        div {class:"page-heading",h1 {{tr("Sources")}}button {id:"add-source",class:"primary",disabled:full,"aria-expanded":picking().to_string(),"aria-controls":"source-types",onclick:move |_|{
-            let opening=!picking();
-            picking.set(opening);
-            camera_picker.set(false);
-            if opening {
-                *refresh_cameras.write()+=1;
-                *refresh_microphones.write()+=1;
-                capabilities.restart();
+        div {class:"page-heading",h1 {{tr("Sources")}}
+            ActionButton {id:"add-source",class:"primary",disabled:full,expanded:picking(),controls:"source-types",onclick:toggle_picker,
+                if picking() {{tr("Close source types")}} else {{tr("+ Add source")}}
             }
-        },if picking(){{tr("Close source types")}}else{{tr("+ Add source")}}}}
+        }
         if picking() && !full {
             crate::visual_sources::AddSourceOptions{
                 project,server_connected:connected(),srt_available,checking_srt,
@@ -90,6 +114,12 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
                 microphone_choices:rsx! {
                     crate::microphone_sources::MicrophoneChoices{
                         project,inventory:microphone_inventory,refresh:refresh_microphones,
+                        on_added:move |id|{expanded.write().insert(id);picking.set(false);},
+                    }
+                },
+                application_audio_choices:rsx! {
+                    crate::application_audio_sources::ApplicationAudioChoices{
+                        project,inventory:application_inventory,refresh:refresh_applications,
                         on_added:move |id|{expanded.write().insert(id);picking.set(false);},
                     }
                 },
@@ -195,7 +225,10 @@ pub fn Sources(mut project: Signal<Workspace>, #[props(default = true)] visible:
             }
         }
         crate::microphone_sources::MicrophoneSources{
-            project,inventory:microphone_inventory,refresh:refresh_microphones,status:state,expanded,visible,
+            project,inventory:microphone_inventory,refresh:refresh_microphones,status:state.clone(),expanded,visible,
+        }
+        crate::application_audio_sources::ApplicationAudioSources{
+            project,inventory:application_inventory,refresh:refresh_applications,status:state,expanded,visible,
         }
         crate::visual_sources::VisualSources{project}
     }

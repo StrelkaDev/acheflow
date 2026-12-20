@@ -1,13 +1,13 @@
 # Desktop-owned local server
 
 The native `acheflow_client::server` service launches and monitors a child server
-for the desktop studio. Settings / Server uses it for lifecycle controls and exit
+for the desktop studio. Network / Servers uses it for lifecycle controls and exit
 policy. Browser clients show connection state without local process controls.
 The production desktop and server share the `acheflow` executable.
 
 ## Desktop settings
 
-Settings / Server exposes Start, Stop, Restart, Use local server, actual process/API
+Network / Servers exposes Start, Stop, Restart, Use local server, actual process/API
 state, ports, network access, version, PID and errors.
 Stop remains available during startup. A superseded launch cannot overwrite a later stop or
 the connection of a workspace switched while startup was pending. Starting a

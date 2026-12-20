@@ -47,13 +47,14 @@ pub(crate) fn ActionButton(
     #[props(default)] class: String,
     #[props(default)] id: String,
     #[props(default)] aria_label: Option<String>,
+    controls: Option<String>,
     #[props(default)] disabled: bool,
     expanded: Option<bool>,
     pressed: Option<bool>,
     onclick: EventHandler<()>,
     children: Element,
 ) -> Element {
-    rsx! {button {id,class,disabled,"aria-label":aria_label,"aria-expanded":expanded.map(|v|v.to_string()),"aria-pressed":pressed.map(|v|v.to_string()),
+    rsx! {button {id,class,disabled,"aria-label":aria_label,"aria-controls":controls,"aria-expanded":expanded.map(|v|v.to_string()),"aria-pressed":pressed.map(|v|v.to_string()),
         onclick:move |_|{if !disabled {onclick.call(());}},
         onkeydown:move |event|{
             if !disabled && !event.is_auto_repeating() && (event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into())) {
@@ -175,6 +176,14 @@ fn local_endpoint_if_current(
     .then(|| format!("http://127.0.0.1:{port}"))
 }
 
+pub(crate) fn availability() -> &'static str {
+    let state = use_context::<ServerState>();
+    match (state.available)() {
+        None => "Checking API…",
+        Some(true) => "API available",
+        Some(false) => "API unavailable",
+    }
+}
 #[component]
 pub(crate) fn ServerSettings(
     project: Signal<Workspace>,
@@ -186,11 +195,7 @@ pub(crate) fn ServerSettings(
     let target =
         use_memo(move || crate::media::server_url(&project.read(), "").unwrap_or_default());
     use_effect(move || address.set(target()));
-    let availability = match (state.available)() {
-        None => "Checking API…",
-        Some(true) => "API available",
-        Some(false) => "API unavailable",
-    };
+    let availability = availability();
     rsx! {
         section {class:"panel server-settings",
             div {class:"panel-heading",div {h2 {{tr("Server")}}p {{tr("Choose the server for this workspace.")}}}span {class:"badge",role:"status",{tr(availability)}}}

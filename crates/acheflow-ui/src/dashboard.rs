@@ -94,12 +94,13 @@ fn DashboardGate(
     children
 }
 
-const PAGES: [&str; 6] = [
+const PAGES: [&str; 7] = [
     "Overview",
     "Live",
     "Relay",
     "Moderation",
     "Extensions",
+    "Network",
     "Settings",
 ];
 
@@ -119,7 +120,7 @@ fn page_allowed(page: &str) -> bool {
             P::ExtensionsUpload,
             P::ExtensionsInstall,
         ]),
-        "Settings" => true,
+        "Network" | "Settings" => true,
         _ => false,
     }
 }
@@ -140,13 +141,16 @@ fn DashboardShell(
     });
     let backend = use_signal(|| "Starting GPU...".to_owned());
     let mut page = use_signal(|| "Overview");
+    let mut network_section = use_signal(|| "Servers");
     let monitor_tab = use_signal(|| true);
+    let indicator_telemetry = use_signal(|| false);
+    use_context_provider(|| crate::scene_preview::IndicatorTelemetry(indicator_telemetry));
     let relay_tab = use_signal(|| RelayTab::Settings);
     let mut preferred_mode = use_signal(|| BroadcastMode::Live);
     let telemetry_interval = use_memo(move || match page() {
         "Overview" => Some(250),
         "Relay" if relay_tab() == RelayTab::Settings => Some(250),
-        "Live" if monitor_tab() => Some(100),
+        "Live" if monitor_tab() || indicator_telemetry() => Some(100),
         _ => None,
     });
     use_context_provider(|| crate::live_client::LiveTelemetryInterval(telemetry_interval));
@@ -243,11 +247,11 @@ fn DashboardShell(
                         }
                     },
                     onnavigate:move|next|page.set(next)}
-                SidebarFooter {backend,following:(sync.following)(),ready:(sync.ready)(),conflict:(control.sync_conflict)()}
+                SidebarFooter {backend,empty:(sync.empty)(),following:(sync.following)(),ready:(sync.ready)(),conflict:(control.sync_conflict)()}
             }
             div {class:"workspace",
                 if effects(){SparksBackground {backend}}
-                if manage_workspace {Workspaces {project,catalog,storage_status,open:workspace_open}}
+                if manage_workspace {Workspaces {project,catalog,storage_status,open:workspace_open, onnetwork:move |section|{network_section.set(section);page.set("Network");}}}
                 if current_page!="Live" {{notices()}}
                 div {class:if chat_docked{"workspace-body with-live-chat"}else{"workspace-body"},
                 div {class:"tab-viewport",for tab in PAGES.into_iter().filter(|tab|page_allowed(tab)) {
@@ -275,7 +279,8 @@ fn DashboardShell(
                                 if tab=="Extensions"{
                                     crate::interaction::ExtensionsPage {}
                                 }
-                                if tab=="Settings"{GeneralSettings {effects,project,catalog,storage_status,visible:current_page=="Settings"}}
+                                if tab=="Network" && current_page=="Network" {Network {project,catalog,storage_status,section:network_section, status:workspace_status((sync.following)(),(sync.ready)(),(control.sync_conflict)(),(sync.empty)())}}
+                                if tab=="Settings"{GeneralSettings {effects,project,catalog,visible:current_page=="Settings"}}
                             }
                         }
                     }
@@ -322,10 +327,10 @@ fn SidebarNavigation(
             }
         }}
         nav {"aria-label":tr("Workspace"),
-            for item in ["Overview",mode.page(),"Extensions","Settings"].into_iter().filter(|item|page_allowed(item)) {
+            for item in ["Overview",mode.page(),"Extensions","Network","Settings"].into_iter().filter(|item|page_allowed(item)) {
                 button {class:if current_page==item{"nav-item selected"}else{"nav-item"},"data-section":item,
                     "aria-current":if current_page==item {Some("page")} else {None},onclick:move |_|onnavigate.call(item),
-                    span {class:"nav-symbol","aria-hidden":"true",if item=="Live"{"▷"}else if item=="Relay"{"⇄"}else if item=="Settings"{"⚙"}else{"▦"}}
+                    span {class:"nav-symbol","aria-hidden":"true",if item=="Live"{"▷"}else if item=="Relay"{"⇄"}else if item=="Network"{"⇆"}else if item=="Settings"{"⚙"}else{"▦"}}
                     span {class:"nav-label",{tr(item)}}
                 }
             }
@@ -348,16 +353,12 @@ fn SidebarFooter(
     following: bool,
     ready: bool,
     #[props(default)] conflict: bool,
+    #[props(default)] empty: bool,
 ) -> Element {
-    let status = match (following, ready, conflict) {
-        (true, _, true) => "Workspace conflict",
-        (true, true, false) => "Server workspace",
-        (true, false, false) => "Connecting to workspace",
-        (false, _, _) => "Local draft",
-    };
+    let status = workspace_status(following, ready, conflict, empty);
     rsx! {
         div {class:"sidebar-footer",
-            div {class:"local-badge",span {class:"status-dot"},span {{tr(status)}}}
+            div {class:"local-badge",span {class:"status-dot",style:if conflict{"background:#ef825b"}else if !ready || !following{"background:#91a0b4"}else{""}},span {{tr(status)}}}
             p {class:"sidebar-backend",{tr_text(backend())}}
             p {class:"app-version","v{APP_VERSION}"}
         }
@@ -374,12 +375,67 @@ fn native_activation_notice(#[cfg(not(target_arch = "wasm32"))] value: Signal<St
         VNode::empty()
     }
 }
+fn workspace_status(following: bool, ready: bool, conflict: bool, empty: bool) -> &'static str {
+    match (following, ready, conflict) {
+        (true, _, true) => "Workspace conflict",
+        (true, true, false) => "Server workspace",
+        (true, false, false) if empty => "No saved workspace on server",
+        (true, false, false) => "Connecting to workspace",
+        (false, _, _) => "Local draft",
+    }
+}
+
+#[component]
+pub(crate) fn Network(
+    project: Signal<crate::project::Workspace>,
+    catalog: Signal<crate::workspaces::Catalog>,
+    storage_status: Signal<crate::workspaces::StorageStatus>,
+    mut section: Signal<&'static str>,
+    status: &'static str,
+) -> Element {
+    let access = use_context::<crate::server_access::AccessState>();
+    let connected = access.session.read().is_some();
+    let admin = crate::server_access::allows(P::AccessManage);
+    let can_configure = crate::media::encoders_visible()
+        || crate::server_access::section_allowed(&[
+            P::ServerConfigure,
+            P::ExtensionsConfigure,
+            P::ChatSend,
+            P::ChatDelete,
+            P::UserTimeout,
+        ]);
+    let current = if !admin && section() == "Participants" {
+        "Devices"
+    } else {
+        section()
+    };
+    rsx! {
+        div {class:"page-heading",div {h1 {{tr("Network")}}p {"{project.read().name} · {project.read().server_url}"}}}
+        div {class:"network-summary",role:"status",
+            span {{tr(crate::server_settings::availability())}}
+            span {{tr(if connected {"Device connected"} else {"Device not connected"})}}
+            span {{tr(status)}}
+        }
+        nav {class:"settings-tabs","aria-label":tr("Network"),
+            for (id,label) in [("network-servers","Servers"),("network-devices","Devices"),("network-participants","Participants"),("network-sync","Synchronization")] {
+                if label!="Participants" || admin {
+                    crate::diagnostics::TabButton {id,selected:current==label,label:tr(label),onclick:move |_|section.set(label)}
+                }
+            }
+        }
+        if current=="Servers" && can_configure {
+            if !connected {p {class:"form-help",{tr("Your own local server connects automatically. For a remote server, enter its HTTPS address, then open Devices to pair.")}}}
+        }
+        if current=="Synchronization" && admin {p {class:"form-help",{tr("Joining a network keeps each server’s project separate. Review project copies before applying changes.")}}}
+        if connected || current=="Devices" {crate::server_access::Panel {project,section:current}}
+        if current=="Servers" && can_configure {crate::server_settings::ServerSettings {project,catalog,storage_status}}
+    }
+}
 #[component]
 pub(crate) fn GeneralSettings(
     mut effects: Signal<bool>,
     project: Signal<crate::project::Workspace>,
     catalog: Signal<crate::workspaces::Catalog>,
-    storage_status: Signal<crate::workspaces::StorageStatus>,
     #[props(default = true)] visible: bool,
 ) -> Element {
     let mut section = use_signal(|| "General");
@@ -390,18 +446,13 @@ pub(crate) fn GeneralSettings(
         section()
     };
     rsx! {
-        div {class:"page-heading",div {h1 {{tr("Settings")}}p {{tr("Server connection, desktop behavior and appearance.")}}}}
+        div {class:"page-heading",div {h1 {{tr("Settings")}}p {{tr("Desktop behavior and appearance.")}}}}
         nav {class:"settings-tabs","aria-label":tr("Settings sections"),
             crate::diagnostics::TabButton {id:"settings-general",selected:current=="General",label:tr("General"),onclick:move |_|section.set("General")}
-            crate::diagnostics::TabButton {id:"settings-access",selected:current=="Access",label:tr("Device access"),onclick:move |_|section.set("Access")}
             if show_logs {crate::diagnostics::TabButton {id:"settings-logs",selected:current=="Logs",label:tr("Logs"),onclick:move |_|section.set("Logs")}}
         }
         div {class:"general-settings","aria-hidden":(current!="General").to_string(),
         crate::localization::LanguageSettings {catalog}
-        if crate::media::encoders_visible()
-            || crate::server_access::section_allowed(&[P::ServerConfigure,P::ExtensionsConfigure,P::ChatSend,P::ChatDelete,P::UserTimeout]) {
-            crate::server_settings::ServerSettings {project,catalog,storage_status}
-        }
         if visible && current=="General" && (!crate::server_access::hosted_interface() || crate::server_access::allows_all(&P::AUDIO_MONITORING)) {crate::audio_monitor::OutputSettings {}}
         section {class:"panel",
             div {class:"panel-heading",h2 {{tr("Appearance")}}}
@@ -418,7 +469,6 @@ pub(crate) fn GeneralSettings(
             }
         }
         }
-        if current=="Access" {crate::server_access::Panel {project}}
         if current=="Logs" {crate::diagnostics::LogsPanel {project}}
     }
 }
@@ -546,6 +596,22 @@ mod tests {
                 "{width}"
             );
         }
+    }
+
+    #[test]
+    fn empty_server_is_distinct_from_a_pending_connection_and_a_local_draft() {
+        assert_eq!(
+            super::workspace_status(true, false, false, true),
+            "No saved workspace on server"
+        );
+        assert_eq!(
+            super::workspace_status(true, false, false, false),
+            "Connecting to workspace"
+        );
+        assert_eq!(
+            super::workspace_status(false, false, false, true),
+            "Local draft"
+        );
     }
 
     #[tokio::test]

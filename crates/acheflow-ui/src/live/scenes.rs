@@ -5,6 +5,24 @@ pub(super) fn Scenes(mut project: Signal<Workspace>, visible: bool) -> Element {
     let mut selected = use_signal(|| None::<u32>);
     let mut selected_layer = use_signal(|| None::<u64>);
     let histories = use_scene_histories(project);
+    let telemetry = try_consume_context::<crate::scene_preview::IndicatorTelemetry>();
+    use_effect(use_reactive((&visible,), move |(visible,)| {
+        let workspace = project.read();
+        let current = workspace
+            .scenes
+            .iter()
+            .find(|scene| Some(scene.id) == selected())
+            .or_else(|| workspace.scenes.first());
+        let needed = visible
+            && current.is_some_and(|scene| {
+                crate::scene_preview::scene_has_audio_indicator(&workspace, scene)
+            });
+        if let Some(mut telemetry) = telemetry
+            && *telemetry.0.peek() != needed
+        {
+            telemetry.0.set(needed);
+        }
+    }));
     let workspace = project.read();
     let current = workspace
         .scenes

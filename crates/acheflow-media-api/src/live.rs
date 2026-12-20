@@ -35,6 +35,19 @@ pub struct MicrophoneInventory {
     pub devices: Vec<MicrophoneDevice>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioApplication {
+    pub bundle_id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplicationAudioInventory {
+    pub supported: bool,
+    pub applications: Vec<AudioApplication>,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartRequest {

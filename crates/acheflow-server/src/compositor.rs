@@ -383,6 +383,7 @@ pub async fn start(
         let mut next_profile = deadline;
         let mut last_profile_scene = None;
         let mut history = VideoHistory::default();
+        let mut visual_inputs = acheflow_composition::visual_inputs::VisualInputRenderer::default();
         while !video_cancel.is_cancelled() {
             let render_start = Instant::now();
             let workspace = video_runtime.workspace.read().unwrap().clone();
@@ -394,6 +395,22 @@ pub async fn start(
                     &inputs,
                     started.elapsed().as_secs_f64(),
                     &mut history,
+                );
+                visual_inputs.update(
+                    &workspace.sources,
+                    &mut frame.inputs,
+                    frame.time,
+                    |source_id, track_id| {
+                        let input = inputs.get(&source_id)?;
+                        if !input.connected.load(Ordering::Acquire) {
+                            return None;
+                        }
+                        let tracks = input.audio_tracks.lock().unwrap();
+                        let status = tracks.get(&track_id)?.status();
+                        status
+                            .active
+                            .then(|| status.meter.peak.into_iter().fold(0., f32::max))
+                    },
                 );
                 frame.epoch_ms = visual_epoch_ms;
                 if let Some(services) = video_runtime.visual_services.read().unwrap().as_ref() {
@@ -616,6 +633,7 @@ fn gpu_frame(
             Some((
                 id,
                 SourceFrame {
+                    alpha: None,
                     size: acheflow_media_api::workspace::Resolution {
                         width: frame.image.width(),
                         height: frame.image.height(),

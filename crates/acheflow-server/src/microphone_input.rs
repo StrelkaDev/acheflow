@@ -36,7 +36,7 @@ pub(crate) fn start(input: &Arc<Input>, shutdown: &CancellationToken) {
 }
 
 #[cfg(target_os = "macos")]
-mod macos {
+pub(crate) mod macos {
     use super::*;
     use crate::audio_input::AudioTrack;
     use acheflow_camera::{MicrophoneCapture, OpenError};
@@ -157,14 +157,14 @@ mod macos {
     }
 
     #[derive(Default)]
-    struct PcmBlocks {
+    pub(crate) struct PcmBlocks {
         samples: Vec<i16>,
         pts: i64,
         next_pts: Option<i64>,
     }
 
     impl PcmBlocks {
-        fn push(
+        pub(crate) fn push(
             &mut self,
             samples: &[i16],
             channels: usize,
