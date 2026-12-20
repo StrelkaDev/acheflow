@@ -287,7 +287,7 @@ pub fn Workspaces(
                 if creating() {
                     WorkspaceCreation {
                         name:format!("Workspace {}",catalog.read().workspaces.len()+1),
-                        server:server.clone(),local_port:catalog.read().server_preferences().http_port,
+                        server:server.clone(),local_port:catalog.read().preferences.server.http_port,
                         cancel:move |_|creating.set(false),
                         create:move |(config,mode):(Workspace,&'static str)| {
                             let mut next=catalog.peek().clone();next.update(project.peek().clone());
