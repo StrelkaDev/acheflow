@@ -27,7 +27,7 @@ supported features in user guides.
 | --- | --- |
 | Provider execution | Keep shared chat collection on the server; migrate personal sending to device-local extension execution (SHARED-09–13) |
 | Provider qualification | Verify configured user-owned applications through consent, renewal, receive/send and actual platform permissions; local OAuth alone does not prove executor behavior |
-| Execution durability | Persist/reconcile intents across crashes without automatically repeating uncertain external writes |
+| Execution durability | Qualify native receipt recovery with live providers and device restarts |
 | Browser execution | Qualify direct personal actions under browser OAuth/CORS/transport restrictions; shared chat is read from the server, without a browser collector |
 | Interactive integrations | Complete provider poll instruction routing and additional bridge event types; unsupported operations must stay unavailable |
 | Multi-server operation | Pair servers, synchronize membership, route team chat and interaction, then add dynamic voting and leader election |
@@ -125,9 +125,8 @@ Each task remains open until its own acceptance checks pass. A later task's desi
 or partial implementation does not complete SHARED-07 installation or SHARED-08
 end-to-end qualification.
 
-Built-in moderation remains future work. Preserve the action boundary and capability
-checks now; do not implement moderation or server-account delegation as a prerequisite
-for restoring chat and personal sending. Media and unrelated studio tasks remain
+Server-account delegation for moderation remains separate work.
+Media and unrelated studio tasks remain
 in scope of the existing backlog; continuous client chat collection is superseded.
 
 ### SHARED-01: Consolidate workspace credential storage
@@ -242,8 +241,8 @@ qualification gate in the migration order, not a completed foundation task.
   accounts: shared receive from the server, direct sends with correct attribution,
   denied Acheflow/platform rights, and no account or credential synchronization.
   Personal authorization must not create another collector or widen server access.
-- [x] Qualify future moderation separately once provider guests implement it;
-  missing moderation is not a blocker for the receive/send migration.
+- [ ] Verify personal deletion and five-minute timeouts on live Twitch and YouTube
+  channels with authorized and unauthorized accounts, including browser CORS.
 - [x] Verify restart, session revocation, workspace switch and one provider
   connection per binding; document backup/restore and operator trust.
 - [x] Run the affected development checks and real-WASM lifecycle tests; update
@@ -311,7 +310,7 @@ Dependencies: SHARED-09 and SHARED-10.
   are tested; external OAuth consent/renewal and physical browser permissions are
   not inferred from synthetic protocol responses.
   Report unsupported device actions explicitly; do not work around restrictions by
-  uploading personal tokens to the server. Keep future moderation capability-gated.
+  uploading personal tokens to the server. Keep moderation capability-gated.
 
 ### SHARED-12: Finish vault ownership and Keychain access behavior
 
@@ -912,59 +911,37 @@ Owner: [provider runtime](../crates/acheflow-client/src/runtime.rs),
 - [ ] Verify receive/send through two independent real WASM providers, loss of
   transport and workspace switching; keep unsupported browser execution explicit.
 
-### LOGIC-11: Retry execution receipts without repeating provider writes — P2
+### LOGIC-11: Retry execution receipts without repeating provider writes — complete
 
-A provider action can finish before Report fails. Reconciliation must retry the
-receipt, preserving the existing prohibition on blind external-write retries.
+The [executor bridge](../crates/acheflow-client/src/bridge.rs) drains pending
+reports before claiming more work. Lost requests and responses, revocation,
+expiry and bounded retry failures are covered by the
+[reconciliation tests](../crates/acheflow-client/tests/runtime/reconciliation.rs).
 
-Owner: [executor bridge](../crates/acheflow-client/src/bridge.rs),
-[local receipt ledger](../crates/acheflow-client/src/runtime.rs). Dependencies: none.
+### LOGIC-12: Restore execution reconciliation after crashes — native implementation
 
-- [ ] Retain a bounded pending-report queue and retry identical receipts while
-  their lease/session remains valid; expose terminal reconciliation failures.
-- [ ] Preserve Unknown outcomes and idempotent reporting without executing the
-  provider action again or extending revoked authority.
-- [ ] Test lost Report requests/responses, reconnect, duplicate receipts, expiry
-  and shutdown; verify the external side effect happens at most once per claim.
+The [journal](../crates/acheflow-client/src/runtime/journal.rs) persists the
+reservation and outcome separately. The [registry](../crates/acheflow-control/src/client_execution.rs)
+checks the original lease. See [recovery limits](client-executor.md#persistence-and-verification-limits).
 
-### LOGIC-12: Restore execution reconciliation after crashes — P2
+- [ ] Qualify process termination with a real device and provider before and
+  after delivery, including a server restart and an expired registration.
 
-Execution and receipt state are currently in memory. Durable recovery needs an
-explicit retention and server-session boundary.
+### LOGIC-13: Split workspace validation by responsibility — implementation complete
 
-Owner: [local receipt ledger](../crates/acheflow-client/src/runtime.rs),
-[execution registry](../crates/acheflow-control/src/client_execution.rs). Depends on LOGIC-11.
+[Workspace validation](../crates/acheflow-media-api/src/workspace.rs) separates
+metadata, sources, scenes, audio and outputs. The
+[runtime](../crates/acheflow-server/src/live.rs) validates live settings without
+cloning the workspace. Primary and additional viewports share effect validation.
 
-- [ ] Define and implement a bounded durable intent/receipt journal with no provider
-  credentials, covering reservation before I/O and final outcome before reporting.
-- [ ] Reconcile restored entries with current server authority; make stale leases,
-  server restart and uncertain external writes explicit rather than resending them.
-- [ ] Test crashes before the write, after a possible write and after a lost report;
-  also test corrupted journal data, retention and isolated workspaces.
+### LOGIC-14: Separate control command handling — implementation complete
 
-### LOGIC-13: Split workspace validation by responsibility — P3
+[Command handlers](../crates/acheflow-server/src/control/commands.rs) share
+reservation, authorization and completion. Scene and integration commands
+check liveness and revision again after acquiring the media lock.
 
-Owner: [workspace validation](../crates/acheflow-media-api/src/workspace.rs),
-[runtime validation](../crates/acheflow-server/src/live.rs). Depends on LOGIC-02.
-
-- [ ] Separate source, scene, output and cross-reference validation while retaining
-  the distinction between editable drafts, Apply and executable Start configuration.
-- [ ] Reuse canonical rules across client/server without relaxing limits or changing
-  supported protocols, disabled-output behavior or migration semantics.
-- [ ] Preserve accepted/rejected cases with regression tests and compare Repowise
-  health before/after; helpers must reduce branching, not only move it.
-
-### LOGIC-14: Separate control command handling — P3
-
-Owner: [ControlHost](../crates/acheflow-server/src/control.rs).
-Depends on LOGIC-01 and LOGIC-02.
-
-- [ ] Extract handlers by domain responsibility while retaining one canonical
-  reservation, authorization, locking and revision-completion boundary.
-- [ ] Preserve request replay, partial-failure outcomes, workspace ownership and
-  live-instance checks across HTTP, MCP and extension-origin commands.
-- [ ] Run affected control/real-WASM regressions and compare Repowise health
-  before/after; avoid introducing a parallel command-dispatch implementation.
+- [ ] Compare the committed Repowise health results for LOGIC-13 and LOGIC-14
+  with the pre-refactor baseline.
 
 ## Bugs found during use
 
@@ -996,7 +973,8 @@ These are development directions, not completed features or delivery commitments
 
 The server persists its active workspace configuration. The coordinator retains
 bounded shared platform chat, donations and interaction outcomes. Broader session
-events and execution receipts remain in memory. Audio output is one AAC stereo track per destination.
+events and live execution authority remain in memory. Native executors retain
+bounded delivery receipts. Audio output is one AAC stereo track per destination.
 The client can monitor one input track or bus at a time. Final composition copies frames to CPU before
 FFmpeg. HDR/color management, glTF/GLB import, PBR,
 lights and authored animation are not implemented as complete product workflows.

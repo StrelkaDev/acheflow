@@ -33,7 +33,9 @@
         "https://youtube.googleapis.com"
       ],
       "subscriptions": [
-        "chat.send"
+        "chat.send",
+        "chat.delete",
+        "user.timeout"
       ],
       "settings": [
         {
@@ -41,6 +43,20 @@
           "label": "Application Client ID",
           "help": "Public OAuth application identifier. Required for Connect with; manual tokens can be entered without it.",
           "max_length": 256
+        },
+        {
+          "id": "chat.delete",
+          "label": "Delete chat messages",
+          "toggle": true,
+          "max_length": 5,
+          "default_value": "false"
+        },
+        {
+          "id": "user.timeout",
+          "label": "Timeout chat users",
+          "toggle": true,
+          "max_length": 5,
+          "default_value": "false"
         }
       ],
       "secret_fields": {
@@ -53,7 +69,7 @@
       "unique_viewers": false,
       "authentication": {
         "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
-        "help": "Enable YouTube Data API v3. Native: use a Desktop OAuth client with PKCE; enter its application secret in local Application setup. Browser: use a Web OAuth client with this page origin authorized; sign-in uses Google Identity Services without an application secret. Sending requires youtube.force-ssl; read-only uses youtube.readonly. This device authorizes sending only; shared chat is read from the server.",
+        "help": "Enable YouTube Data API v3. Native: use a Desktop OAuth client with PKCE; enter its application secret in local Application setup. Browser: use a Web OAuth client with this page origin authorized; sign-in uses Google Identity Services without an application secret. Sending requires youtube.force-ssl; read-only uses youtube.readonly. Enable moderation for channels where you have permission. Reconnect after changing permissions. Shared chat is read from the server.",
         "features": [
           {
             "id": "read_chat",
@@ -69,6 +85,16 @@
             "id": "send_chat",
             "label": "Send chat",
             "default_enabled": true
+          },
+          {
+            "id": "chat.delete",
+            "label": "Delete chat messages",
+            "default_enabled": false
+          },
+          {
+            "id": "user.timeout",
+            "label": "Timeout chat users",
+            "default_enabled": false
           }
         ],
         "permissions": [
@@ -153,7 +179,9 @@
       },
       "kind": "provider",
       "supported_actions": [
-        "chat.send"
+        "chat.send",
+        "chat.delete",
+        "user.timeout"
       ],
       "entry_point": "client_handle"
     },

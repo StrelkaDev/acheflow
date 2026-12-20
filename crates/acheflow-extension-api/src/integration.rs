@@ -325,6 +325,8 @@ impl GuestManifest {
             if !matches!(
                 topic.as_str(),
                 "chat.send"
+                    | "chat.delete"
+                    | "user.timeout"
                     | "interaction.trigger"
                     | "poll.create"
                     | "poll.close"

@@ -5,9 +5,8 @@ explicitly configured trusted server reactor or in a device-owned native runtime
 Both hosts use the same bounded transport and typed event/instruction contract.
 Accounts remain separate. The server collects the common feed with its own
 [authorization](extension-authorization.md#connect-a-trusted-server-account).
-Personal sends use `acheflow-client::direct_action::DirectAction` on the originating
-device, with no executor registration or credential upload. Future moderation and
-per-action delegation remain separate work.
+Personal sends and moderation use `acheflow-client::direct_action::DirectAction` on the originating
+device, with no executor registration or credential upload. Delegated moderation remains separate work.
 
 ## Implemented pieces
 
@@ -31,8 +30,7 @@ own pinned credentials; a device login never becomes an MCP credential.
 Direct device actions do not use the server instruction queue. They resolve a
 shared target through the guest, freshly check app/platform permission, and issue
 one external write with the device account. Uncertain outcomes are not retried or
-rerouted to the server account. Browser CORS limits remain explicit. Moderation
-DTOs exist; built-in guests do not implement moderation.
+rerouted to the server account. Browser CORS limits remain explicit. See [personal moderation](extensions.md#moderate-chat).
 
 ## Trusted server execution
 
@@ -92,7 +90,7 @@ the normal management grants and expected revision. Settings must match nonsecre
 manifest declarations. One primary binding per provider is supported. A collector
 requires `chat.read`; sending additionally requires `chat.send`. The discovered
 channel must match the binding; channel discovery never expands workspace grants.
-Personal sends use the direct device action path; moderation remains future work.
+Personal sends and moderation use the direct device action path.
 
 The server uses a dedicated server-ID/workspace vault namespace with isolated
 provider/application/account slots. It never falls back to a local device account.
@@ -245,18 +243,27 @@ These limits belong to the execution registry, separate from guest fuel/queue bo
 
 ## Persistence and verification limits
 
-The active server workspace and public capability policy are in memory too; saving
-policy through MCP does not write a server workspace database. A connected client
-reconciles policy into its local catalog/exports. After server restart, apply that
-saved workspace and register the executor again. See [settings persistence and
-restore](settings-persistence.md) for exact storage and conflict behavior.
+The server saves the workspace and its capability policy. Registrations and
+leases end with the server process. A restarted server chooses a fresh lease
+sequence. See [settings persistence and restore](settings-persistence.md).
 
-Registrations, instruction receipts and local captured credentials are in memory.
-Do not replay external sends after a server/client process restart. Durable intent
-journals and explicit reconciliation with restored local account sessions are
-required before unattended crash recovery; a saved account is not an execution
-journal. Existing exports with removed manual token fields must have those fields
-removed before being submitted to the server; old secret-write requests fail.
+Native Studio and server providers with a workspace store use a local
+[execution journal](../crates/acheflow-client/src/runtime/journal.rs).
+Standalone native hosts can opt in with `ProviderRuntime::enable_execution_journal`
+before the first claim. Each server, workspace, provider, account and channel
+has a separate journal. A journal holds up to 512 entries and 1 MiB. The executor
+prunes settled entries after the ten-minute intent window on the next load or
+reservation. Entries contain a claim digest, actor, generation, deadlines and
+receipt. They exclude command text, raw effects and provider credentials.
+
+The executor records `Unknown` before calling the guest and stores the outcome
+before reporting it. A crash between those writes leaves the outcome unknown.
+On a transport error the bridge retries the same receipt on subsequent ticks
+(up to four attempts per run) before claiming more work. Recovery never sends
+the provider command again. The server checks the original registration,
+generation, permissions and lease. A revoked or expired registration cannot
+be recovered from a journal. Corrupt journals suspend execution for that
+binding. Inspect the provider's delivery history before sending a new command.
 
 Tests use two independently instantiated real WASM fixture providers over real MCP
 HTTP, including fanout, receipts, echo merging, cross-actor rejection and disconnect.

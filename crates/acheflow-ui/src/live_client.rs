@@ -2,16 +2,20 @@ use crate::localization::{tr, tr_text, trf};
 use crate::project::{Orientation, Workspace};
 use crate::server_access::{AccessState, UnverifiedSession};
 use acheflow_media_api::access::Permission as P;
-use acheflow_media_api::audio::{MAX_MIXER_EDITS, MixerAck, MixerEdit, MixerRequest};
+use acheflow_media_api::audio::{MixerAck, MixerEdit, MixerRequest};
 use acheflow_media_api::live::{
-    ApiError, ControlRequest, FormatSettingsAck, FormatSettingsEdit, FormatSettingsRequest,
-    LiveStatus, ManageOutputsRequest, MediaTelemetry, OutputAction, OutputProfile,
-    OutputProfileAck, OutputProfileRequest, OutputTarget, SERVER_LOAD_HISTORY, SceneContent,
-    SceneEdit, SceneSettingsAck, SceneSettingsRequest, ServerLoadSample, SourceEdit,
-    SourcePreviewRequest, SourceSettingsAck, SourceSettingsRequest, StartRequest,
-    StartSavedRequest, StopFormatRequest, TakeSceneAck, TakeSceneRequest,
+    ApiError, ControlRequest, FormatSettingsEdit, FormatSettingsRequest, LiveStatus,
+    ManageOutputsRequest, MediaTelemetry, OutputAction, OutputTarget, SceneContent, SceneEdit,
+    SceneSettingsAck, SceneSettingsRequest, ServerLoadSample, SourceEdit, SourcePreviewRequest,
+    SourceSettingsAck, SourceSettingsRequest, StartRequest, StartSavedRequest, StopFormatRequest,
+    TakeSceneAck, TakeSceneRequest,
 };
 use dioxus_native::prelude::*;
+
+mod scoped_edits;
+mod telemetry;
+
+use scoped_edits::ScopedEdit;
 
 #[derive(Clone, Copy)]
 pub(crate) struct LiveTelemetryInterval(pub Memo<Option<u32>>);
@@ -33,16 +37,10 @@ pub struct LiveClient {
     scoped_edits: Signal<Vec<ScopedEdit>>,
     after_scoped_edits: Signal<Option<Action>>,
     generation: Signal<u64>,
+    // Command generations can change while an edit is still in flight.
+    connection_generation: Signal<u64>,
     pub(crate) status_refresh: Signal<u64>,
 }
-enum ScopedEdit {
-    Mixer(MixerEdit),
-    Source(u32, SourceEdit),
-    Scene(u32, SceneEdit),
-    Output(OutputTarget, OutputProfile, u64),
-    Format(FormatSettingsRequest),
-}
-
 #[derive(Clone, Copy)]
 pub enum Action {
     Apply,
@@ -94,6 +92,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
         scoped_edits: use_signal(Vec::new),
         after_scoped_edits: use_signal(|| None),
         generation: use_signal(|| 0),
+        connection_generation: use_signal(|| 0),
         status_refresh: use_signal(|| 0),
     };
     use_context_provider(|| client);
@@ -137,6 +136,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
                 .set(Some("Waiting to verify the workspace session.".into()));
         }
         if owner_changed || session_unverified {
+            *client.connection_generation.write() += 1;
             client.busy.set(false);
             client.scoped_pending.set(false);
             client.scoped_edits.write().clear();
@@ -194,92 +194,12 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
             }
         }
     });
-    use_resource(move || {
-        let owner = identity();
-        let foreground = telemetry.and_then(|interval| (interval.0)());
-        let endpoint = crate::media::server_url(&project.peek(), "/api/live/telemetry");
-        let visible = status_visible();
-        async move {
-            if !visible {
-                return;
-            }
-            let (Some(interval), Ok(endpoint)) = (foreground, endpoint) else {
-                return;
-            };
-            let mut failures = 0u8;
-            let mut after = None;
-            loop {
-                let started = web_time::Instant::now();
-                let url = after.map_or_else(
-                    || endpoint.clone(),
-                    |cursor| format!("{endpoint}?after={cursor}"),
-                );
-                let result =
-                    request_media_at::<MediaTelemetry>(reqwest::Method::GET, &url, None).await;
-                if owner != identity() {
-                    return;
-                }
-                match result {
-                    Ok(mut snapshot) => {
-                        failures = 0;
-                        if !snapshot.server_load.is_empty() {
-                            let samples = std::mem::take(&mut snapshot.server_load);
-                            let mut history = client.server_load.write();
-                            merge_load_history(&mut history, samples, after);
-                            after = history.last().map(|sample| sample.time_ms);
-                        } else if after.is_none() && !client.server_load.peek().is_empty() {
-                            client.server_load.set(Vec::new());
-                        }
-                        if client.telemetry.peek().as_ref() != Some(&snapshot) {
-                            client.telemetry.set(Some(snapshot));
-                        }
-                    }
-                    Err(_) => {
-                        failures = failures.saturating_add(1);
-                        after = None;
-                        if client.telemetry.peek().is_some() {
-                            client.telemetry.set(None);
-                        }
-                        if !client.server_load.peek().is_empty() {
-                            client.server_load.set(Vec::new());
-                        }
-                    }
-                }
-                let delay = polling_delay(true, failures, interval);
-                let elapsed = started.elapsed().as_millis().min(u128::from(delay)) as u32;
-                crate::scene_preview::pause(delay - elapsed).await;
-            }
-        }
-    });
+    telemetry::poll(client, identity, telemetry);
     client
 }
 
 fn live_polling_delay(foreground_ms: Option<u32>, active: bool, failures: u8) -> u32 {
     polling_delay(foreground_ms.is_some() || active, failures, 1000)
-}
-
-fn merge_load_history(
-    history: &mut Vec<ServerLoadSample>,
-    samples: Vec<ServerLoadSample>,
-    after: Option<u64>,
-) {
-    if after.is_none()
-        || samples
-            .last()
-            .zip(after)
-            .is_some_and(|(sample, cursor)| sample.time_ms < cursor)
-    {
-        history.clear();
-    }
-    for sample in samples {
-        if history
-            .last()
-            .is_none_or(|last| last.time_ms < sample.time_ms)
-        {
-            history.push(sample);
-        }
-    }
-    history.drain(..history.len().saturating_sub(SERVER_LOAD_HISTORY));
 }
 
 impl LiveClient {
@@ -471,192 +391,6 @@ impl LiveClient {
             return;
         }
         self.queue_edit(sync, ScopedEdit::Source(source_id, edit));
-    }
-
-    fn queue_edit(mut self, sync: crate::workspace_sync::WorkspaceSync, edit: ScopedEdit) {
-        {
-            let mut edits = self.scoped_edits.write();
-            match (edits.last_mut(), edit) {
-                (Some(ScopedEdit::Mixer(previous)), ScopedEdit::Mixer(edit))
-                    if edit.replaces(previous) =>
-                {
-                    *previous = edit
-                }
-                (
-                    Some(ScopedEdit::Source(previous_id, SourceEdit::Capture(previous))),
-                    ScopedEdit::Source(id, SourceEdit::Capture(capture)),
-                ) if *previous_id == id => *previous = capture,
-                (_, edit) => edits.push(edit),
-            }
-        }
-        if *self.scoped_pending.peek() {
-            return;
-        }
-        self.scoped_pending.set(true);
-        self.error.set(None);
-        let identity = crate::server_access::identity();
-        let owner = self.project.peek().id.clone();
-        let endpoint = self.project.peek().server_url.clone();
-        let same_workspace = move || {
-            let workspace = self.project.peek();
-            workspace.id == owner
-                && workspace.server_url == endpoint
-                && crate::server_access::identity() == identity
-        };
-        // The initiating control can disappear when an edit removes its source or scene.
-        dioxus_core::Runtime::current().spawn(self.scoped_pending.origin_scope(), async move {
-            loop {
-                crate::scene_preview::pause(75).await;
-                if !same_workspace() {
-                    return;
-                }
-                if self.scoped_edits.peek().is_empty() {
-                    break;
-                }
-                if *self.busy.peek() {
-                    continue;
-                }
-                let workspace = self.project.peek().clone();
-                let edits = {
-                    let mut queue = self.scoped_edits.write();
-                    let count = if matches!(queue.first(), Some(ScopedEdit::Mixer(_))) {
-                        queue
-                            .iter()
-                            .take_while(|edit| matches!(edit, ScopedEdit::Mixer(_)))
-                            .take(MAX_MIXER_EDITS)
-                            .count()
-                    } else {
-                        1
-                    };
-                    queue.drain(..count).collect::<Vec<_>>()
-                };
-                let error = match &edits[..] {
-                    [ScopedEdit::Output(target, profile, revision)] => {
-                        let request = OutputProfileRequest {
-                            workspace_id: workspace.id.clone(),
-                            expected_revision: *revision,
-                            target: *target,
-                            profile: profile.clone(),
-                        };
-                        let result = match serde_json::to_value(&request) {
-                            Ok(body) => {
-                                request_media::<OutputProfileAck>(
-                                    &workspace,
-                                    reqwest::Method::POST,
-                                    "/api/live/output/profile",
-                                    Some(body),
-                                )
-                                .await
-                            }
-                            Err(error) => Err(error.to_string()),
-                        };
-                        if !same_workspace() {
-                            return;
-                        }
-                        match result {
-                            Ok(ack) if sync.applied_output_profile(&request, ack) => continue,
-                            Ok(_) => {
-                                "Workspace version changed while saving the output profile.".into()
-                            }
-                            Err(error) => error,
-                        }
-                    }
-                    [ScopedEdit::Format(request)] => {
-                        let result = match serde_json::to_value(request) {
-                            Ok(body) => {
-                                request_media::<FormatSettingsAck>(
-                                    &workspace,
-                                    reqwest::Method::POST,
-                                    "/api/live/format/settings",
-                                    Some(body),
-                                )
-                                .await
-                            }
-                            Err(error) => Err(error.to_string()),
-                        };
-                        if !same_workspace() {
-                            return;
-                        }
-                        match result {
-                            Ok(ack) if sync.applied_format_settings(request, ack) => continue,
-                            Ok(_) => {
-                                "Workspace version changed while saving format settings.".into()
-                            }
-                            Err(error) => error,
-                        }
-                    }
-                    [ScopedEdit::Scene(id, edit)] => {
-                        let request = SceneSettingsRequest {
-                            workspace_id: workspace.id.clone(),
-                            expected_revision: workspace.edit_revision,
-                            scene_id: *id,
-                            edit: edit.clone(),
-                        };
-                        let result = send_scene(&workspace, &request).await;
-                        if !same_workspace() {
-                            return;
-                        }
-                        match result {
-                            Ok(ack) if sync.applied_scene(&request, ack) => continue,
-                            Ok(_) => "Workspace version changed while saving the scene.".into(),
-                            Err(error) => error,
-                        }
-                    }
-                    [ScopedEdit::Source(id, edit)] => {
-                        let request = SourceSettingsRequest {
-                            workspace_id: workspace.id.clone(),
-                            expected_revision: workspace.edit_revision,
-                            source_id: *id,
-                            edit: edit.clone(),
-                        };
-                        let result = send_source(&workspace, &request).await;
-                        if !same_workspace() {
-                            return;
-                        }
-                        match result {
-                            Ok(ack) if sync.applied_source(&request, ack) => continue,
-                            Ok(_) => {
-                                "Workspace version changed while saving source settings.".into()
-                            }
-                            Err(error) => error,
-                        }
-                    }
-                    _ => {
-                        let request = MixerRequest {
-                            workspace_id: workspace.id.clone(),
-                            expected_revision: workspace.edit_revision,
-                            edits: edits
-                                .into_iter()
-                                .filter_map(|edit| match edit {
-                                    ScopedEdit::Mixer(edit) => Some(edit),
-                                    _ => None,
-                                })
-                                .collect(),
-                        };
-                        let result = send_mixer(&workspace, &request).await;
-                        if !same_workspace() {
-                            return;
-                        }
-                        match result {
-                            Ok(ack) if sync.applied_mixer(&request, ack) => continue,
-                            Ok(_) => "Workspace version changed while saving the mixer.".into(),
-                            Err(error) => error,
-                        }
-                    }
-                };
-                self.error.set(Some(trf(
-                    "{0} Changes were kept in your draft.",
-                    &[&tr_text(&error)],
-                )));
-                self.scoped_edits.write().clear();
-                break;
-            }
-            self.scoped_pending.set(false);
-            let action = self.after_scoped_edits.write().take();
-            if let Some(action) = action {
-                self.command(action);
-            }
-        });
     }
 
     pub fn owns(&self) -> bool {
@@ -1141,25 +875,6 @@ pub(crate) fn polling_delay(active: bool, failures: u8, active_ms: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn telemetry_history_deduplicates_and_recovers_after_clock_reset() {
-        let sample = |time_ms| ServerLoadSample {
-            time_ms,
-            cpu_percent: 0.,
-            ram_used_bytes: 0,
-            ram_total_bytes: 1,
-            busiest_gpu_percent: None,
-            gpus: Vec::new(),
-        };
-        let mut history = vec![sample(100), sample(200)];
-        merge_load_history(&mut history, vec![sample(200), sample(300)], Some(200));
-        assert_eq!(history, vec![sample(100), sample(200), sample(300)]);
-        merge_load_history(&mut history, vec![sample(50)], Some(300));
-        assert_eq!(history, vec![sample(50)]);
-        merge_load_history(&mut history, vec![sample(50), sample(100)], None);
-        assert_eq!(history, vec![sample(50), sample(100)]);
-    }
 
     #[test]
     fn polling_is_slow_when_idle_and_backs_off_when_unreachable() {

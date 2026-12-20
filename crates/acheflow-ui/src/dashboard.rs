@@ -112,6 +112,8 @@ fn page_allowed(page: &str) -> bool {
         "Moderation" => BroadcastMode::Moderation.allowed(),
         "Extensions" => section_allowed(&[
             P::ChatSend,
+            P::ChatDelete,
+            P::UserTimeout,
             P::ExtensionsConfigure,
             P::ExtensionsRun,
             P::ExtensionsUpload,
@@ -397,7 +399,7 @@ pub(crate) fn GeneralSettings(
         div {class:"general-settings","aria-hidden":(current!="General").to_string(),
         crate::localization::LanguageSettings {catalog}
         if crate::media::encoders_visible()
-            || crate::server_access::section_allowed(&[P::ServerConfigure,P::ExtensionsConfigure,P::ChatSend]) {
+            || crate::server_access::section_allowed(&[P::ServerConfigure,P::ExtensionsConfigure,P::ChatSend,P::ChatDelete,P::UserTimeout]) {
             crate::server_settings::ServerSettings {project,catalog,storage_status}
         }
         if visible && current=="General" && (!crate::server_access::hosted_interface() || crate::server_access::allows_all(&P::AUDIO_MONITORING)) {crate::audio_monitor::OutputSettings {}}
@@ -694,6 +696,11 @@ mod mode_navigation_tests {
                 &format!("[data-available-live-section='{name}']")
             ));
         }
+
+        session.set(Some(session_with(&[P::ChatRead, P::ChatDelete])));
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-section=Extensions]"));
+        assert!(exists(&doc, "[data-available-live-section='Chat']"));
 
         session.set(Some(session_with(&[P::AccessManage])));
         settle(&mut doc);

@@ -20,19 +20,25 @@ pub fn enabled(config: &Value, id: &str) -> bool {
     config[id].as_str().is_none_or(|v| v == "true")
 }
 pub fn scopes(manifest: &Value, config: &Value) -> Vec<String> {
+    let selected = |id: &Value| {
+        let key = id.as_str().unwrap_or_default();
+        config[key].as_str().map(|value| value == "true").unwrap_or_else(|| {
+            manifest["authentication"]["features"].as_array().into_iter().flatten()
+                .find(|feature| feature["id"] == key)
+                .and_then(|feature| feature["default_enabled"].as_bool())
+                .unwrap_or(true)
+        })
+    };
     let mut scopes = Vec::new();
     if let Some(permissions) = manifest["authentication"]["permissions"].as_array() {
         for permission in permissions {
             let any = permission["any"].as_array();
             let requested = any.is_none_or(|ids| {
                 ids.is_empty()
-                    || ids
-                        .iter()
-                        .any(|id| enabled(config, id.as_str().unwrap_or_default()))
+                    || ids.iter().any(selected)
             });
             let excluded = permission["unless"].as_array().is_some_and(|ids| {
-                ids.iter()
-                    .any(|id| enabled(config, id.as_str().unwrap_or_default()))
+                ids.iter().any(selected)
             });
             if requested
                 && !excluded

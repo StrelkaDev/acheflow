@@ -644,6 +644,7 @@ pub(crate) fn Canvas(
     #[props(default)] selection: Option<Signal<Option<u64>>>,
     #[props(default)] history: Option<Signal<SceneHistory>>,
 ) -> Element {
+    let flush = try_consume_context::<crate::workspaces::FlushCatalog>();
     let client = use_context::<LiveClient>();
     let mut mounted: Signal<Option<std::rc::Rc<MountedData>>> = use_signal(|| None);
     let dragging: Signal<Option<LayerDrag>> = use_signal(|| None);
@@ -696,8 +697,8 @@ pub(crate) fn Canvas(
                 }
             }
         },
-        onmouseup:move |_|finish_drag(dragging,project,history),
-        onmouseleave:move |_|finish_drag(dragging,project,history),
+        onmouseup:move |_|finish_drag(dragging,project,history,flush),
+        onmouseleave:move |_|finish_drag(dragging,project,history,flush),
         if let Some(scene)=scene {
         if live_images {ScenePreview {key:"{scene.id}",project,scene_id:scene.id,orientation,metrics:Some(metrics),diagnostic,placeholders:editable,viewport_content:editable}}
         if editable {for (index,layer) in scene.layers.iter().enumerate(){
@@ -732,6 +733,7 @@ fn finish_drag(
     mut dragging: Signal<Option<LayerDrag>>,
     project: Signal<Workspace>,
     mut history: Signal<SceneHistory>,
+    flush: Option<crate::workspaces::FlushCatalog>,
 ) {
     if dragging.peek().is_none() {
         return;
@@ -753,6 +755,9 @@ fn finish_drag(
             before: drag.before,
             after,
         }));
+        if let Some(flush) = flush {
+            flush.0.call(());
+        }
     }
 }
 

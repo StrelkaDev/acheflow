@@ -207,6 +207,29 @@ impl LayerEffect {
     }
 }
 
+pub(crate) fn validate_effects(effects: &[LayerEffect]) -> Result<(), String> {
+    if effects.len() > 8
+        || effects
+            .iter()
+            .any(|effect| effect.amount > effect.kind.max())
+    {
+        return Err("Layer effects: maximum 8, with values in the supported range".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    for effect in effects {
+        if effect.id == 0 || !ids.insert(effect.id) {
+            return Err("Invalid or duplicate effect identity".into());
+        }
+        effect.validate_settings()?;
+        if effect.kind == EffectKind::Wgsl {
+            crate::appearance::validate_shader(&effect.shader)?;
+        } else if !effect.shader.is_empty() {
+            return Err("Shader code requires a WGSL effect".into());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

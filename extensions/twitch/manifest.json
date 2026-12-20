@@ -35,7 +35,9 @@
         "wss://eventsub.wss.twitch.tv"
       ],
       "subscriptions": [
-        "chat.send"
+        "chat.send",
+        "chat.delete",
+        "user.timeout"
       ],
       "settings": [
         {
@@ -43,6 +45,20 @@
           "label": "Application Client ID",
           "help": "Public application Client ID. Account authorization is handled by this extension.",
           "max_length": 128
+        },
+        {
+          "id": "chat.delete",
+          "label": "Delete chat messages",
+          "toggle": true,
+          "max_length": 5,
+          "default_value": "false"
+        },
+        {
+          "id": "user.timeout",
+          "label": "Timeout chat users",
+          "toggle": true,
+          "max_length": 5,
+          "default_value": "false"
         }
       ],
       "unique_viewers": false,
@@ -57,7 +73,7 @@
       "authentication": {
         "native_callback": "oauth/callback",
         "authorize_url": "https://id.twitch.tv/oauth2/authorize",
-        "help": "Use your own Twitch OAuth application. Only enabled functions request permissions. This device authorizes sending only; shared chat is read from the server.",
+        "help": "Use your own Twitch OAuth application. Only enabled functions request permissions. Enable moderation for channels where you have permission. Reconnect after changing permissions. Shared chat is read from the server.",
         "features": [
           {
             "id": "read_chat",
@@ -78,11 +94,33 @@
             "id": "manage_polls",
             "label": "Manage polls",
             "default_enabled": true
+          },
+          {
+            "id": "chat.delete",
+            "label": "Delete chat messages",
+            "default_enabled": false
+          },
+          {
+            "id": "user.timeout",
+            "label": "Timeout chat users",
+            "default_enabled": false
           }
         ],
         "permissions": [
           {
             "scope": "user:write:chat"
+          },
+          {
+            "scope": "moderator:manage:chat_messages",
+            "any": [
+              "chat.delete"
+            ]
+          },
+          {
+            "scope": "moderator:manage:banned_users",
+            "any": [
+              "user.timeout"
+            ]
           }
         ],
         "validation": {
@@ -143,7 +181,9 @@
       },
       "kind": "provider",
       "supported_actions": [
-        "chat.send"
+        "chat.send",
+        "chat.delete",
+        "user.timeout"
       ],
       "entry_point": "client_handle"
     },

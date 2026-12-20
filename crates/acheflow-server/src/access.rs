@@ -493,7 +493,7 @@ async fn authorize(
         (&Method::GET, path) if path.starts_with("/api/extensions/server-providers/") => {
             principal.server_accounts()
         }
-        (&Method::POST, "/api/access/actions/authorize") => principal.allows(P::ChatSend),
+        (&Method::POST, "/api/access/actions/authorize") => principal.any(&[P::ChatSend, P::ChatDelete, P::UserTimeout]),
         (&Method::GET, "/api/extensions/packages") => {
             principal.any(&[P::ExtensionsUpload, P::ExtensionsInstall, P::ExtensionsRun])
         }

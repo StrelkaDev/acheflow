@@ -255,6 +255,20 @@ impl YouTube {
                 self.authorized = false;
                 self.messages.clear();
             }
+            "command" if matches!(input["name"].as_str(), Some("chat.delete" | "user.timeout")) => {
+                use guest_sdk::moderation::{self, Moderation};
+                if !self.action_only || !self.authorized || self.chat.is_empty() || self.pending.len() >= 128 {
+                    return out;
+                }
+                let Some(action) = moderation::parse(&input, &self.channel) else { return out };
+                let id = format!("moderate:{}", input["request_id"].as_str().unwrap_or_default());
+                out.push(match action {
+                    Moderation::Delete(message) => http(&id, "DELETE", "liveChat/messages", json!({"id":message}), Value::Null),
+                    Moderation::Timeout(user, duration) => http(&id, "POST", "liveChat/bans", json!({"part":"snippet"}),
+                        json!({"snippet":{"liveChatId":self.chat,"type":"temporary","banDurationSeconds":duration,"bannedUserDetails":{"channelId":user}}})),
+                });
+                self.pending.insert(id, input);
+            }
             "command" if input["name"] == "chat.send" => {
                 let request = input["request_id"].as_str().unwrap_or_default();
                 let channel = input["channel_id"].as_str().unwrap_or_default();
@@ -288,6 +302,14 @@ impl YouTube {
                 if self.poll.owns(id) {
                     self.poll_result(&input, now, &mut out);
                 } else if let Some(meta) = self.pending.remove(id) {
+                    if id.starts_with("moderate:") {
+                        let confirmed = if meta["name"] == "chat.delete" {
+                            code == 204
+                        } else {
+                            (200..300).contains(&code) && value["id"].is_string()
+                        };
+                        return vec![guest_sdk::moderation::receipt(&meta, code, confirmed)];
+                    }
                     let sent = (200..300).contains(&code) && value["id"].is_string();
                     out.push(json!({"type":"delivery","request_id":meta["request_id"],"channel_id":meta["channel_id"],"sent":if code==0 {Value::Null}else{json!(sent)},"external_id":value["id"],"error":if sent {Value::Null}else{json!(if code==0 {"Delivery outcome is unknown"}else{"YouTube rejected the message"})}}));
                 } else if id == "video_search" {

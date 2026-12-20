@@ -32,6 +32,10 @@ impl Store {
             server_id: server_id.into(),
         })
     }
+    pub(crate) fn execution_directory(&self) -> PathBuf {
+        self.path.with_extension("executions")
+    }
+
     pub fn load(&self) -> Result<(u64, Option<Workspace>), String> {
         let metadata = match std::fs::symlink_metadata(&self.path) {
             Ok(metadata) => metadata,

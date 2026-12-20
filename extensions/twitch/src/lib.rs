@@ -1,4 +1,5 @@
 //! All Twitch API/OAuth/EventSub knowledge stays in this independently compiled guest.
+use guest_sdk::moderation::{self, Moderation};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 const API: &str = "https://api.twitch.tv/helix/";
@@ -243,7 +244,9 @@ impl Twitch {
                     self.authed = true;
                     let channel = self.channel();
                     let label = if channel == self.user { &self.login } else { channel };
-                    out.push(json!({"type":"channel","channel":{"id":channel,"label":format!("Twitch / {}",label),"capabilities":([read_chat.then_some("chat.read"),read_audience.then_some("audience.read"),send_chat.then_some("chat.send"),(manage_polls && channel == self.user).then_some("poll.create")].into_iter().flatten().collect::<Vec<_>>()),"constraints":{"chat.max_chars":500,"poll.max_options":5,"poll.min_duration_seconds":15,"poll.max_duration_seconds":1800,"poll.max_question_chars":45,"poll.max_option_chars":25}}}));
+                    out.push(json!({"type":"channel","channel":{"id":channel,"label":format!("Twitch / {}",label),"capabilities":([read_chat.then_some("chat.read"),read_audience.then_some("audience.read"),send_chat.then_some("chat.send"),
+                        (self.action_channel.is_some() && moderation::enabled(&input, "chat.delete")).then_some("chat.delete"),
+                        (self.action_channel.is_some() && moderation::enabled(&input, "user.timeout")).then_some("user.timeout"),(manage_polls && channel == self.user).then_some("poll.create")].into_iter().flatten().collect::<Vec<_>>()),"constraints":{"chat.max_chars":500,"poll.max_options":5,"poll.min_duration_seconds":15,"poll.max_duration_seconds":1800,"poll.max_question_chars":45,"poll.max_option_chars":25}}}));
                     out.push(self.panel());
                     if !was_authed && read_chat {
                         self.next_socket = 0;
@@ -270,7 +273,14 @@ impl Twitch {
                             30000
                         };
                 } else if let Some(meta) = self.pending.remove(id) {
-                    if meta["kind"] == "send" {
+                    if meta["kind"] == "moderation" {
+                        let confirmed = if meta["name"] == "chat.delete" {
+                            code == 204
+                        } else {
+                            code == 200 && value["data"][0]["user_id"] == meta["user_id"]
+                        };
+                        out.push(moderation::receipt(&meta, code, confirmed));
+                    } else if meta["kind"] == "send" {
                         let sent = if code == 0 {
                             Value::Null
                         } else {
@@ -364,7 +374,25 @@ impl Twitch {
             "command" => {
                 let name = input["name"].as_str().unwrap_or_default();
                 let channel = input["channel_id"].as_str().unwrap_or_default();
-                if name == "chat.send" {
+                if matches!(name, "chat.delete" | "user.timeout") {
+                    if !self.authed || self.action_channel.as_deref() != Some(channel) || self.pending.len() >= 128 {
+                        return out;
+                    }
+                    let Some(action) = moderation::parse(&input, channel) else { return out };
+                    let id = format!("moderate:{}", input["request_id"].as_str().unwrap_or_default());
+                    let mut query = json!({"broadcaster_id":channel, "moderator_id":self.user});
+                    let mut effect = match action {
+                        Moderation::Delete(message) => {
+                            query["message_id"] = json!(message);
+                            self.http(&id, "DELETE", "moderation/chat", Value::Null)
+                        }
+                        Moderation::Timeout(user, duration) => self.http(&id, "POST", "moderation/bans",
+                            json!({"data":{"user_id":user, "duration":duration}})),
+                    };
+                    effect["query"] = query;
+                    self.pending.insert(id, json!({"kind":"moderation","name":name,"request_id":input["request_id"],"channel_id":channel,"user_id":input["user_id"]}));
+                    out.push(effect);
+                } else if name == "chat.send" {
                     if !self.authed || !send_chat {
                         return vec![
                             json!({"type":"delivery","request_id":input["request_id"],"channel_id":channel,"sent":false,"external_id":null,"error":"Connect the account first"}),

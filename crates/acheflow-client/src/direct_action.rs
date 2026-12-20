@@ -4,7 +4,7 @@ use crate::{
     transport::{self, Secrets},
 };
 use acheflow_control::extensions::{Guest, GuestManifest};
-use acheflow_extension_api::client_execution::ExecutionOutcome;
+use acheflow_extension_api::client_execution::{ClientAction, ExecutionOutcome};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, future::Future, pin::Pin};
 
@@ -33,6 +33,7 @@ pub struct DirectAction {
     guest: Guest,
     account: String,
     channel: String,
+    operation: &'static str,
     stream: Option<String>,
     secrets: Secrets,
     storage: Value,
@@ -47,16 +48,21 @@ impl DirectAction {
         module: &[u8],
         account: String,
         channel: &str,
+        operation: &'static str,
     ) -> Result<Self, String> {
         if !acheflow_extension_api::integration::valid_id(channel, 128)
-            || !verifier.manifest.allows_action("chat.send")
+            || !matches!(operation, "chat.send" | "chat.delete" | "user.timeout")
+            || !verifier.manifest.allows_action(operation)
+            || (operation != "chat.send"
+                && (verifier.manifest.supported_actions.is_none()
+                    || verifier.config.get(operation).is_none_or(|v| v != "true")))
             || !verifier
                 .manifest
                 .subscriptions
                 .iter()
-                .any(|s| s == "chat.send")
+                .any(|s| s == operation)
         {
-            return Err("This client part cannot send to the selected channel.".into());
+            return Err("This action is unavailable for the selected channel.".into());
         }
         let guest = Guest::load_part(module, &verifier.manifest)?;
         Ok(Self {
@@ -64,6 +70,7 @@ impl DirectAction {
             guest,
             account,
             channel: channel.into(),
+            operation,
             stream: None,
             secrets: Default::default(),
             storage: Value::Null,
@@ -123,7 +130,7 @@ impl DirectAction {
             return Err("Account verification exceeded its limit.".into());
         }
         let credentials = self.verifier.server_credentials_unbound().map_err(|_| {
-            "Reconnect this device’s account and approve sending permission.".to_owned()
+            "Reconnect this device’s account and approve the requested permissions.".to_owned()
         })?;
         if credentials.account_id != self.account {
             return Err(
@@ -135,7 +142,7 @@ impl DirectAction {
         self.storage = state.storage;
         let output = self
             .read_turn(
-                json!({"type":"prepare_action","channel_id":self.channel,"stream_id":self.stream}),
+                json!({"type":"prepare_action","operation":self.operation,"channel_id":self.channel,"stream_id":self.stream}),
                 http,
             )
             .await?;
@@ -153,9 +160,9 @@ impl DirectAction {
         }
         if !channel["capabilities"]
             .as_array()
-            .is_some_and(|caps| caps.iter().any(|cap| cap == "chat.send"))
+            .is_some_and(|caps| caps.iter().any(|cap| cap == self.operation))
         {
-            return Err("This device's platform account cannot send to that channel.".into());
+            return Err("This device's platform account cannot perform this action.".into());
         }
         self.max_chars = channel["constraints"]["chat.max_chars"]
             .as_u64()
@@ -235,16 +242,18 @@ impl DirectAction {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(), String>>,
     {
-        let result = self.send_inner(request_id, text, http, authorize).await;
-        match result {
-            Err(_) if self.write_attempted => Ok(ExecutionOutcome::Unknown),
-            other => other,
-        }
+        self.execute(
+            request_id,
+            &ClientAction::SendChat { text: text.into() },
+            http,
+            authorize,
+        )
+        .await
     }
-    async fn send_inner<F, Fut>(
+    pub async fn execute<F, Fut>(
         &mut self,
         request_id: &str,
-        text: &str,
+        action: &ClientAction,
         http: &mut impl ActionHttp,
         authorize: F,
     ) -> Result<ExecutionOutcome, String>
@@ -255,16 +264,55 @@ impl DirectAction {
         if !self.prepared || self.used {
             return Err("Prepare a new action instance before sending.".into());
         }
+        let result = self.send_inner(request_id, action, http, authorize).await;
+        match result {
+            Err(_) if self.write_attempted => Ok(ExecutionOutcome::Unknown),
+            other => other,
+        }
+    }
+    async fn send_inner<F, Fut>(
+        &mut self,
+        request_id: &str,
+        action: &ClientAction,
+        http: &mut impl ActionHttp,
+        authorize: F,
+    ) -> Result<ExecutionOutcome, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(), String>>,
+    {
         self.used = true;
-        if text.trim().is_empty() || text.len() > 8192 || text.chars().count() > self.max_chars {
-            return Err("The message exceeds this channel's text limit.".into());
+        use acheflow_extension_api::integration::valid_id;
+        if action.name() != self.operation {
+            return Err("The prepared action changed.".into());
+        }
+        let mut command = json!({"type":"command","name":self.operation,"channel_id":self.channel,"request_id":request_id});
+        match action {
+            ClientAction::SendChat { text } => {
+                if text.trim().is_empty()
+                    || text.len() > 8192
+                    || text.chars().count() > self.max_chars
+                {
+                    return Err("The message exceeds this channel's text limit.".into());
+                }
+                command["text"] = json!(text);
+            }
+            ClientAction::DeleteChat { message_id } if valid_id(message_id, 256) => {
+                command["message_id"] = json!(message_id);
+            }
+            ClientAction::TimeoutUser {
+                user_id,
+                duration_seconds,
+            } if valid_id(user_id, 128) && (1..=1_209_600).contains(duration_seconds) => {
+                command["user_id"] = json!(user_id);
+                command["duration_seconds"] = json!(duration_seconds);
+            }
+            _ => return Err("Invalid chat action.".into()),
         }
         let mut permission = Some(authorize);
         let mut writes = 0;
         let mut requests = 0;
-        let mut pending = VecDeque::from([
-            json!({"type":"command","name":"chat.send","channel_id":self.channel,"request_id":request_id,"text":text}),
-        ]);
+        let mut pending = VecDeque::from([command]);
         let deadline = web_time::Instant::now() + std::time::Duration::from_secs(30);
         let mut outcome = ExecutionOutcome::Unknown;
         for _ in 0..64 {

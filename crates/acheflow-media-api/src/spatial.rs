@@ -210,9 +210,6 @@ fn validate_viewport_layer(layer: &Layer, source_ids: &[u32]) -> Result<(), Stri
     if layer.width == 0 || layer.height == 0 {
         return Err("Invalid viewport layer geometry".into());
     }
-    if layer.effects.len() > 8 || layer.effects.iter().any(|e| e.amount > e.kind.max()) {
-        return Err("Invalid viewport layer effect limits".into());
-    }
     if !layer.crop.valid(&Resolution {
         width: 7680,
         height: 7680,
@@ -220,13 +217,7 @@ fn validate_viewport_layer(layer: &Layer, source_ids: &[u32]) -> Result<(), Stri
         return Err("Invalid viewport crop".into());
     }
     crate::appearance::validate_css(&layer.css)?;
-    for effect in &layer.effects {
-        effect.validate_settings()?;
-        if effect.enabled && effect.kind == crate::layer::EffectKind::Wgsl {
-            crate::appearance::validate_shader(&effect.shader)?;
-        }
-    }
-    Ok(())
+    crate::layer::validate_effects(&layer.effects)
 }
 fn validate_transform(t: &Transform) -> Result<(), String> {
     if t.position

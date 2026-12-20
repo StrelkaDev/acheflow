@@ -114,7 +114,7 @@ fn settle(doc: &mut DioxusDocument) {
     }
     panic!("workspace sync did not settle");
 }
-async fn until(doc: &mut DioxusDocument, condition: impl Fn() -> bool) {
+async fn until(doc: &mut DioxusDocument, mut condition: impl FnMut() -> bool) {
     for _ in 0..350 {
         settle(doc);
         if condition() {
@@ -143,7 +143,30 @@ fn state(revision: u64) -> WorkspaceState {
 }
 
 async fn camera_document() -> (DioxusDocument, Rc<Harness>, tokio::task::JoinHandle<()>) {
+    camera_document_with_source_reply(None).await
+}
+
+type SourceReply = tokio::sync::oneshot::Sender<axum::http::StatusCode>;
+type SourceReplies = tokio::sync::mpsc::UnboundedSender<SourceReply>;
+
+async fn wait_for_source_request(
+    doc: &mut DioxusDocument,
+    replies: &mut tokio::sync::mpsc::UnboundedReceiver<SourceReply>,
+) -> SourceReply {
+    let mut reply = None;
+    until(doc, || {
+        reply = replies.try_recv().ok();
+        reply.is_some()
+    })
+    .await;
+    reply.unwrap()
+}
+
+async fn camera_document_with_source_reply(
+    replies: Option<SourceReplies>,
+) -> (DioxusDocument, Rc<Harness>, tokio::task::JoinHandle<()>) {
     use acheflow_media_api::{live::LiveStatus, visual::SourceKind};
+    use axum::response::IntoResponse;
 
     let mut initial = state(1);
     let workspace = initial.workspace.as_mut().unwrap();
@@ -178,14 +201,32 @@ async fn camera_document() -> (DioxusDocument, Rc<Harness>, tokio::task::JoinHan
             "/api/live/sources",
             axum::routing::post(
                 move |axum::Json(request): axum::Json<SourceSettingsRequest>| {
-                    let mut state = server_state.write().unwrap();
-                    assert_eq!(request.expected_revision, state.revision);
-                    let revision = state.revision + 1;
-                    let workspace = state.workspace.as_mut().unwrap();
-                    assert!(request.edit.apply(workspace, request.source_id).unwrap());
-                    workspace.edit_revision = revision;
-                    state.revision = revision;
-                    std::future::ready(axum::Json(SourceSettingsAck { revision }))
+                    let server_state = server_state.clone();
+                    let replies = replies.clone();
+                    async move {
+                        if let Some(replies) = replies {
+                            let (send, receive) = tokio::sync::oneshot::channel();
+                            replies.send(send).unwrap();
+                            let status = receive.await.unwrap();
+                            if !status.is_success() {
+                                return (
+                                    status,
+                                    axum::Json(serde_json::json!({
+                                        "error": "Source save rejected"
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                        }
+                        let mut state = server_state.write().unwrap();
+                        assert_eq!(request.expected_revision, state.revision);
+                        let revision = state.revision + 1;
+                        let workspace = state.workspace.as_mut().unwrap();
+                        assert!(request.edit.apply(workspace, request.source_id).unwrap());
+                        workspace.edit_revision = revision;
+                        state.revision = revision;
+                        axum::Json(SourceSettingsAck { revision }).into_response()
+                    }
                 },
             ),
         );
@@ -902,4 +943,93 @@ async fn a_late_command_response_cannot_replace_state_from_a_new_server() {
     assert!(!(client.busy)());
     old_server.abort();
     new_server.abort();
+}
+
+#[tokio::test]
+async fn scoped_source_failure_cancels_apply_and_start_and_preserves_draft() {
+    use crate::live_client::Action;
+    use axum::http::StatusCode;
+
+    let (send, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let (mut doc, harness, server) = camera_document_with_source_reply(Some(send)).await;
+    let live = harness.live.get().unwrap();
+    let sync = harness.sync.get().unwrap();
+    for (name, action) in [
+        ("Keep Apply draft", Action::Apply),
+        (
+            "Keep Start draft",
+            Action::Start {
+                output: None,
+                preview_only: true,
+                scenes: [None, None],
+            },
+        ),
+    ] {
+        doc.vdom
+            .runtime()
+            .in_scope(harness.source_row.get().unwrap(), || {
+                live.source_edit(1, SourceEdit::Name(name.into()));
+                live.command(action);
+            });
+        let reply = wait_for_source_request(&mut doc, &mut replies).await;
+        reply.send(StatusCode::CONFLICT).unwrap();
+        until(&mut doc, || !(live.scoped_pending)()).await;
+        assert!(!(live.busy)());
+        assert_eq!(live.project.peek().sources[0].name, name);
+        assert_ne!(sync.saved_source(1).unwrap().name, name);
+        let error = live.error.peek();
+        let error = error.as_deref().unwrap();
+        assert!(error.contains("Source save rejected"), "{error}");
+        assert!(error.contains("Changes were kept in your draft"), "{error}");
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn delayed_scoped_failure_does_not_finish_queue_after_returning_to_connection() {
+    use axum::http::StatusCode;
+
+    let (send, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let (mut doc, harness, server) = camera_document_with_source_reply(Some(send)).await;
+    let live = harness.live.get().unwrap();
+    doc.vdom
+        .runtime()
+        .in_scope(harness.source_row.get().unwrap(), || {
+            live.source_edit(1, SourceEdit::Name("Old draft".into()));
+        });
+    let old_reply = wait_for_source_request(&mut doc, &mut replies).await;
+
+    // Switch the authenticated identity away and back without changing the saved workspace.
+    let mut access = harness.access.get().unwrap();
+    let mut alternate = session();
+    alternate.device.name = "Alternate device".into();
+    access.session.set(Some(alternate));
+    until(&mut doc, || !(live.scoped_pending)() && live.owns()).await;
+    access.session.set(Some(session()));
+    settle(&mut doc);
+    until(&mut doc, || live.owns()).await;
+
+    doc.vdom
+        .runtime()
+        .in_scope(harness.source_row.get().unwrap(), || {
+            live.source_edit(1, SourceEdit::Name("New draft".into()));
+        });
+    let new_reply = wait_for_source_request(&mut doc, &mut replies).await;
+
+    old_reply.send(StatusCode::CONFLICT).unwrap();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        settle(&mut doc);
+        assert!((live.scoped_pending)());
+        assert!(live.error.peek().is_none());
+    }
+    new_reply.send(StatusCode::OK).unwrap();
+    until(&mut doc, || !(live.scoped_pending)()).await;
+    assert!(live.error.peek().is_none());
+    assert_eq!(
+        harness.sync.get().unwrap().saved_source(1).unwrap().name,
+        "New draft"
+    );
+    assert_eq!(live.project.peek().edit_revision, 2);
+    server.abort();
 }

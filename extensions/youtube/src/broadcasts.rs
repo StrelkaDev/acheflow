@@ -151,6 +151,8 @@ impl YouTube {
             let capabilities: Vec<_> = [
                 enabled("read_chat").then_some("chat.read"),
                 enabled("send_chat").then_some("chat.send"),
+                (self.action_only && guest_sdk::moderation::enabled(input, "chat.delete")).then_some("chat.delete"),
+                (self.action_only && guest_sdk::moderation::enabled(input, "user.timeout")).then_some("user.timeout"),
                 enabled("read_audience").then_some("audience.read"),
             ]
             .into_iter()

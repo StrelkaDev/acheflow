@@ -451,6 +451,8 @@ const PERMISSION_GROUPS: [(&str, &[P]); 4] = [
         "Production",
         &[
             P::ChatSend,
+            P::ChatDelete,
+            P::UserTimeout,
             P::ServerChatSend,
             P::TeamChatSend,
             P::ScenesManage,

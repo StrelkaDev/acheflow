@@ -222,11 +222,22 @@ pub fn ChatPanel() -> Element {
                 for entry in state.chat.entries.clone() {
                     {
                         let (icon, name) = chat_brand(&catalog, &entry.message.platform);
-                        let help = channels.iter().find(|c|c.extension_id==entry.message.platform && c.id==entry.message.channel_id)
-                            .map(|c|chat_channel_help(&catalog,c)).unwrap_or_else(||format!("{name} · {}",entry.message.channel_id));
+                        let channel = channels.iter().find(|c|c.extension_id==entry.message.platform && c.id==entry.message.channel_id);
+                        let help = channel.map(|c|chat_channel_help(&catalog,c)).unwrap_or_else(||format!("{name} · {}",entry.message.channel_id));
                         rsx!{div{key:"{entry.cursor}",class:"chat-message",
                             span{class:"chat-origin chat-tooltip",tabindex:"0","aria-label":help.clone(),title:help.clone(),ChatIcon{path:icon}span{class:"chat-tooltip-text",role:"tooltip","{help}"}}
                             strong{"{entry.message.display_name}"}
+                            if !entry.deleted && entry.merged_into.is_none() && let Some(channel) = channel
+                                && !remote_only.contains(&channel.key()) && (crate::server_access::allows(P::ChatDelete) || crate::server_access::allows(P::UserTimeout)) {
+                                personal_chat::MessageActions {
+                                    key:"{entry.cursor}:{entry.message.message_id}:{channel.stream_id:?}",
+                                    channel:channel.clone(),
+                                    target:acheflow_media_api::direct_action::ModerationTarget {
+                                        cursor:entry.cursor, message_id:entry.message.message_id.clone(), user_id:entry.message.user_id.clone()
+                                    },
+                                    author:entry.message.display_name.clone()
+                                }
+                            }
                             span{class:"chat-body",if entry.deleted{{tr("Message deleted")}}else{"{entry.message.text}"}}
                             for delivery in entry.delivery {
                                 {
@@ -466,7 +477,7 @@ pub fn ExtensionsPage() -> Element {
     let snapshot = client.state.read().clone().unwrap_or_default();
     let extensions = snapshot.extensions.clone();
     let local = use_context::<Rc<ClientCatalog>>();
-    let client_visible = crate::server_access::section_allowed(&[P::ChatSend]);
+    let client_visible = crate::server_access::section_allowed(&[P::ChatSend, P::ChatDelete, P::UserTimeout]);
     let server_visible = crate::server_access::section_allowed(&[
         P::ExtensionsConfigure,
         P::ExtensionsRun,
@@ -523,7 +534,7 @@ pub fn ExtensionsPage() -> Element {
         }}
         if client_visible {section{class:"extension-scope-panel",id:"extensions-panel-client",role:if server_visible {"tabpanel"} else {"region"},"aria-labelledby":server_visible.then_some("extensions-tab-client"),"aria-label":(!server_visible).then(||tr("Client")),hidden:current!=0,tabindex:0,
             p{class:"form-help extension-scope-context",{tr(client_label)}" · {workspace.name}"}
-            div{class:"extension-scope-intro",h2{{tr("Your accounts")}}p{class:"form-help",{tr("Send messages as yourself. Accounts and settings belong to this device; everyone reads the shared server chat.")}}}
+            div{class:"extension-scope-intro",h2{{tr("Your accounts")}}p{class:"form-help",{tr("Send messages and moderate shared chat with your own account. Accounts and settings belong to this device.")}}}
             for error in &local.errors {p{class:"field-error",{tr_text(error)}}}
             if local.installed.is_empty() {p{class:"form-help",{tr("No integrations are installed in this client.")}}}
             if client_loaded() {for (id,installed) in &local.installed {

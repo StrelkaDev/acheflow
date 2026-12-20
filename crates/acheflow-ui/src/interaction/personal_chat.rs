@@ -1,5 +1,6 @@
 //! Device accounts send directly; no personal token is submitted to the server.
 use super::*;
+mod moderation;
 use crate::localization::{tr, tr_text};
 use crate::{client_authorization::Sessions, server_access};
 use acheflow_client::direct_action::PlatformHttp;
@@ -7,8 +8,11 @@ use acheflow_extension_api::{client_execution::ExecutionOutcome, integration::Ch
 use acheflow_media_api::{
     access::Permission as P,
     control::{ChatSender, ControlAction, ControlRequest},
-    direct_action::{AuthorizeDirectAction, DirectActionPermission},
+    direct_action::{
+        AuthorizeDirectAction, DirectActionPermission, ModerationTarget, required_permission,
+    },
 };
+pub(super) use moderation::MessageActions;
 #[derive(Clone, PartialEq)]
 pub(crate) struct PendingSend {
     id: String,
@@ -210,14 +214,14 @@ pub(super) fn Composer(
                 pending.set(Some(request.clone()));
                 dioxus_core::spawn_forever(async move{
                     let result=async{
-                        authorize(client,access,&current,&channel).await?;
+                        authorize(client,access,&current,&channel,"chat.send",None).await?;
                         let mut action=prepared?;
                         action.prepare(&mut PlatformHttp).await?;
                         action.send(&request.id,&request.text,&mut PlatformHttp,||async{
                             if actor(client,access)!=current{return Err("Workspace or signed-in device changed.".into());}
                             let unchanged=sessions.peek().get(&key).is_some_and(|s|s.account_id()==account&&s.credential_revision()==Some(revision));
                             if !unchanged{return Err("The device account changed before sending.".into());}
-                            authorize(client,access,&current,&channel).await
+                            authorize(client,access,&current,&channel,"chat.send",None).await
                         }).await
                     }.await;
                     if actor(client,access)!=current||!pending.peek().as_ref().is_some_and(|p|p.id==request.id){return;}
@@ -353,13 +357,16 @@ async fn authorize(
     access: Option<server_access::AccessState>,
     owner: &(String, String, Option<String>),
     channel: &Channel,
+    operation: &str,
+    target: Option<&ModerationTarget>,
 ) -> Result<(), String> {
+    let required = required_permission(operation).ok_or("Unsupported direct action.")?;
     if &actor(client, access) != owner
         || !access.is_some_and(|a| {
-            a.session
-                .peek()
-                .as_ref()
-                .is_some_and(|s| s.device.permissions.contains(&P::ChatSend))
+            a.session.peek().as_ref().is_some_and(|s| {
+                s.device.permissions.contains(&required)
+                    && (target.is_none() || s.device.permissions.contains(&P::ChatRead))
+            })
         })
     {
         return Err("This device is no longer allowed to send here.".into());
@@ -373,7 +380,8 @@ async fn authorize(
             provider: channel.extension_id.clone(),
             channel_id: channel.id.clone(),
             stream_id: channel.stream_id.clone(),
-            operation: "chat.send".into(),
+            operation: operation.into(),
+            target: target.cloned(),
         })
         .timeout(std::time::Duration::from_secs(10))
         .send()
@@ -390,6 +398,7 @@ async fn authorize(
             && s.user.id == permission.user_id
             && s.device.id == permission.device_id
     }) || &actor(client, access) != owner
+        || permission.moderation != target.map(|t| (operation.to_owned(), t.clone()))
         || permission.workspace_id != owner.0
         || permission.provider != channel.extension_id
         || permission.channel_id != channel.id

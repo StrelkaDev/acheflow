@@ -10,7 +10,7 @@ studio or scene-control rights.
 
 The server separates users and devices. Personal provider credentials stay on
 each originating device; sending requires both current Acheflow `chat_send` and
-platform permission. Shared chat reading grants neither sending nor future
+platform permission. Shared chat reading grants neither sending nor
 moderation. The server collector has its own independently authorized service
 account. See [extension ownership](extensions.md#connect-chat-and-send).
 
@@ -409,6 +409,7 @@ The store limits retained users to 1,024 and active devices to 128.
 | View studio | Counters, image previews, public scenes and visual documents |
 | View interactive | Polls, rules, donations and interactive state |
 | Read chat / Send chat | Independent merged-chat read and typed send rights |
+| Delete chat messages / Timeout chat users | Independent `chat_delete` and `user_timeout` grants for [personal moderation](extensions.md#moderate-chat). Both require Read chat. |
 | Send chat as the server | Send through a shared integration, or claim and report delegated sends from a Studio executor that can run extensions |
 | Control scenes | Existing spatial-scene commands |
 | Start / stop media | Stop/restart outputs and refresh encoder capabilities |
@@ -466,7 +467,7 @@ Access responses are non-cacheable. Unknown API routes are denied by default.
 | `POST /api/access/server-accounts/{provider}` | Revalidate and connect a workspace account; ExtensionsConfigure + ExtensionsRun required |
 | `DELETE /api/access/server-accounts/{provider}` | Remove server credentials after stopping collection; ExtensionsConfigure + ExtensionsRun required |
 | `POST /api/access/personal-send/{workspace}/{provider}/{channel}` | Retired: 410, with no external write |
-| `POST /api/access/actions/authorize` | ChatSend: validate current workspace and connected provider/channel; return short-lived authority metadata, never credentials |
+| `POST /api/access/actions/authorize` | Verify the specific device permission, workspace, channel and broadcast. Moderation also checks the message and author. Return short-lived authority metadata without credentials. |
 | `GET /api/extensions/server-providers` | ExtensionsConfigure: list public server manifests |
 | `GET /api/extensions/server-providers/{provider}/module` | Configure + Run: load approved server authorizer WASM, with no saved secret state |
 | `GET /api/access/server-accounts/{provider}` | Configure: read that provider’s public binding/settings and revision, without output/ingest keys |

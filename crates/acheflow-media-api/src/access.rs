@@ -9,6 +9,8 @@ pub enum Permission {
     InteractiveView,
     ChatRead,
     ChatSend,
+    ChatDelete,
+    UserTimeout,
     ScenesManage,
     MediaManage,
     WorkspaceManage,
@@ -48,11 +50,13 @@ impl Permission {
         Self::ExtensionsRun,
     ];
 
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::StudioView,
         Self::InteractiveView,
         Self::ChatRead,
         Self::ChatSend,
+        Self::ChatDelete,
+        Self::UserTimeout,
         Self::ScenesManage,
         Self::MediaManage,
         Self::WorkspaceManage,
@@ -76,6 +80,8 @@ impl Permission {
             Self::InteractiveView => "View interactive",
             Self::ChatRead => "Read chat",
             Self::ChatSend => "Send chat",
+            Self::ChatDelete => "Delete chat messages",
+            Self::UserTimeout => "Timeout chat users",
             Self::ScenesManage => "Control scenes",
             Self::MediaManage => "Start / stop media",
             Self::WorkspaceManage => "Apply workspace configuration",

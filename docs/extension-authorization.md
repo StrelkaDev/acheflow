@@ -35,7 +35,7 @@ Expand **Application setup instructions** when registering the application.
 Each provider declares console/documentation links, platform-specific instructions
 and public fields bound to its own setting IDs. Enter your application's public
 Client ID in **Application credentials**. Client authorization requests sending
-rights; server collection starts with read functions and write functions disabled.
+rights and any enabled moderation scopes. Server collection starts with read functions and write functions disabled.
 The guest displays the requested permissions and the exact active callback or authorized origin with
 **Copy**. If the clipboard is unavailable, select the read-only address manually.
 These declarations use the shared typed application-setup contract; the UI has no
@@ -279,7 +279,9 @@ device's account and one explicitly selected channel. Sending validates current
 Acheflow rights, the committed platform account and target metadata before one
 direct platform write. Navigation does not retry an in-flight send; unknown delivery
 is terminal. Changing account/workspace, revocation or disconnection fences the
-request. There is no server-account fallback. Future moderation is not implemented.
+request. There is no server-account fallback. [Personal moderation](extensions.md#moderate-chat) uses the same device boundary.
+Twitch deletion requests `moderator:manage:chat_messages` and timeouts request
+`moderator:manage:banned_users`. YouTube uses `youtube.force-ssl` for both.
 
 Native and browser use the same action-only WASM path with bounded HTTPS. Browser
 CORS/OAuth restrictions may prevent a platform request; the UI reports failure and

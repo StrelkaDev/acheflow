@@ -192,6 +192,37 @@ pub struct Source {
     pub resolution: Resolution,
 }
 impl Source {
+    /// Validate the ingest URL and stream key for an RTMP source.
+    pub fn validate_rtmp(&self) -> Result<(), String> {
+        self.rtmp_endpoint().map(|_| ())
+    }
+
+    fn rtmp_endpoint(&self) -> Result<url::Url, String> {
+        let url = url::Url::parse(&self.url).map_err(|_| "Invalid source RTMP URL")?;
+        if !matches!(url.scheme(), "rtmp" | "rtmps")
+            || url.host_str().is_none()
+            || url.path().trim_matches('/').is_empty()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(
+                "Source URL must be rtmp:// or rtmps://host:port/application; put its token in Stream key"
+                    .into(),
+            );
+        }
+        if !(8..=256).contains(&self.key.len())
+            || !self
+                .key
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        {
+            return Err("Source token must have 8–256 URL-safe characters".into());
+        }
+        Ok(url)
+    }
+
     pub fn camera_mode_resolution(&self) -> Option<Resolution> {
         match self.kind {
             crate::visual::SourceKind::Camera {
@@ -326,7 +357,10 @@ pub struct Workspace {
         deserialize_with = "load_channel_permissions"
     )]
     pub client_capabilities: Vec<acheflow_extension_api::client_execution::CapabilityGrant>,
-    #[serde(default, skip_serializing_if = "crate::server_workspace::SharedExecutorRules::is_local")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::server_workspace::SharedExecutorRules::is_local"
+    )]
     pub executor_rules: crate::server_workspace::SharedExecutorRules,
     pub horizontal: Stream,
     pub vertical: Stream,
@@ -594,16 +628,7 @@ impl Workspace {
     }
     pub fn validate_audio(&self) -> Result<(), String> {
         let sources = self.sources.iter().map(|s| s.id).collect::<Vec<_>>();
-        let visual_sources = self
-            .sources
-            .iter()
-            .filter(|s| !s.kind.is_audio_only())
-            .map(|s| s.id)
-            .collect::<Vec<_>>();
         for scene in &self.scenes {
-            if let Some(spatial) = &scene.spatial {
-                spatial.validate(&visual_sources)?;
-            }
             scene.audio.validate(&sources)?;
         }
         for orientation in Orientation::ALL {
@@ -683,7 +708,24 @@ impl Workspace {
         Ok(())
     }
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_audio()?;
+        self.validate_media_configuration()?;
+        for orientation in Orientation::ALL {
+            for output in &self.stream(orientation).outputs {
+                output.validate()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate the workspace and audio routing independently of output destinations.
+    pub fn validate_media_configuration(&self) -> Result<(), String> {
+        self.validate_metadata()?;
+        self.validate_sources()?;
+        self.validate_scenes()?;
+        self.validate_audio()
+    }
+
+    fn validate_metadata(&self) -> Result<(), String> {
         self.validate_extensions()?;
         self.executor_rules.validate()?;
         if !self.server_url.is_empty() {
@@ -711,33 +753,26 @@ impl Workspace {
             if !valid_stream_size(&s.base) || !(1..=120).contains(&s.fps) {
                 return Err("Invalid base resolution or FPS".into());
             }
-            for out in &s.outputs {
-                out.validate()?;
-            }
         }
+        Ok(())
+    }
+
+    fn validate_sources(&self) -> Result<(), String> {
         let mut ids = std::collections::HashSet::new();
-        for source in &self.sources {
-            source.kind.validate()?;
-            if source.id == 0
-                || !ids.insert(source.id)
-                || source.name.trim().is_empty()
-                || (source.kind.is_rtmp()
-                    && (!["rtmp://", "rtmps://"]
-                        .iter()
-                        .any(|scheme| source.url.starts_with(scheme))
-                        || source.url.len() <= 7
-                        || source.key.trim().is_empty()))
-            {
-                return Err("Invalid or duplicate source".into());
-            }
-        }
-        let mut tokens = std::collections::HashSet::new();
+        let mut endpoints = std::collections::HashSet::new();
         let mut srt_ports = std::collections::HashSet::new();
         let mut cameras = std::collections::HashSet::new();
         let mut microphones = std::collections::HashSet::new();
         for source in &self.sources {
-            if source.kind.is_rtmp() && !tokens.insert((&source.url, &source.key)) {
-                return Err("RTMP source tokens must be unique per ingest URL".into());
+            source.kind.validate()?;
+            if source.id == 0 || !ids.insert(source.id) || source.name.trim().is_empty() {
+                return Err("Invalid or duplicate source".into());
+            }
+            if source.kind.is_rtmp() {
+                let url = source.rtmp_endpoint()?;
+                if !endpoints.insert((url.path().trim_matches('/').to_owned(), &source.key)) {
+                    return Err("Each source needs a unique token for its RTMP application".into());
+                }
             }
             if let crate::visual::SourceKind::Srt { port } = source.kind {
                 if !srt_ports.insert(port) {
@@ -773,21 +808,24 @@ impl Workspace {
             {
                 return Err("Offline source preview must be at most 1920 × 1080 pixels (portrait also supported)".into());
             }
-            if source.kind.is_rtmp()
-                && (source.key.len() > 256
-                    || source.key.len() < 8
-                    || !source
-                        .key
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)))
-            {
-                return Err("Source token must have 8–256 URL-safe characters".into());
-            }
         }
-        ids.clear();
+        Ok(())
+    }
+
+    fn validate_scenes(&self) -> Result<(), String> {
+        let mut ids = std::collections::HashSet::new();
+        let visual_sources: Vec<_> = self
+            .sources
+            .iter()
+            .filter(|source| !source.kind.is_audio_only())
+            .map(|source| source.id)
+            .collect();
         for scene in &self.scenes {
             if scene.id == 0 || !ids.insert(scene.id) || scene.name.trim().is_empty() {
                 return Err("Invalid or duplicate scene".into());
+            }
+            if let Some(spatial) = &scene.spatial {
+                spatial.validate(&visual_sources)?;
             }
             let base = &self.stream(scene.orientation).base;
             let mut layer_ids = std::collections::HashSet::new();
@@ -796,18 +834,7 @@ impl Workspace {
                     return Err("Invalid or duplicate layer identity".into());
                 }
                 crate::appearance::validate_css(&l.css)?;
-                let mut effect_ids = std::collections::HashSet::new();
-                for effect in &l.effects {
-                    if effect.id == 0 || !effect_ids.insert(effect.id) {
-                        return Err("Invalid or duplicate effect identity".into());
-                    }
-                    effect.validate_settings()?;
-                    if effect.kind == EffectKind::Wgsl {
-                        crate::appearance::validate_shader(&effect.shader)?;
-                    } else if !effect.shader.is_empty() {
-                        return Err("Shader code requires a WGSL effect".into());
-                    }
-                }
+                crate::layer::validate_effects(&l.effects)?;
                 // The incoming size is known only at runtime. Reject impossible
                 // insets here; the renderer checks the actual decoded image.
                 if !l.crop.valid(&Resolution {
@@ -816,15 +843,7 @@ impl Workspace {
                 }) {
                     return Err("Source crop exceeds the maximum input dimensions".into());
                 }
-                if l.effects.len() > 8 || l.effects.iter().any(|e| e.amount > e.kind.max()) {
-                    return Err(
-                        "Layer effects: maximum 8, with values in the supported range".into(),
-                    );
-                }
-                if !self
-                    .sources
-                    .iter()
-                    .any(|s| s.id == l.source_id && !s.kind.is_audio_only())
+                if !visual_sources.contains(&l.source_id)
                     || l.width == 0
                     || l.height == 0
                     || (l.css.is_empty()
@@ -1021,6 +1040,96 @@ mod tests {
         );
     }
     #[test]
+    fn import_rejects_invalid_rtmp_sources_and_duplicate_application_tokens() {
+        let mut workspace = Workspace::default();
+        workspace.add_source();
+        workspace.add_source();
+        let import =
+            |workspace: &Workspace| Workspace::from_json(&serde_json::to_vec(workspace).unwrap());
+        for url in [
+            "rtmp:///live",
+            "rtmp://localhost",
+            "rtmp://localhost/live?key=secret",
+            "rtmp://localhost/live#hidden",
+            "rtmp://name@localhost/live",
+            "rtmp://:password@localhost/live",
+            "https://localhost/live",
+        ] {
+            workspace.sources[0].url = url.into();
+            assert!(import(&workspace).is_err(), "{url}");
+        }
+        workspace.sources[0].url = "rtmps://localhost:1936/live/".into();
+        assert!(import(&workspace).is_ok());
+        let key = workspace.sources[1].key.clone();
+        workspace.sources[1].key = "not valid".into();
+        assert!(import(&workspace).is_err());
+        workspace.sources[1].key = workspace.sources[0].key.clone();
+        assert!(import(&workspace).is_err());
+        workspace.sources[1].key = key;
+        assert!(import(&workspace).is_ok());
+    }
+
+    #[test]
+    fn primary_and_additional_viewports_validate_the_same_effects() {
+        use crate::spatial::{ObjectKind, SpatialScene};
+
+        let mut workspace = Workspace::default();
+        workspace.add_source();
+        let scene_id = workspace.add_scene(Orientation::Horizontal);
+        workspace.add_layer(scene_id, 1);
+        let mut layer = workspace.scenes[0].layers.pop().unwrap();
+        let mut wgsl = LayerEffect::new(EffectKind::Wgsl);
+        wgsl.enabled = false;
+        layer.effects = vec![wgsl.clone()];
+        let canvas = workspace.horizontal.base.clone();
+        let mut spatial = SpatialScene::from_canvas(&canvas);
+        let mut additional = spatial.objects[0].clone();
+        additional.id = 2;
+        spatial.objects.push(additional);
+        for use_primary in [true, false] {
+            for effects in [
+                vec![wgsl.clone()],
+                vec![wgsl.clone(), wgsl.clone()],
+                vec![LayerEffect {
+                    id: 0,
+                    ..wgsl.clone()
+                }],
+                vec![LayerEffect {
+                    shader: "invalid WGSL".into(),
+                    ..wgsl.clone()
+                }],
+                vec![LayerEffect {
+                    kind: EffectKind::Blur,
+                    ..wgsl.clone()
+                }],
+            ] {
+                layer.effects = effects;
+                workspace.scenes[0].layers = if use_primary {
+                    vec![layer.clone()]
+                } else {
+                    vec![]
+                };
+                spatial.objects[1].kind = ObjectKind::Viewport {
+                    primary: false,
+                    canvas: canvas.clone(),
+                    layers: if use_primary {
+                        vec![]
+                    } else {
+                        vec![layer.clone()]
+                    },
+                };
+                workspace.scenes[0].spatial = Some(spatial.clone());
+                assert_eq!(
+                    workspace.validate().is_ok(),
+                    layer.effects == [wgsl.clone()],
+                    "primary viewport: {use_primary}, effects: {:?}",
+                    layer.effects
+                );
+            }
+        }
+    }
+
+    #[test]
     fn native_crop_is_independent_of_offline_pattern_size() {
         let mut workspace = Workspace::default();
         workspace.add_source();
@@ -1176,8 +1285,12 @@ mod tests {
         assert!(p.same_output_profile(&changed, Orientation::Horizontal));
         changed.horizontal.outputs[0].bitrate_kbps += 1;
         assert!(!p.same_output_profile(&changed, Orientation::Horizontal));
+        changed.horizontal.outputs[0].name.clear();
+        assert!(changed.validate_media_configuration().is_ok());
+        assert!(changed.validate().is_err());
         p.horizontal.outputs[0].audio.scene_buses.insert(second, 2);
         assert!(p.validate_audio().is_err());
+        assert!(p.validate_media_configuration().is_err());
         p.horizontal.outputs[0].audio.scene_buses.remove(&second);
         p.remove_audio_bus(scene, 1);
         assert_eq!(p.scenes[0].audio.buses.len(), 2);

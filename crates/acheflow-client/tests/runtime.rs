@@ -232,3 +232,6 @@ async fn client_executes_only_its_declared_interaction_once() {
     assert_eq!(same, receipt);
     assert!(effects.is_empty());
 }
+
+#[path = "runtime/reconciliation.rs"]
+mod reconciliation;

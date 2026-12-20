@@ -162,6 +162,8 @@ struct ProviderHttp {
     provider: &'static str,
     writes: usize,
     reads: usize,
+    moderation: bool,
+    deny: bool,
 }
 impl ActionHttp for ProviderHttp {
     fn request<'a>(
@@ -175,11 +177,46 @@ impl ActionHttp for ProviderHttp {
                 secrets.get("access_token").map(String::as_str),
                 Some("device-token")
             );
-            let write = effect["method"].as_str().unwrap_or("GET") == "POST";
+            let method = effect["method"].as_str().unwrap_or("GET");
+            let write = matches!(method, "POST" | "DELETE");
             let id = effect["id"].as_str().unwrap();
             let payload = if write {
                 self.writes += 1;
-                if self.provider == "twitch" {
+                if self.moderation {
+                    let url = effect["url"].as_str().unwrap();
+                    let query = &effect["query"];
+                    let body = &effect["body"];
+                    if self.provider == "twitch" {
+                        assert_eq!(query["moderator_id"], "sender");
+                        assert_eq!(query["broadcaster_id"], "target-channel");
+                        if method == "DELETE" {
+                            assert!(url.ends_with("/moderation/chat"));
+                            assert_eq!(query["message_id"], "message");
+                        } else {
+                            assert!(url.ends_with("/moderation/bans"));
+                            assert_eq!(body["data"], json!({"user_id":"viewer","duration":300}));
+                        }
+                    } else if method == "DELETE" {
+                        assert!(url.ends_with("/liveChat/messages"));
+                        assert_eq!(query["id"], "message");
+                    } else {
+                        assert!(url.ends_with("/liveChat/bans"));
+                        assert_eq!(
+                            body["snippet"],
+                            json!({"type":"temporary","banDurationSeconds":300,
+                            "liveChatId":"chat","bannedUserDetails":{"channelId":"viewer"}})
+                        );
+                    }
+                    let status = if self.deny {
+                        403
+                    } else if method == "DELETE" {
+                        204
+                    } else {
+                        200
+                    };
+                    return Ok(json!({"type":"http_result","id":id,"status":status,
+                        "payload":if status==200 {json!({"id":"ban","data":[{"user_id":"viewer"}]})}else{Value::Null}}));
+                } else if self.provider == "twitch" {
                     assert_eq!(effect["body"]["broadcaster_id"], "target-channel");
                     assert_eq!(effect["body"]["sender_id"], "sender");
                     json!({"data":[{"is_sent":true,"message_id":"message"}]})
@@ -203,7 +240,7 @@ impl ActionHttp for ProviderHttp {
                         json!({"data":{"channel":{"url":"target-channel","nick":"Target","status":"online"},"stream":{"id":"stream","counters":{"viewers":1}}}})
                     }
                     ("twitch", "auth:validate" | "validate") => {
-                        json!({"client_id":"application","user_id":"sender","login":"Sender","scopes":["user:write:chat"],"expires_in":3600})
+                        json!({"client_id":"application","user_id":"sender","login":"Sender","scopes":if self.moderation {json!(["user:write:chat","moderator:manage:chat_messages","moderator:manage:banned_users"])}else{json!(["user:write:chat"])},"expires_in":3600})
                     }
                     _ => panic!("unexpected read/subscription: {} {}", self.provider, id),
                 }
@@ -213,8 +250,8 @@ impl ActionHttp for ProviderHttp {
     }
 }
 #[tokio::test]
-async fn actual_provider_guests_resolve_shared_targets_and_send_as_the_local_account_without_reading_chat()
- {
+async fn actual_guests_send_and_moderate_shared_targets_as_the_local_account_without_reading_chat()
+{
     let catalog = crate::catalog::ClientCatalog::bundled();
     for provider in ["youtube", "vklive", "twitch"] {
         let installed = &catalog.installed[provider];
@@ -233,6 +270,8 @@ async fn actual_provider_guests_resolve_shared_targets_and_send_as_the_local_acc
             provider,
             writes: 0,
             reads: 0,
+            moderation: false,
+            deny: false,
         };
         let mut effects = source
             .step(json!({"type":"local_server_authorize"}), &environment, 1000)
@@ -266,5 +305,72 @@ async fn actual_provider_guests_resolve_shared_targets_and_send_as_the_local_acc
             "{provider}"
         );
         assert_eq!(http.writes, 1);
+        assert!(
+            source
+                .direct_action_for(&installed.module, "target-channel", "chat.delete")
+                .is_err()
+        );
+        if provider == "vklive" {
+            continue;
+        }
+        source.config.insert("chat.delete".into(), "true".into());
+        source.config.insert("user.timeout".into(), "true".into());
+        if provider == "twitch" {
+            let mut missing = source
+                .direct_action_for(&installed.module, "target-channel", "chat.delete")
+                .unwrap();
+            assert!(missing.prepare(&mut http).await.is_err());
+            assert_eq!(http.writes, 1);
+        }
+        http.moderation = true;
+        for action in [
+            ClientAction::DeleteChat {
+                message_id: "message".into(),
+            },
+            ClientAction::TimeoutUser {
+                user_id: "viewer".into(),
+                duration_seconds: 300,
+            },
+        ] {
+            for (revoked, denied) in [(true, false), (false, true), (false, false)] {
+                let mut direct = source
+                    .direct_action_for(&installed.module, "target-channel", action.name())
+                    .unwrap()
+                    .with_stream((provider == "youtube").then_some("target-broadcast"))
+                    .unwrap();
+                let before = http.writes;
+                http.deny = denied;
+                direct.prepare(&mut http).await.unwrap();
+                assert_eq!(http.writes, before);
+                let result = direct
+                    .execute("moderation", &action, &mut http, || async {
+                        if revoked {
+                            Err("revoked".into())
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .await;
+                if revoked {
+                    assert!(result.is_err());
+                } else {
+                    assert_eq!(
+                        result.unwrap(),
+                        if denied {
+                            ExecutionOutcome::Failed
+                        } else {
+                            ExecutionOutcome::Sent
+                        }
+                    );
+                }
+                assert!(
+                    direct
+                        .execute("repeat", &action, &mut http, || async { Ok(()) })
+                        .await
+                        .is_err()
+                );
+                assert_eq!(http.writes, before + usize::from(!revoked));
+            }
+        }
     }
 }

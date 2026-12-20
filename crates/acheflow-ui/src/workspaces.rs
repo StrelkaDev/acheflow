@@ -1,3 +1,7 @@
+mod persistence;
+
+pub(crate) use persistence::FlushCatalog;
+
 mod sync;
 use crate::localization::{tr, tr_text, trf};
 use crate::{live::Field, project::Workspace};
@@ -200,7 +204,7 @@ pub(crate) fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<St
     let saving_enabled = loaded.is_ok();
     let mut catalog = use_signal(|| loaded.clone().unwrap_or_default());
     let project = use_signal(|| catalog.peek().current().clone());
-    let mut status = use_signal(|| match &loaded {
+    let status = use_signal(|| match &loaded {
         Ok(_) => StorageStatus::Saved,
         Err(e) => StorageStatus::Unavailable(e.clone()),
     });
@@ -212,15 +216,7 @@ pub(crate) fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<St
             catalog.write().update(config);
         }
     });
-    use_effect(move || {
-        let snapshot = catalog.read().clone();
-        if saving_enabled {
-            status.set(match save(&snapshot) {
-                Ok(()) => StorageStatus::Saved,
-                Err(e) => StorageStatus::SaveFailed(e),
-            });
-        }
-    });
+    persistence::use_persistence(saving_enabled, project, catalog, status);
     (project, catalog, status)
 }
 
@@ -243,6 +239,7 @@ pub fn Workspaces(
     storage_status: Signal<StorageStatus>,
     mut open: Signal<bool>,
 ) -> Element {
+    let flush = use_context::<FlushCatalog>().0;
     let client_catalog = use_context::<Rc<ClientCatalog>>();
     let sync = try_consume_context::<crate::workspace_sync::WorkspaceSync>();
     let mut busy = use_signal(|| false);
@@ -261,7 +258,7 @@ pub fn Workspaces(
                         button {class:if workspace.id==catalog.read().active {"selected"}else{""},onclick:move |_| {
                             let mut next=catalog.peek().clone();next.update(project.peek().clone());next.active=workspace.id;
                             if let Some(sync)=sync {sync.local();}
-                            project.set(next.current().clone());catalog.set(next);notice.set(String::new());
+                            project.set(next.current().clone());catalog.set(next);flush.call(());notice.set(String::new());
                         },"{workspace.config.name}"}
                     }
                 }
@@ -280,7 +277,7 @@ pub fn Workspaces(
                     button {disabled:busy(),onclick:move |_| {busy.set(true);let client_catalog=client_catalog.clone();spawn(async move {
                         if let Some(file)=rfd::AsyncFileDialog::new().add_filter("JSON",&["json"]).pick_file().await {
                             match Workspace::from_json(&file.read().await) {
-                                Ok(mut config)=>{config.migrate_client_extensions(client_catalog.installed.keys().map(String::as_str));config.id=crate::project::new_token();if let Some(sync)=sync {sync.local();}let mut next=catalog.peek().clone();next.update(project.peek().clone());next.add(config.clone());project.set(config);catalog.set(next);notice.set("Workspace added from file".into());},
+                                Ok(mut config)=>{config.migrate_client_extensions(client_catalog.installed.keys().map(String::as_str));config.id=crate::project::new_token();if let Some(sync)=sync {sync.local();}let mut next=catalog.peek().clone();next.update(project.peek().clone());next.add(config.clone());project.set(config);catalog.set(next);flush.call(());notice.set("Workspace added from file".into());},
                                 Err(e)=>notice.set(trf("File rejected: {0}", &[&e])),
                             }
                         }busy.set(false);
@@ -294,7 +291,7 @@ pub fn Workspaces(
                         create:move |config:Workspace| {
                             let mut next=catalog.peek().clone();next.update(project.peek().clone());
                             if let Some(sync)=sync {sync.local();}
-                            next.add(config.clone());project.set(config);catalog.set(next);
+                            next.add(config.clone());project.set(config);catalog.set(next);flush.call(());
                             creating.set(false);notice.set("Workspace created. Connecting to its server…".into());
                         }
                     }
@@ -414,10 +411,13 @@ fn save_at(path: &std::path::Path, catalog: &Catalog) -> Result<(), String> {
         options.mode(0o600);
     }
     let mut file = options.open(&temp).map_err(|e| e.to_string())?;
-    file.write_all(&json)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| e.to_string())?;
-    std::fs::rename(temp, path).map_err(|e| e.to_string())
+    let result = file.write_all(&json).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

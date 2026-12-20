@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.1.19 — 2026-12-20
+
+- Moderators can delete messages and apply five-minute timeouts in shared chat
+  using their personal Twitch or YouTube account. Each action has its own device permission.
+- Studio saves workspace edits in the background and requests an immediate
+  save after a layer drag or workspace switch.
+- Workspace validation catches invalid source, scene and audio settings.
+- Native executors save delivery receipts locally so they can retry reporting
+  a result without repeating the action on the platform.
+
 ## 0.1.18 — 2026-12-16
 
 - Server management has aligned sections and invitation controls, keyboard-accessible

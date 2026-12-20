@@ -14,16 +14,27 @@ struct Harness {
     text: Cell<Option<Signal<String>>>,
     visible: Cell<Option<Signal<bool>>>,
     registered: bool,
+    moderation: bool,
     client: Cell<Option<ControlClient>>,
 }
 fn app() -> Element {
     let h = use_context::<Rc<Harness>>();
     let registered = h.registered;
+    let moderation = h.moderation;
     let endpoint = h.endpoint.clone();
-    let project = use_signal(move || crate::project::Workspace {
-        id: "workspace".into(),
-        server_url: endpoint,
-        ..Default::default()
+    let project = use_signal(move || {
+        let mut workspace = crate::project::Workspace {
+            id: "workspace".into(),
+            server_url: endpoint,
+            ..Default::default()
+        };
+        if moderation {
+            let config = workspace.client_extensions.entry("alpha".into()).or_default();
+            config.enabled = true;
+            config.config.insert("chat.delete".into(), "true".into());
+            config.config.insert("user.timeout".into(), "true".into());
+        }
+        workspace
     });
     let access = server_access::AccessState {
         session: use_signal(move || {
@@ -37,7 +48,9 @@ fn app() -> Element {
                     id: "device".into(),
                     user_id: "user".into(),
                     name: "Device".into(),
-                    permissions: if registered {
+                    permissions: if moderation {
+                        [P::ChatRead, P::ChatDelete].into()
+                    } else if registered {
                         [P::ChatSend, P::ServerChatSend].into()
                     } else {
                         [P::ChatSend].into()
@@ -81,7 +94,7 @@ fn app() -> Element {
     h.client.set(Some(client));
     let catalog = use_hook(|| {
         let mut catalog = ClientCatalog::default();
-        let manifest=serde_json::from_value(json!({"id":"alpha","name":"Alpha","api_version":2,"module":"fixture.wasm","execution_side":"client","capabilities":["channel","http","delivery","secret_commit","storage"],"services":["https://provider.example"],"secret_fields":{"access_token":"/access_token"},"subscriptions":["chat.send"],"supported_actions":["chat.send"]})).unwrap();
+        let manifest=serde_json::from_value(json!({"id":"alpha","name":"Alpha","api_version":2,"module":"fixture.wasm","execution_side":"client","capabilities":["channel","http","delivery","secret_commit","storage"],"services":["https://provider.example"],"secret_fields":{"access_token":"/access_token"},"subscriptions":["chat.send","chat.delete","user.timeout"],"supported_actions":["chat.send","chat.delete","user.timeout"]})).unwrap();
         catalog.installed.insert(
             "alpha".into(),
             acheflow_client::catalog::Installed {
@@ -139,6 +152,13 @@ fn app() -> Element {
         .as_ref()
         .map(|state| state.chat_senders.clone())
         .unwrap_or_default();
+    if moderation {
+        return rsx! {MessageActions {
+            channel:Channel{stream_id:None,player_url:None,extension_id:"alpha".into(),id:"channel".into(),label:"Example".into(),capabilities:vec!["chat.read".into()],constraints:Default::default()},
+            target:ModerationTarget{cursor:1,message_id:"message".into(),user_id:"viewer".into()},
+            author:"Viewer".to_string()
+        }};
+    }
     rsx! {if visible(){Composer{channels:vec![Channel{stream_id:None,player_url:None,extension_id:"alpha".into(),id:"channel".into(),label:"Read-only shared feed".into(),capabilities:vec!["chat.read".into()],constraints:Default::default()}],text:draft.text,senders}}}
 }
 fn settle(d: &mut DioxusDocument) {
@@ -172,6 +192,42 @@ fn activate(d: &mut DioxusDocument, selector: &str) {
     d.handle_ui_event(UiEvent::KeyUp(e));
     settle(d);
 }
+#[tokio::test]
+async fn moderation_menu_requires_both_grants_and_confirms_before_dispatch() {
+    let h = Rc::new(Harness {
+        moderation: true,
+        ..Default::default()
+    });
+    let mut d = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(h.clone()),
+        DocumentConfig::default(),
+    );
+    d.initial_build();
+    settle(&mut d);
+    let has = |doc: &DioxusDocument, selector: &str| {
+        doc.inner
+            .borrow()
+            .query_selector(selector)
+            .unwrap()
+            .is_some()
+    };
+    activate(&mut d, ".chat-moderate");
+    assert!(!has(&d, ".chat-timeout"));
+    activate(&mut d, ".chat-delete");
+    assert!(has(&d, ".chat-moderation .danger"));
+    let mut project = h.client.get().unwrap().project;
+    project
+        .write()
+        .client_extensions
+        .get_mut("alpha")
+        .unwrap()
+        .config
+        .remove("chat.delete");
+    settle(&mut d);
+    assert!(!has(&d, ".chat-moderate"));
+    assert!(!has(&d, ".chat-moderation .danger"));
+}
+
 #[tokio::test]
 async fn selected_sender_stays_unavailable_after_a_new_generation_arrives() {
     let h = Rc::new(Harness {

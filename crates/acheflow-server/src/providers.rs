@@ -450,6 +450,12 @@ async fn worker(
             return;
         }
         let Some(current_host) = host.upgrade() else { return };
+        if let Some(root) = current_host.runtime.execution_directory()
+            && runtime.enable_execution_journal(root, &server).is_err()
+        {
+            mark("storage_unavailable", generation);
+            return;
+        }
         let access = current_host.providers.access.lock().unwrap().clone();
         drop(current_host);
         let assignment = if let Some(access) = access {
@@ -509,6 +515,12 @@ async fn worker(
         if result.is_none() {
             mark("stopped", 0);
             return;
+        }
+        if let Some(Err(error)) = &result
+            && (error == acheflow_client::bridge::UNCONFIRMED_DELIVERY
+                || acheflow_client::runtime::journal_error(error))
+        {
+            eprintln!("Provider execution: {error}");
         }
         let terminal = match result.as_ref() {
             Some(Err(error)) if error == "account_storage_unavailable" => {

@@ -564,7 +564,7 @@ fn private_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-fn private_file(path: &Path, new: bool) -> Result<File, String> {
+pub(crate) fn private_file(path: &Path, new: bool) -> Result<File, String> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() => return Err("Package file cannot be a link.".into()),
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -588,7 +588,7 @@ fn private_file(path: &Path, new: bool) -> Result<File, String> {
         .open(path)
         .map_err(|_| "Cannot open private package file.".into())
 }
-fn read_regular(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn read_regular(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|_| "Package artifact is unavailable.")?;
     if !meta.is_file() || meta.len() > limit as u64 {
         return Err("Invalid package artifact.".into());
@@ -604,7 +604,7 @@ fn read_regular(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut random = [0u8; 16];
     getrandom::getrandom(&mut random).map_err(|_| "Cannot create package transaction.")?;
     let temporary = path.with_extension(format!("{}.tmp", digest(&random)));

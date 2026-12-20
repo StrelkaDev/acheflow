@@ -128,6 +128,13 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
                             identity,
                             owner.2.clone(),
                         )?;
+                        let server = try_consume_context::<crate::server_access::AccessState>()
+                            .and_then(|state| state.session.peek().as_ref().map(|s| s.server_id.clone()))
+                            .ok_or("Workspace session unavailable")?;
+                        runtime.enable_execution_journal(
+                            crate::workspaces::storage_path()?.with_extension("executions"),
+                            &server,
+                        )?;
                         local.install(&mut runtime)?;
                         Ok::<_, String>(Some((revision, runtime)))
                     })();

@@ -183,6 +183,11 @@ fn intent_time(id: &str, now: u64) -> Result<u64, String> {
     Ok(created)
 }
 impl ExecutionRegistry {
+    /// A restarted server must never issue the same first lease for a replayed intent.
+    pub fn with_lease_seed(seed: u64) -> Self {
+        Self { next_lease: seed & ((1u64 << 52) - 1), ..Self::default() }
+    }
+
     pub fn set_policy(
         &mut self,
         workspace: &str,

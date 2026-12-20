@@ -383,15 +383,22 @@ for trust, migration and disconnect behavior.
 
 Client sender parts declare `chat.send` in both subscriptions and supported actions.
 They authorize the sender without opening read subscriptions. The action host
-validates the committed account again, then calls `prepare_action {channel_id}`.
+validates the committed account again, then calls `prepare_action {channel_id, stream_id, operation}`.
 Preparation permits only bounded GET/HEAD metadata requests, private storage and
 channel discovery; it rejects subscriptions and writes. It must resolve the exact
-shared target and advertise `chat.send`. Cleanup-only transport closes are allowed.
+shared target and advertise the requested action. Cleanup-only transport closes are allowed.
 The host calls a fresh server permission check immediately before one bounded
 external write, then dispatches typed `command` with a correlated request ID.
 No collector registration, server personal secret storage or server-account fallback
-participates. Lost/uncertain receipts are terminal; never repeat the write. Future
-moderation needs separately declared actions and platform checks.
+participates. Never repeat a write after losing its receipt.
+
+For personal moderation declare `chat.delete` or `user.timeout` in both client
+subscriptions and supported actions. Add a client toggle named exactly like each
+action, defaulting to `"false"`. Check the toggle, account scopes and channel
+before advertising it. A delete command carries `message_id`. A timeout carries
+`user_id` and positive `duration_seconds`. Issue only a targeted operation and
+return a correlated `delivery` after the platform responds. Report a permission
+denial as a failure and an uncertain outcome as `sent: null`.
 
 A client part that can run workspace interactions declares
 `interaction.trigger` in its subscriptions and supported actions. It advertises

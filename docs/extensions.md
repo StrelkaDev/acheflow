@@ -89,6 +89,22 @@ or invalidate the shared cache. Returning to Client reuses an already bound sess
 OS prompt count depends on Keychain access policy and signing; one record is not a promise
 of one lifetime prompt. Browser platform tokens remain in the current session.
 
+## Moderate chat
+
+In **Settings → Device access**, grant **Read chat** and the individual actions
+**Delete chat messages** or **Timeout chat users**. Sending is independent.
+On the moderator’s device, open **Extensions → Client**, enable the corresponding
+switches for Twitch or YouTube under **Account & settings**, then reconnect
+the personal account to approve the requested permissions.
+
+In the shared chat, select **Moderate** beside a message. Check the displayed
+account and channel, choose deletion or a five-minute timeout, then confirm.
+The platform checks the account’s rights for the channel. The selected sender
+in the composer has no effect on moderation. Shared history follows deletion
+events from the collector. If the result is uncertain, check the platform
+before taking any further action. VK Video Live does not expose these actions
+in its Acheflow extension.
+
 ## Build and installation
 
 ```sh
@@ -163,6 +179,8 @@ Only scene-capable guests receive a scene/revision snapshot.
 | Host command name | Routed payload |
 |---|---|
 | `chat.send` | `channel_id`, `text`; `request_id` identifies the send intent |
+| `chat.delete` | Personal action with `channel_id`, `message_id`, `request_id` |
+| `user.timeout` | Personal action with `channel_id`, `user_id`, `duration_seconds`, `request_id` |
 | `poll.create` | `channel_id`, `poll_id`, `question`, ordered `options`, `duration_seconds` |
 | `poll.close` | `channel_id`, `poll_id`, `cancel` |
 
@@ -183,7 +201,7 @@ Guests publish capability-checked effects:
 | `failure` | bounded human-readable `message` |
 | `scene` | `scene_id`, full `spatial`, snapshot `expected_revision`, stable `request_id` |
 
-Channel capability names are `chat.send`, `poll.create`, `interaction.triggered`.
+Channel capabilities include `chat.send`, `chat.delete`, `user.timeout`, `poll.create` and `interaction.triggered`.
 A channel may advertise constraints such as `chat.max_chars`, `poll.max_options`,
 `poll.min_duration_seconds`, `poll.max_duration_seconds`, `poll.max_question_chars`
 and `poll.max_option_chars`; the host validates selected channels before dispatch.

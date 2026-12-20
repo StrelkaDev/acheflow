@@ -15,7 +15,7 @@ pub(super) fn CallbackProxySettings(mut project: Signal<Workspace>) -> Element {
     use_effect(move || local_draft.set(local()));
     use_effect(move || server_draft.set(shared()));
     let can_configure = crate::server_access::allows(P::ExtensionsConfigure);
-    let personal = crate::server_access::section_allowed(&[P::ChatSend]);
+    let personal = crate::server_access::section_allowed(&[P::ChatSend, P::ChatDelete, P::UserTimeout]);
     if !personal && !can_configure {
         return VNode::empty();
     }

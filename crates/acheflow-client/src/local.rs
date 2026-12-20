@@ -209,6 +209,14 @@ impl LocalSession {
         module: &[u8],
         channel: &str,
     ) -> Result<crate::direct_action::DirectAction, String> {
+        self.direct_action_for(module, channel, "chat.send")
+    }
+    pub fn direct_action_for(
+        &self,
+        module: &[u8],
+        channel: &str,
+        operation: &'static str,
+    ) -> Result<crate::direct_action::DirectAction, String> {
         self.manifest
             .require_host(acheflow_extension_api::parts::ExecutionHost::Client)?;
         if self.staged.is_some()
@@ -226,7 +234,13 @@ impl LocalSession {
         for (key, value) in &self.state.secrets {
             verifier.set_secret(key, value.clone())?;
         }
-        crate::direct_action::DirectAction::new(verifier, module, self.account_id(), channel)
+        crate::direct_action::DirectAction::new(
+            verifier,
+            module,
+            self.account_id(),
+            channel,
+            operation,
+        )
     }
     pub(crate) fn http_context(&mut self) -> (&GuestManifest, &mut Secrets) {
         (

@@ -11,6 +11,9 @@ use rmcp::{
 };
 use serde_json::Value;
 
+pub const UNCONFIRMED_DELIVERY: &str =
+    "Delivery could not be confirmed. The provider action was not repeated.";
+
 pub struct ExecutorConnection {
     service: Option<RunningService<RoleClient, ()>>,
     studio: Option<(reqwest::Client, String, String, String)>,
@@ -139,12 +142,49 @@ impl ExecutorConnection {
 
 /// A trusted host can use the same typed bridge in-process without loopback HTTP.
 pub trait ExecutorTransport: Sync {
+    /// Recovery can only report a receipt. It cannot register a retired actor,
+    /// renew its lease, claim work or publish events on its behalf.
+    fn recover_report(
+        &self,
+        _actor: &str,
+        _generation: u64,
+        _receipt: ExecutionReceipt,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send {
+        std::future::ready(Err("forbidden: previous execution session ended".into()))
+    }
     fn request(
         &self,
         request: ExecutorRequest,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send;
 }
 impl ExecutorTransport for ExecutorConnection {
+    async fn recover_report(
+        &self,
+        actor: &str,
+        generation: u64,
+        receipt: ExecutionReceipt,
+    ) -> Result<Value, String> {
+        let Some((http, endpoint, workspace, _)) = &self.studio else {
+            return Err("forbidden: previous execution session ended".into());
+        };
+        // The server binds this ID to the currently authenticated device and
+        // checks its original generation, live registration, policy and lease.
+        let previous = Self {
+            service: None,
+            studio: Some((
+                http.clone(),
+                endpoint.clone(),
+                workspace.clone(),
+                actor.into(),
+            )),
+        };
+        previous
+            .request(ExecutorRequest::Report {
+                generation,
+                receipt,
+            })
+            .await
+    }
     fn request(
         &self,
         request: ExecutorRequest,
@@ -153,6 +193,14 @@ impl ExecutorTransport for ExecutorConnection {
     }
 }
 impl<T: ExecutorTransport> ExecutorTransport for &T {
+    fn recover_report(
+        &self,
+        actor: &str,
+        generation: u64,
+        receipt: ExecutionReceipt,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send {
+        T::recover_report(self, actor, generation, receipt)
+    }
     fn request(
         &self,
         request: ExecutorRequest,
@@ -221,34 +269,99 @@ impl<T: ExecutorTransport> Executor<T> {
         }
         Ok(())
     }
+    /// Drain before claiming. A transient failure leaves the receipt for the
+    /// next tick, so registration heartbeats and cancellation remain responsive.
+    async fn reconcile(&self, runtime: &mut ProviderRuntime, now: u64) -> Result<(), String> {
+        let Some(entry) = runtime.journal.pending().cloned() else {
+            return Ok(());
+        };
+        let current = runtime.identity();
+        let same_session =
+            entry.actor == current.client_id && entry.generation == current.generation;
+        let result = if now >= entry.expires {
+            Err("conflict: execution lease expired".into())
+        } else if same_session {
+            self.request(ExecutorRequest::Report {
+                generation: entry.generation,
+                receipt: entry.receipt,
+            })
+            .await
+        } else {
+            self.0
+                .recover_report(&entry.actor, entry.generation, entry.receipt)
+                .await
+        };
+        if let Err(error) = result {
+            runtime.journal.attempts += 1;
+            let terminal = [
+                "forbidden:",
+                "conflict:",
+                "invalid_argument:",
+                "not_found:",
+                "unavailable: client registration is not active",
+                "unavailable: activate the saved workspace",
+                "executor operation rejected by server",
+            ]
+            .iter()
+            .any(|prefix| error.starts_with(prefix));
+            if !terminal && runtime.journal.attempts < 4 {
+                return Ok(());
+            }
+            runtime.journal.settle()?;
+            runtime.journal.output.clear();
+            return Err(UNCONFIRMED_DELIVERY.into());
+        }
+        runtime.journal.settle()?;
+        let output = std::mem::take(&mut runtime.journal.output);
+        if same_session {
+            self.publish(runtime, &output).await?;
+        }
+        Ok(())
+    }
+
     /// Call while registered; caller owns heartbeat, local UI and cancellation.
     pub async fn execute_pending(
         &self,
         runtime: &mut ProviderRuntime,
         now: u64,
     ) -> Result<usize, String> {
+        let clock = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|t| now.max(t.as_millis() as u64))
+                .map_err(|_| "invalid client clock")
+        };
+        runtime.load_journal(clock()?)?;
+        if runtime.journal.pending().is_some() {
+            self.reconcile(runtime, clock()?).await?;
+            return Ok(0);
+        }
         let value = self
             .request(ExecutorRequest::Claim {
                 generation: runtime.identity().generation,
                 limit: 1,
             })
             .await?;
-        let claims: Vec<ClaimedInstruction> =
+        let mut claims: Vec<ClaimedInstruction> =
             serde_json::from_value(value).map_err(|_| "invalid claimed instructions")?;
-        let count = claims.len();
-        for claim in claims {
-            let current = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| "invalid client clock")?
-                .as_millis() as u64;
-            let (receipt, output) = runtime.execute(claim, now.max(current)).await?;
+        if claims.len() > 1 {
+            return Err("executor claim limit exceeded".into());
+        }
+        let Some(claim) = claims.pop() else {
+            return Ok(0);
+        };
+        let (receipt, output) = runtime.execute(claim, clock()?).await?;
+        if runtime.journal.pending().is_some() {
+            runtime.journal.output = output;
+            self.reconcile(runtime, clock()?).await?;
+        } else {
+            // Locally rejected commands and already settled replays have no I/O to recover.
             self.request(ExecutorRequest::Report {
                 generation: runtime.identity().generation,
                 receipt,
             })
             .await?;
-            self.publish(runtime, &output).await?;
         }
-        Ok(count)
+        Ok(1)
     }
 }

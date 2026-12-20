@@ -10,6 +10,12 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
+mod journal;
+
+pub fn journal_error(error: &str) -> bool {
+    matches!(error, journal::INVALID | journal::IO)
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 #[cfg(test)]
 #[path = "runtime_stream_tests.rs"]
@@ -34,7 +40,7 @@ pub struct ProviderRuntime {
     storage: Value,
     socket: Option<Socket>,
     stream: Option<crate::stream::Stream>,
-    receipts: BTreeMap<String, (ClaimedInstruction, ExecutionReceipt)>,
+    pub(crate) journal: journal::Journal,
     account_sink: Option<AccountSink>,
     account_fault: bool,
     action_phase: u8,
@@ -82,7 +88,7 @@ impl ProviderRuntime {
             storage: Value::Null,
             socket: None,
             stream: None,
-            receipts: Default::default(),
+            journal: Default::default(),
             account_sink: None,
             account_fault: false,
             action_phase: 0,
@@ -147,6 +153,13 @@ impl ProviderRuntime {
     pub fn execution_host(&self) -> acheflow_extension_api::parts::ExecutionHost {
         self.host
     }
+    /// Configure before the first claim. Scope by the authenticated server, never a token.
+    pub fn enable_execution_journal(&mut self, root: std::path::PathBuf, server: &str) -> Result<(), String> {
+        self.journal.configure(root, server)
+    }
+    pub(crate) fn load_journal(&mut self, now: u64) -> Result<(), String> {
+        self.journal.load(&self.identity, now, false)
+    }
     pub fn identity(&self) -> &Identity {
         &self.identity
     }
@@ -155,6 +168,7 @@ impl ProviderRuntime {
         if connection.provider != self.manifest.id {
             return Err("provider identity mismatch".into());
         }
+        self.journal.reset_session();
         self.identity.connection = connection;
         self.identity.generation = self
             .identity
@@ -437,21 +451,9 @@ impl ProviderRuntime {
         now: u64,
     ) -> Result<(ExecutionReceipt, Vec<Value>), String> {
         let i = &claim.instruction;
-        if let Some((old, receipt)) = self.receipts.get(&i.id) {
-            if old != &claim {
-                return Err("conflicting local instruction replay".into());
-            }
-            return Ok((receipt.clone(), vec![]));
-        }
-        self.receipts.retain(|_, (claim, _)| {
-            claim
-                .instruction
-                .created_at_ms
-                .saturating_add(INTENT_RETENTION_MS)
-                > now
-        });
-        if self.receipts.len() >= 512 {
-            return Err("local instruction ledger full".into());
+        self.load_journal(now)?;
+        if let Some(receipt) = self.journal.replay(&claim)? {
+            return Ok((receipt, vec![]));
         }
         let authorized = self.validate_instruction(&claim, now).is_ok();
         let mut receipt = ExecutionReceipt {
@@ -482,8 +484,11 @@ impl ProviderRuntime {
             _ => return Ok((receipt, vec![])),
         };
         receipt.outcome = ExecutionOutcome::Unknown;
-        self.receipts
-            .insert(i.id.clone(), (claim.clone(), receipt.clone()));
+        self.journal.load(&self.identity, now, true)?;
+        if let Some(receipt) = self.journal.replay(&claim)? {
+            return Ok((receipt, vec![]));
+        }
+        self.journal.reserve(&claim, &receipt)?;
         if self.action_phase != 0 {
             self.action_phase = 2;
         }
@@ -506,9 +511,12 @@ impl ProviderRuntime {
                 Some(false) => ExecutionOutcome::Failed,
                 None => ExecutionOutcome::Unknown,
             };
-            receipt.external_id = effect["external_id"].as_str().map(str::to_owned);
+            receipt.external_id = effect["external_id"]
+                .as_str()
+                .filter(|id| acheflow_extension_api::integration::valid_id(id, 256))
+                .map(str::to_owned);
         }
-        self.receipts.insert(i.id.clone(), (claim, receipt.clone()));
+        self.journal.finish(&receipt)?;
         Ok((receipt, output))
     }
 }

@@ -1224,13 +1224,16 @@ async fn client_sender_has_no_collection_toggles_and_setup_fits_narrow_viewports
             .or_default()
             .enabled = true;
         settle(&mut doc);
-        assert!(
-            doc.inner
-                .borrow()
-                .query_selector_all("#client-extension-youtube .extension-functions button")
-                .unwrap()
-                .is_empty()
-        );
+        {
+            let document = doc.inner.borrow();
+            let buttons = document.query_selector_all("#client-extension-youtube .extension-functions button").unwrap();
+            assert_eq!(buttons.len(), 2);
+            for (id, label) in buttons.into_iter().zip(["Delete chat messages", "Timeout chat users"]) {
+                let button = document.get_node(id).unwrap().outer_html();
+                assert!(button.contains(crate::localization::tr(label)));
+                assert!(button.contains("aria-checked=\"false\""));
+            }
+        }
         let html = doc.inner.borrow().root_element().outer_html();
         assert!(!html.contains("Studio chat"));
         assert!(!html.contains("My messages"));

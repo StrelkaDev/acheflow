@@ -23,7 +23,8 @@ server workspace automatically while retaining their local catalogs and drafts.
 | Server provider credentials | Server-ID/workspace OS-vault container; isolated provider/application/account slots | Separate from device-local accounts; no fallback. Renewal checkpoints atomically. Explicit connection revalidates and copies a committed local account. Replacement uses a fresh slot before retiring the previous one; disconnect removes the server slot. |
 | Personal account ownership and public settings | Protected server access registry; private opaque vault slot references | Owned by the authenticated user, shared only by explicitly linked devices. Missing personal metadata in old files defaults empty. Excluded from workspace exports and snapshots. |
 | Personal provider credentials | Same server-ID/workspace OS-vault container, disjoint user/provider/account slots | Explicit verified copy; no collector or channel grants. Versioned replacement preserves old credentials on save failure. Disconnect revokes ownership before cleanup. |
-| Live client registrations, leases, receipts, chat/session state | Process memory | Not restored as live authority. Reconnect/re-register using a new generation; do not replay uncertain external sends. |
+| Live client registrations, leases and server execution registry | Process memory | Reconnect and register again after a restart. A saved receipt cannot renew an expired lease. |
+| Native executor receipts | Private files in an adjacent `.executions` directory derived from the catalog or server workspace filename | [Execution recovery](client-executor.md#persistence-and-verification-limits) retries only the receipt while the original authority is valid. |
 | Native macOS committed provider accounts/application secrets | Keychain, scoped to server/workspace/extension/application | Local account panels restore matching records; Disconnect removes them. No plaintext fallback. Other native vault adapters remain unfinished. |
 | Browser account credentials and runtime opaque handles | Local process/session memory | Browser reload/disposal loses credentials. A native execution runtime must explicitly receive a matching local account. Only explicit trusted-server connection copies committed credentials to its vault. Values never enter workspace JSON or public MCP DTOs. |
 | Desktop server startup/exit policy, ports and FFmpeg executable override | Catalog `preferences.server` | Shared across this catalog; excluded from workspace-only exports. The owned server configuration lives in sibling `server/`. |
@@ -70,6 +71,11 @@ five Apply grants: workspace, scenes, media, extension configuration and executi
 Malformed, stale or failed writes do not publish a replacement. A corrupt or
 foreign-server file stops startup instead of silently resetting it. Keep the access
 identity file alongside the workspace file when restoring the same server.
+
+Studio saves the catalog 400 ms after the last edit. Finishing a layer drag
+or switching workspaces requests an immediate save. Native Studio serializes
+writes on a worker thread and waits for the last snapshot on normal shutdown.
+The browser also saves on `pagehide`. A forced exit can lose unsaved edits.
 
 Native filesystem errors and browser localStorage/quota errors are shown in the
 workspace manager. If initial storage loading fails, automatic writes are disabled
