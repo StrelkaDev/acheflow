@@ -213,12 +213,18 @@ pub(crate) fn hosted_interface() -> bool {
     try_consume_context::<HostedInterface>().is_some_and(|mode| mode.0)
 }
 
+pub(crate) fn local_draft() -> bool {
+    !hosted_interface()
+        && !try_consume_context::<AccessState>()
+            .is_some_and(|access| access.session.read().is_some())
+}
+
 pub(crate) fn section_allowed(permissions: &[P]) -> bool {
-    !hosted_interface() || permissions.iter().copied().any(allows)
+    local_draft() || permissions.iter().copied().any(allows)
 }
 
 pub(crate) fn workspace_editor_visible() -> bool {
-    !hosted_interface() || allows_all(&P::WORKSPACE_MANAGEMENT)
+    local_draft() || allows_all(&P::WORKSPACE_MANAGEMENT)
 }
 pub(crate) async fn decode<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
@@ -365,15 +371,19 @@ async fn pair(
 enum Role {
     Viewer,
     Chat,
+    Moderator,
     Scenes,
+    Relay,
     Operator,
     Administrator,
 }
 impl Role {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Viewer,
         Self::Chat,
+        Self::Moderator,
         Self::Scenes,
+        Self::Relay,
         Self::Operator,
         Self::Administrator,
     ];
@@ -381,7 +391,9 @@ impl Role {
         match self {
             Self::Viewer => "Viewer",
             Self::Chat => "Chat",
+            Self::Moderator => "Moderator",
             Self::Scenes => "Scene operator",
+            Self::Relay => "Relay operator",
             Self::Operator => "Operator",
             Self::Administrator => "Administrator",
         }
@@ -390,19 +402,40 @@ impl Role {
         match self {
             Self::Viewer => "Watch the studio, chat and interactive activity.",
             Self::Chat => "Read chat and send replies.",
+            Self::Moderator => "Reply, delete messages and time out users.",
             Self::Scenes => "Use scene controls and watch the studio.",
+            Self::Relay => "Configure and control Relay.",
             Self::Operator => "Manage scenes, live output and extensions.",
             Self::Administrator => "Full control, including device access.",
         }
     }
     fn grants(self) -> BTreeSet<P> {
         match self {
-            Self::Viewer => [P::StudioView, P::InteractiveView, P::ChatRead]
+            Self::Viewer => [P::LiveMode, P::StudioView, P::InteractiveView, P::ChatRead]
                 .into_iter()
                 .collect(),
-            Self::Chat => [P::ChatRead, P::ChatSend].into_iter().collect(),
-            Self::Scenes => [P::StudioView, P::ScenesManage].into_iter().collect(),
+            Self::Moderator => [
+                P::ModerationMode,
+                P::ChatRead,
+                P::ChatSend,
+                P::ChatDelete,
+                P::UserTimeout,
+            ]
+            .into_iter()
+            .collect(),
+            Self::Chat => [P::ModerationMode, P::ChatRead, P::ChatSend]
+                .into_iter()
+                .collect(),
+            Self::Scenes => [P::LiveMode, P::StudioView, P::ScenesManage]
+                .into_iter()
+                .collect(),
+            Self::Relay => [P::RelayMode, P::StudioView, P::RelayManage]
+                .into_iter()
+                .collect(),
             Self::Operator => [
+                P::LiveMode,
+                P::RelayMode,
+                P::ModerationMode,
                 P::StudioView,
                 P::InteractiveView,
                 P::ChatRead,
@@ -449,32 +482,31 @@ fn RolePicker(mut grants: Signal<BTreeSet<P>>, available: BTreeSet<P>, busy: boo
         }
     }}
 }
-const PERMISSION_GROUPS: [(&str, &[P]); 4] = [
+const PERMISSION_GROUPS: [(&str, &[P]); 8] = [
+    ("Client modes", &P::MODES),
     (
-        "Viewing",
+        "Live and studio",
         &[
             P::StudioView,
             P::AudioMonitor,
-            P::InteractiveView,
-            P::ChatRead,
-            P::TeamChatRead,
-        ],
-    ),
-    (
-        "Production",
-        &[
-            P::ChatSend,
-            P::ChatDelete,
-            P::UserTimeout,
-            P::ServerChatSend,
-            P::TeamChatSend,
             P::ScenesManage,
             P::MediaManage,
-            P::RelayManage,
             P::WorkspaceManage,
-            P::InteractiveManage,
         ],
     ),
+    ("Relay mode", &[P::RelayManage]),
+    (
+        "Chat and moderation",
+        &[
+            P::ChatRead,
+            P::ChatSend,
+            P::ServerChatSend,
+            P::ChatDelete,
+            P::UserTimeout,
+        ],
+    ),
+    ("Team chat", &[P::TeamChatRead, P::TeamChatSend]),
+    ("Interactive", &[P::InteractiveView, P::InteractiveManage]),
     (
         "Extensions",
         &[
@@ -812,7 +844,7 @@ pub(crate) fn Panel(
                     }
                     RolePicker {grants,available:available.clone(),busy:busy()}
                     div {class:"access-custom",ActionButton {class:"access-custom-toggle",expanded:Some(advanced()),disabled:busy(),onclick:move |_|advanced.set(!advanced()),span {{tr("Customize permissions")}}span {class:"access-custom-count",{trf("{0} selected", &[&grants.read().len()])}}span {"aria-hidden":"true",if advanced(){"−"}else{"+"}}}
-                        if advanced(){PermissionEditor {grants,available:available.clone(),busy:busy()}}
+                        if advanced(){p {class:"form-help",{tr("Mode access does not grant control. Select the actions this participant needs.")}}PermissionEditor {grants,available:available.clone(),busy:busy()}}
                     }
                     div {class:"access-invite-footer",ActionButton {id:"access-create-invitation",class:"primary",disabled:busy() || grants.read().is_empty() || !valid_participant_name(participant.read().trim()),onclick:create,if busy(){{tr("Creating…")}}else{{tr("Create invitation")}}}p {{tr("Private · single use · 10 minutes")}}}
                 }
@@ -824,7 +856,9 @@ pub(crate) fn Panel(
                 for device in devices.read().clone(){div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}" if let Some(person)=participant_names.read().get(&device.user_id) {" ({person})"}}p {{tr(role_name(&device.permissions))}}if device.id==current_id {span {class:"access-this-device",{tr("This device")}}}}
                     ActionButton {class:"access-revoke",disabled:busy() || !device.permissions.is_subset(&available),onclick:move |_|revoke(device.id.clone()),{tr("Remove")}}
                 }}
-                p {class:"access-devices-note",{tr("Removing a device ends its access to this server.")}}
+                if !devices.read().is_empty() {
+                    p {class:"access-devices-note",{tr("Removing a device ends its access to this server.")}}
+                }
             }
         }
     }}

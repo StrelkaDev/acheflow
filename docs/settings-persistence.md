@@ -15,6 +15,8 @@ server workspace automatically while retaining their local catalogs and drafts.
 | Browser workspace catalog, selected workspace and client preferences | localStorage key `acheflow.workspaces.v1`, scoped to the browser profile and origin | Loaded on page startup; edits auto-save. A different scheme/host/port has a separate catalog. |
 | Workspace server address, sources, stream keys and passphrases, scenes, outputs, audio, server logic `extensions`, local integration `client_extensions`, `client_capabilities` policy and `edit_revision` | Each workspace entry in the client catalog; also in workspace JSON exports | Kept independently for each workspace. Authenticated clients follow the server configuration; export/import also transfers independent local drafts. Camera and microphone IDs refer to devices on the configured server. |
 | Background animation | Catalog `preferences.background_animation` | Shared across workspaces in this client catalog, restored after reload/restart. Old catalogs default to enabled. Excluded from workspace-only exports. |
+| Client mode | Catalog `preferences.client_mode` | The last manual choice is shared by this client’s workspaces. A running broadcast or restricted access can temporarily change the visible mode without replacing that choice. |
+| Local server modes | Catalog `preferences.server.client_modes` | Applied at local server launch. Each participant also needs the corresponding device permissions. |
 | Interface language | Catalog `preferences.language` | Shared across this client catalog and restored on restart. Defaults to the device or browser language preference, with English as the fallback. Change it in **Settings → General → Language**. |
 | Audio monitor output | Catalog `preferences.monitor_output` | Shared across workspaces in this client catalog and restored after reload or restart. Defaults to the system output. Excluded from workspace-only exports and server synchronization. |
 | Server workspace configuration, capability policy and edit revision | `<config-stem>.workspace.json`, beside the selected server config | Apply and configuration commands save atomically before publishing edits. Restart restores the same identity/revision without starting inputs, outputs or integrations. Deactivation retains the saved configuration. Unix file mode is `0600`. |
@@ -132,8 +134,8 @@ management access fetches the full authorized configuration before editing resum
 and `restart_required`. `PUT /api/server/settings` validates and saves listener/TLS
 path settings, leaving the currently bound listeners unchanged. Invalid settings or
 certificate/key files do not replace the saved JSON. The main UI has no listener
-TLS/bind-address editor. Desktop Network / Servers manages the owned process,
-local launch ports and connection; those controls do not hot-rebind active listeners.
+TLS/bind-address editor. Desktop Settings / Local server manages the owned process and launch ports.
+Port changes take effect on restart. Network / Servers selects the workspace server.
 
 Priority on startup: CLI arguments > environment overrides > saved JSON > defaults.
 Remove a corresponding launch override to use a saved value. Saving workspace

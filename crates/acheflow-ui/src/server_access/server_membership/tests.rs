@@ -115,13 +115,14 @@ async fn network_overview_cards_and_synchronization_show_distinct_controls() {
         can_join: true,
     });
     settle(&mut doc);
-    assert!(content(&doc, ".access-connect-form").is_none());
-    activate(&mut doc, ".network-card-action button");
-    assert_eq!(active().section, "Devices");
     let join = content(&doc, ".access-connect-form").unwrap();
     assert!(join.contains("Join a coordinator"));
     assert!(join.contains("Network → Servers"));
     assert!(join.contains("One-time server invitation code"));
+
+    active.write().section = "Devices";
+    settle(&mut doc);
+    assert!(content(&doc, ".access-connect-form").is_none());
 }
 
 fn server_panel() -> Element {

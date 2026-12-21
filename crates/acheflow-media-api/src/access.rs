@@ -27,6 +27,9 @@ pub enum Permission {
     ServerChatSend,
     TeamChatRead,
     TeamChatSend,
+    LiveMode,
+    RelayMode,
+    ModerationMode,
 }
 impl Permission {
     pub const AUDIO_MONITORING: [Self; 2] = [Self::StudioView, Self::AudioMonitor];
@@ -50,7 +53,8 @@ impl Permission {
         Self::ExtensionsRun,
     ];
 
-    pub const ALL: [Self; 22] = [
+    pub const MODES: [Self; 3] = [Self::LiveMode, Self::RelayMode, Self::ModerationMode];
+    pub const ALL: [Self; 25] = [
         Self::StudioView,
         Self::InteractiveView,
         Self::ChatRead,
@@ -73,9 +77,15 @@ impl Permission {
         Self::ServerChatSend,
         Self::TeamChatRead,
         Self::TeamChatSend,
+        Self::LiveMode,
+        Self::RelayMode,
+        Self::ModerationMode,
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::LiveMode => "Live mode",
+            Self::RelayMode => "Relay mode",
+            Self::ModerationMode => "Moderation",
             Self::StudioView => "View studio",
             Self::InteractiveView => "View interactive",
             Self::ChatRead => "Read chat",

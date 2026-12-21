@@ -1,12 +1,39 @@
 //! Server-wide listener settings. Certificate values are server-local PEM paths.
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientMode {
+    #[default]
+    Live,
+    Relay,
+    Moderation,
+}
+
+impl ClientMode {
+    pub const ALL: [Self; 3] = [Self::Live, Self::Relay, Self::Moderation];
+
+    pub fn permission(self) -> crate::access::Permission {
+        use crate::access::Permission as P;
+        match self {
+            Self::Live => P::LiveMode,
+            Self::Relay => P::RelayMode,
+            Self::Moderation => P::ModerationMode,
+        }
+    }
+}
+
+pub type ClientModes = std::collections::BTreeSet<ClientMode>;
+
 /// Desktop readiness contract. The launch identifier correlates a child, not an
 /// authorization credential; it grants no access to control operations.
 pub const SERVER_PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
+    /// Absent on servers predating explicit mode grants.
+    #[serde(default)]
+    pub client_modes: Option<ClientModes>,
     pub protocol_version: u32,
     pub version: String,
     pub process_id: u32,

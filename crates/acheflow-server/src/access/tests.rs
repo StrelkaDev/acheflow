@@ -827,6 +827,42 @@ fn upload_permission_migration_preserves_admin_roles_without_expanding_install_o
 }
 
 #[test]
+fn mode_migration_keeps_chat_only_and_relay_only_access_separate() {
+    let (directory, registry, owner) = setup();
+    let chat = registry
+        .invite(&owner, permissions(&[P::ChatRead]), NOW)
+        .unwrap();
+    let chat = registry.pair(&chat.code, "Reader", "fixture", NOW).unwrap();
+    let relay = registry
+        .invite(&owner, permissions(&[P::RelayManage]), NOW)
+        .unwrap();
+    drop(registry);
+    let path = directory.path();
+    let mut disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    disk["version"] = 4.into();
+    std::fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
+    let registry = Registry::open(path).unwrap();
+    let reader = registry
+        .authenticate(chat.token.as_deref().unwrap(), NOW)
+        .unwrap();
+    assert_eq!(
+        reader.device.permissions,
+        permissions(&[P::ChatRead, P::LiveMode, P::ModerationMode])
+    );
+    let operator = registry.pair(&relay.code, "Relay", "fixture", NOW).unwrap();
+    assert_eq!(
+        operator.session.device.permissions,
+        permissions(&[P::RelayManage, P::RelayMode])
+    );
+    assert!(
+        registry
+            .link_invite(&reader, permissions(&[P::RelayMode]), NOW)
+            .is_err()
+    );
+}
+
+#[test]
 fn legacy_devices_and_invites_keep_equivalent_rights_once() {
     let (directory, registry, owner) = setup();
     let legacy = permissions(&[P::StudioView, P::MediaManage, P::AccessManage]);
@@ -847,6 +883,7 @@ fn legacy_devices_and_invites_keep_equivalent_rights_once() {
     let expected = legacy
         .iter()
         .copied()
+        .chain(P::MODES)
         .chain([
             P::RelayManage,
             P::AudioMonitor,

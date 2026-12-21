@@ -1,18 +1,29 @@
 # Desktop-owned local server
 
 The native `acheflow_client::server` service launches and monitors a child server
-for the desktop studio. Network / Servers uses it for lifecycle controls and exit
+for the desktop studio. Settings / Local server uses it for lifecycle controls and exit
 policy. Browser clients show connection state without local process controls.
 The production desktop and server share the `acheflow` executable.
 
 ## Desktop settings
 
-Network / Servers exposes Start, Stop, Restart, Use local server, actual process/API
-state, ports, network access, version, PID and errors.
+Open **Settings / Local server** to start, stop or restart the local process,
+configure ports and network access, and check its status, version, PID and errors.
+To switch the workspace to that server, choose **Network / Servers / Use local server**.
 Stop remains available during startup. A superseded launch cannot overwrite a later stop or
 the connection of a workspace switched while startup was pending. Starting a
 local server automatically connects a matching local/default workspace after
 readiness; a remote target remains configured until Use local server is chosen.
+
+Under **Client modes**, select Live, Relay and/or Moderation, then start or
+restart the local server. These choices apply to clients of this server.
+They do not change the workspace address or the policy of a remote server.
+All modes are enabled by default. Clearing every mode leaves administrative
+pages accessible. Use **Network / Participants** to [grant modes and
+actions](server-access.md) when inviting someone.
+
+An independently launched server accepts `ACHEFLOW_CLIENT_MODES` as a JSON
+array, for example `["live","moderation"]`. The third supported value is `"relay"`.
 
 ## Settings / Logs
 
@@ -28,7 +39,7 @@ API operation results, failed API requests and output encoder lifecycle/errors.
 Successful status polling and log reads are omitted. The endpoint uses the same
 operator access boundary and trusted browser origins as the existing server APIs;
 keep it within that boundary. Older or unreachable servers show an explicit error.
-The **Local process output** disclosure retains the owned server's stdout/stderr
+In **Settings / Local server**, **Local process output** retains the owned server's stdout/stderr
 as a separate fallback when startup fails before the HTTP API is ready.
 
 Each structured history retains at most 500 records and 128 KiB of event text;

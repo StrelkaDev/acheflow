@@ -2,7 +2,7 @@
 mod callback_proxy;
 use crate::localization::{tr, tr_text, trf};
 use crate::project::Workspace;
-use acheflow_media_api::server::ServerInfo;
+use acheflow_media_api::server::{ClientMode, ClientModes, ServerInfo};
 use dioxus_native::prelude::*;
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
@@ -11,6 +11,7 @@ pub(crate) mod native;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerPreferences {
+    pub client_modes: ClientModes,
     pub start_with_client: bool,
     pub keep_running_on_exit: bool,
     pub allow_network: bool,
@@ -22,6 +23,7 @@ pub(crate) struct ServerPreferences {
 impl Default for ServerPreferences {
     fn default() -> Self {
         Self {
+            client_modes: ClientMode::ALL.into_iter().collect(),
             start_with_client: false,
             keep_running_on_exit: false,
             allow_network: false,
@@ -176,6 +178,25 @@ fn local_endpoint_if_current(
     .then(|| format!("http://127.0.0.1:{port}"))
 }
 
+pub(crate) fn client_mode_allowed(mode: ClientMode) -> bool {
+    let access = try_consume_context::<crate::server_access::AccessState>();
+    let connected = access.is_some_and(|a| a.session.read().is_some());
+    let Some(state) = try_consume_context::<ServerState>() else {
+        return !connected || crate::server_access::allows(mode.permission());
+    };
+    let info = state.info.read();
+    match info.as_ref() {
+        Some(info) => match &info.client_modes {
+            Some(modes) => {
+                modes.contains(&mode)
+                    && (!connected || crate::server_access::allows(mode.permission()))
+            }
+            None => true, // Older servers only understand functional permissions.
+        },
+        None => !connected,
+    }
+}
+
 pub(crate) fn availability() -> &'static str {
     let state = use_context::<ServerState>();
     match (state.available)() {
@@ -190,7 +211,8 @@ pub(crate) fn ServerSettings(
     catalog: Signal<crate::workspaces::Catalog>,
     storage_status: Signal<crate::workspaces::StorageStatus>,
 ) -> Element {
-    let mut state = use_context::<ServerState>();
+    let state = use_context::<ServerState>();
+    let mut address_error = use_signal(String::new);
     let mut address = use_signal(|| project.peek().server_url.clone());
     let target =
         use_memo(move || crate::media::server_url(&project.read(), "").unwrap_or_default());
@@ -206,15 +228,15 @@ pub(crate) fn ServerSettings(
                     }
                     if crate::media::can_choose_server() {ActionButton {onclick:move |_|{
                         match acheflow_media_api::workspace::normalize_server_url(&address.peek()) {
-                            Ok(url)=>{let mut project=project;project.write().server_url=url;state.error.set(String::new());},
-                            Err(error)=>state.error.set(error),
+                            Ok(url)=>{let mut project=project;project.write().server_url=url;address_error.set(String::new());},
+                            Err(error)=>address_error.set(error),
                         }
                     },{tr("Connect")}}}
                 }
                 if let Some(info)=(state.info)() {p {class:"form-help",{trf("Server v{0}", &[&info.version])}}}
                 if !crate::media::can_choose_server() {p {class:"form-help",{tr("This browser client is connected to the server hosting it.")}}}
-                {local_controls(project, catalog, state)}
-                if !(state.error)().is_empty() {p {class:"error",role:"alert",{tr_text((state.error)())}}}
+                {local_server_choice(project, catalog, state)}
+                if !address_error().is_empty() {p {class:"error",role:"alert",{tr_text(address_error())}}}
                 p {class:"form-help",role:"status",{storage_status.read().label()}}
             }
             crate::egress::Settings {project}
@@ -229,26 +251,60 @@ fn ServerEncoderInventory(project: Signal<Workspace>) -> Element {
     let (capabilities, refresh) = crate::media::use_capabilities(project);
     rsx! {crate::media::FfmpegStatus {capabilities,refresh}}
 }
-fn local_controls(
-    project: Signal<Workspace>,
+fn local_server_choice(
+    mut project: Signal<Workspace>,
     catalog: Signal<crate::workspaces::Catalog>,
     state: ServerState,
 ) -> Element {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        rsx! {LocalControls {project,catalog,state}}
+        let process = (state.process)();
+        let ready = process.phase == acheflow_client::server::Phase::Ready
+            || (state.external)().is_some_and(|info| Some(info.process_id) != process.pid);
+        let port = catalog.read().server_preferences().http_port;
+        rsx! {
+            ActionButton {id:"use-local-server",disabled:(state.busy)() || !ready,
+                onclick:move |_|project.write().server_url=format!("http://127.0.0.1:{port}"),
+                {tr("Use local server")}
+            }
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (project, catalog, state);
-        rsx! {p {class:"form-help",{tr("To start a local server, open the desktop app.")}}}
+        let _ = (&mut project, catalog, state);
+        VNode::empty()
+    }
+}
+
+#[component]
+pub(crate) fn LocalSettings(
+    project: Signal<Workspace>,
+    catalog: Signal<crate::workspaces::Catalog>,
+) -> Element {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let state = use_context::<ServerState>();
+        rsx! {
+            section {class:"panel local-server",
+                div {class:"padded",
+                    LocalControls {project,catalog,state}
+                    if !(state.error)().is_empty() {p {class:"error",role:"alert",{tr_text((state.error)())}}}
+                    StartupLogs {}
+                }
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (project, catalog);
+        VNode::empty()
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[component]
 fn LocalControls(
-    mut project: Signal<Workspace>,
+    project: Signal<Workspace>,
     mut catalog: Signal<crate::workspaces::Catalog>,
     state: ServerState,
 ) -> Element {
@@ -284,8 +340,6 @@ fn LocalControls(
     let preferences_start = preferences.clone();
     let preferences_stop = preferences.clone();
     let preferences_restart = preferences.clone();
-    let can_connect = process.phase == Phase::Ready || external.is_some();
-    let local_endpoint = format!("http://127.0.0.1:{}", preferences.http_port);
     let version = process
         .info
         .as_ref()
@@ -293,13 +347,12 @@ fn LocalControls(
         .map(|info| info.version.clone())
         .unwrap_or_else(|| "—".into());
     rsx! {
-        div {class:"local-server",
+        div {
             div {class:"server-section-heading",h3 {{tr("Local server")}}span {class:"badge",role:"status",{tr(label)}}}
             div {class:"server-actions",
                 ActionButton {id:"local-server-start",disabled:busy||owned||external.is_some()||manager.is_none(),onclick:move|_|native::action(state,project,preferences_start.clone(),"start",start_manager.clone()),{tr("Start server")}}
                 ActionButton {id:"local-server-stop",disabled:!owned||process.phase==Phase::Stopping,onclick:move|_|native::action(state,project,preferences_stop.clone(),"stop",stop_manager.clone()),{tr("Stop server")}}
                 ActionButton {id:"local-server-restart",disabled:busy||!owned,onclick:move|_|native::action(state,project,preferences_restart.clone(),"restart",restart_manager.clone()),{tr("Restart server")}}
-                ActionButton {id:"use-local-server",disabled:busy||!can_connect,onclick:move|_|project.write().server_url=local_endpoint.clone(),{tr("Use local server")}}
             }
             if external.is_some()&&!owned {p {class:"form-help",{tr("This server was started outside this client. It can be used here; stop it from its owner.")}}}
             if owned {p {class:"form-help",{trf("Owned process: {0}", &[&process.pid.unwrap_or_default()])}}}
@@ -319,17 +372,47 @@ fn LocalControls(
             }
             if !ports_error().is_empty() {p {class:"error",role:"alert",{tr_text(ports_error())}}}
             FfmpegPathSetting {catalog,busy}
+            div {class:"access-permission-group",role:"group","aria-label":tr("Client modes"),
+                h4 {{tr("Client modes")}}
+                for mode in ClientMode::ALL {
+                    ActionButton {
+                        id:format!("local-mode-{mode:?}"),
+                        class:if preferences.client_modes.contains(&mode) {"access-permission selected"}else{"access-permission"},
+                        pressed:Some(preferences.client_modes.contains(&mode)),disabled:busy,
+                        onclick:move |_|{
+                            let mut prefs=catalog.peek().server_preferences();
+                            if !prefs.client_modes.remove(&mode) {prefs.client_modes.insert(mode);}
+                            catalog.write().set_server_preferences(prefs);
+                        },
+                        span {class:"access-check","aria-hidden":"true",if preferences.client_modes.contains(&mode) {"✓"}}
+                        {tr(mode.permission().label())}
+                    }
+                }
+                p {class:"form-help",{tr("Restart the local server to apply. Each participant also needs permission for the mode and its tools.")}}
+            }
             div {class:"server-preferences",
                 label {input {r#type:"checkbox",id:"server-allow-network",checked:preferences.allow_network,disabled:busy,
                     onkeydown:move|e|{if !busy && !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.allow_network= !prefs.allow_network;catalog.write().set_server_preferences(prefs);}},
                     oninput:move|e|{if !busy {let mut prefs=catalog.peek().server_preferences();prefs.allow_network=e.checked();catalog.write().set_server_preferences(prefs);}}
-                }span {{tr("Allow connections from other devices")}}}
+                }
+                    span {class:"server-check","aria-hidden":"true","data-checked":preferences.allow_network.to_string(),
+                        if preferences.allow_network {"✓"}
+                    }
+                    span {{tr("Allow connections from other devices")}}}
             }
             p {class:"form-help",{tr("Keep off for localhost only. Enable for network access; start or restart the server to apply.")}}
             if preferences.allow_network {p {class:"form-help",{trf("On another device, use this computer’s network IP and HTTP port {0}.", &[&preferences.http_port])}}}
             div {class:"server-preferences",
-                label {input {r#type:"checkbox",id:"server-auto-start",checked:preferences.start_with_client,onkeydown:move|e|{if !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.start_with_client= !prefs.start_with_client;catalog.write().set_server_preferences(prefs);}},oninput:move|e|{let mut prefs=catalog.peek().server_preferences();prefs.start_with_client=e.checked();catalog.write().set_server_preferences(prefs);}}span {{tr("Start local server with the desktop app")}}}
-                label {input {r#type:"checkbox",id:"server-keep-running",checked:preferences.keep_running_on_exit,onkeydown:move|e|{if !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.keep_running_on_exit= !prefs.keep_running_on_exit;if let Some(manager)=&keyboard_manager {manager.set_keep_running_on_exit(prefs.keep_running_on_exit);}catalog.write().set_server_preferences(prefs);}},oninput:move|e|{let mut prefs=catalog.peek().server_preferences();prefs.keep_running_on_exit=e.checked();if let Some(manager)=&manager {manager.set_keep_running_on_exit(prefs.keep_running_on_exit);}catalog.write().set_server_preferences(prefs);}}span {{tr("Keep local server running when the app closes")}}}
+                label {input {r#type:"checkbox",id:"server-auto-start",checked:preferences.start_with_client,onkeydown:move|e|{if !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.start_with_client= !prefs.start_with_client;catalog.write().set_server_preferences(prefs);}},oninput:move|e|{let mut prefs=catalog.peek().server_preferences();prefs.start_with_client=e.checked();catalog.write().set_server_preferences(prefs);}}
+                    span {class:"server-check","aria-hidden":"true","data-checked":preferences.start_with_client.to_string(),
+                        if preferences.start_with_client {"✓"}
+                    }
+                    span {{tr("Start local server with the desktop app")}}}
+                label {input {r#type:"checkbox",id:"server-keep-running",checked:preferences.keep_running_on_exit,onkeydown:move|e|{if !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.keep_running_on_exit= !prefs.keep_running_on_exit;if let Some(manager)=&keyboard_manager {manager.set_keep_running_on_exit(prefs.keep_running_on_exit);}catalog.write().set_server_preferences(prefs);}},oninput:move|e|{let mut prefs=catalog.peek().server_preferences();prefs.keep_running_on_exit=e.checked();if let Some(manager)=&manager {manager.set_keep_running_on_exit(prefs.keep_running_on_exit);}catalog.write().set_server_preferences(prefs);}}
+                    span {class:"server-check","aria-hidden":"true","data-checked":preferences.keep_running_on_exit.to_string(),
+                        if preferences.keep_running_on_exit {"✓"}
+                    }
+                    span {{tr("Keep local server running when the app closes")}}}
             }
             if let Some(error)=process.error && (state.error)().is_empty() {p {class:"error",role:"alert",{tr_text(error.to_string())}}}
             if process.forced_stop {p {class:"form-help",{tr("The last process needed forced termination.")}}}
@@ -373,7 +456,7 @@ fn FfmpegPathSetting(mut catalog: Signal<crate::workspaces::Catalog>, busy: bool
 }
 
 #[component]
-pub(crate) fn StartupLogs() -> Element {
+fn StartupLogs() -> Element {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let state = use_context::<ServerState>();

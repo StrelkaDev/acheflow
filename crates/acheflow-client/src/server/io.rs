@@ -155,6 +155,10 @@ pub(super) fn spawn(config: &LaunchConfig, instance: &str) -> Result<Child, Serv
         .arg("--rtmp-port")
         .arg(config.rtmp_port.to_string())
         .env("ACHEFLOW_DESKTOP_INSTANCE", instance)
+        .env(
+            "ACHEFLOW_CLIENT_MODES",
+            serde_json::to_string(&config.client_modes).map_err(|_| ServerError::InvalidConfig)?,
+        )
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

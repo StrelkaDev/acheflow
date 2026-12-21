@@ -205,7 +205,13 @@ pub(super) fn Choices(
     } else {
         Vec::new()
     };
-    let available = listing.read().clone();
+    let mut available = listing.read().clone();
+    if !crate::server_settings::client_mode_allowed(
+        acheflow_media_api::server::ClientMode::Moderation,
+    ) && let Some(list) = &mut available
+    {
+        list.moderation.clear();
+    }
     rsx! {
         div {class:"project-picker",
             if local {

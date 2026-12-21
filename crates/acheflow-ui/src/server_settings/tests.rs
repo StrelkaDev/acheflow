@@ -44,7 +44,13 @@ fn app() -> Element {
                     user_id: "fixture".into(),
                     id: "fixture".into(),
                     name: "Fixture".into(),
-                    permissions: [Permission::ServerLogsRead].into_iter().collect(),
+                    permissions: [
+                        Permission::ServerLogsRead,
+                        Permission::RelayMode,
+                        Permission::ModerationMode,
+                    ]
+                    .into_iter()
+                    .collect(),
                     expires_at_ms: u64::MAX,
                 },
             })
@@ -75,7 +81,12 @@ fn app() -> Element {
     harness.project.set(Some(project));
     harness.catalog.set(Some(catalog));
     let section = use_signal(|| "Servers");
+    let modes = ClientMode::ALL
+        .into_iter()
+        .filter(|mode| client_mode_allowed(*mode))
+        .collect::<Vec<_>>();
     rsx! {style {{include_str!("../dashboard.css")}}div {class:"content",
+        for mode in modes {span {"data-allowed-mode":format!("{mode:?}")}}
         crate::dashboard::Network {project,catalog,storage_status,section,status:"Local draft"}
         crate::dashboard::GeneralSettings {effects,project,catalog}
     }}
@@ -202,6 +213,24 @@ async fn settings_logs_open_with_keyboard_and_switch_between_client_and_server()
         ..Default::default()
     });
     settle(&mut doc);
+    let mut state = harness.state.get().unwrap();
+    let address = "127.0.0.1:12345".parse().unwrap();
+    state.info.set(Some(ServerInfo {
+        client_modes: Some([ClientMode::Live, ClientMode::Relay].into_iter().collect()),
+        protocol_version: 1,
+        version: "fixture".into(),
+        process_id: 1,
+        managed_instance: None,
+        desktop_attached: false,
+        http_address: address,
+        rtmp_address: address,
+    }));
+    settle(&mut doc);
+    assert!(exists(&doc, "[data-allowed-mode=Relay]"));
+    assert!(!exists(
+        &doc,
+        "[data-allowed-mode=Live], [data-allowed-mode=Moderation]"
+    ));
     focus(&mut doc, "#settings-logs");
     press(&mut doc, Key::Named(NamedKey::Enter), Code::Enter);
     for _ in 0..5 {
@@ -238,7 +267,7 @@ async fn settings_logs_open_with_keyboard_and_switch_between_client_and_server()
         &doc,
         "#diagnostic-log[aria-label='Server log entries']"
     ));
-    assert!(exists(&doc, ".startup-logs"));
+    assert!(!exists(&doc, ".startup-logs"));
     let text = doc
         .inner
         .borrow()
@@ -256,7 +285,7 @@ async fn settings_logs_open_with_keyboard_and_switch_between_client_and_server()
     click(&mut doc, "#settings-general");
     assert!(exists(&doc, "#settings-general[aria-pressed='true']"));
     assert!(!exists(&doc, "#diagnostic-log"));
-    assert!(exists(&doc, "#local-server-start"));
+    assert!(!exists(&doc, "#local-server-start"));
 }
 fn click(doc: &mut DioxusDocument, selector: &str) {
     let point = {
@@ -346,6 +375,7 @@ async fn server_panel_refreshes_encoder_inventory_when_the_selected_server_resta
         project.write().server_url = format!("http://{address}")
     });
     let info = |process_id| ServerInfo {
+        client_modes: None,
         protocol_version: 1,
         version: "test".into(),
         process_id,
@@ -368,7 +398,7 @@ async fn server_panel_refreshes_encoder_inventory_when_the_selected_server_resta
             .text_content()
             .contains(expected)
     };
-    assert!(exists(&doc, "#local-ffmpeg-path"));
+    assert!(!exists(&doc, "#local-ffmpeg-path"));
     for version in [1, 2] {
         if version == 2 {
             revision.store(2, Ordering::Relaxed);
@@ -405,9 +435,41 @@ async fn server_controls_follow_ownership_and_preferences_work_with_keyboard() {
         ..Default::default()
     });
     settle(&mut doc);
+    assert!(!exists(&doc, "#local-server-start"));
+    assert!(exists(&doc, ".server-settings #use-local-server"));
+    click(&mut doc, "#settings-local-server");
+    assert!(exists(&doc, ".local-server .startup-logs"));
+    assert!(exists(&doc, ".local-server #local-ffmpeg-path"));
+    click(&mut doc, "#local-mode-Live");
+    assert!(exists(&doc, "#local-mode-Live[aria-pressed=false]"));
+    assert_eq!(
+        harness
+            .catalog
+            .get()
+            .unwrap()
+            .read()
+            .server_preferences()
+            .client_modes,
+        [ClientMode::Relay, ClientMode::Moderation]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(
+        harness.project.get().unwrap().read().server_url,
+        "https://remote.example"
+    );
+    assert!(!exists(&doc, ".server-settings #local-server-start"));
     assert!(exists(&doc, "#local-server-start:not([disabled])"));
     assert!(exists(&doc, "#local-server-stop[disabled]"));
+    assert!(exists(
+        &doc,
+        "#server-allow-network + .server-check[data-checked=false]"
+    ));
     click(&mut doc, "#server-allow-network");
+    assert!(exists(
+        &doc,
+        "#server-allow-network + .server-check[data-checked=true]"
+    ));
     assert_eq!(
         serde_json::to_value(harness.catalog.get().unwrap().read().server_preferences()).unwrap()["allow_network"],
         true
@@ -482,6 +544,7 @@ async fn server_controls_follow_ownership_and_preferences_work_with_keyboard() {
         state.process.set(Status::default());
         state.busy.set(false);
         state.external.set(Some(ServerInfo {
+            client_modes: None,
             protocol_version: 1,
             version: "0.1.3".into(),
             process_id: 50,

@@ -24,6 +24,7 @@ pub struct WorkspaceRecord {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Preferences {
+    client_mode: acheflow_media_api::server::ClientMode,
     background_animation: bool,
     language: crate::localization::LanguagePreference,
     preview_fps: u32,
@@ -34,6 +35,7 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            client_mode: Default::default(),
             background_animation: true,
             language: Default::default(),
             preview_fps: crate::video_preview::DEFAULT_PREVIEW_FPS,
@@ -69,6 +71,12 @@ impl Default for Catalog {
 }
 
 impl Catalog {
+    pub(crate) fn client_mode(&self) -> acheflow_media_api::server::ClientMode {
+        self.preferences.client_mode
+    }
+    pub(crate) fn set_client_mode(&mut self, mode: acheflow_media_api::server::ClientMode) {
+        self.preferences.client_mode = mode;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn server_preferences(&self) -> crate::server_settings::ServerPreferences {
         self.preferences.server.clone()
@@ -683,7 +691,10 @@ mod preference_tests {
         let path =
             std::env::temp_dir().join(format!("af-server-preferences-{}.json", std::process::id()));
         let mut catalog = Catalog::default();
+        use acheflow_media_api::server::ClientMode;
+        catalog.set_client_mode(ClientMode::Moderation);
         let prefs = crate::server_settings::ServerPreferences {
+            client_modes: [ClientMode::Relay].into_iter().collect(),
             start_with_client: true,
             keep_running_on_exit: true,
             allow_network: true,
@@ -696,6 +707,7 @@ mod preference_tests {
         save_at(&path, &catalog).unwrap();
         let restored = load_at(&path).unwrap().unwrap();
         assert_eq!(restored.server_preferences(), prefs);
+        assert_eq!(restored.client_mode(), ClientMode::Moderation);
         let workspace = restored.current().json().unwrap();
         assert!(!workspace.contains("start_with_client"));
         assert!(!workspace.contains("keep_running_on_exit"));

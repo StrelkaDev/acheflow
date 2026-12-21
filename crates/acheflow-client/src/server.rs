@@ -24,6 +24,7 @@ pub struct LaunchConfig {
     pub http_port: u16,
     pub rtmp_port: u16,
     pub ffmpeg_path: Option<PathBuf>,
+    pub client_modes: acheflow_media_api::server::ClientModes,
     /// Opt in to HTTP/RTMP connections on all IPv4 interfaces.
     pub allow_network: bool,
     pub startup_timeout: Duration,
@@ -43,6 +44,9 @@ impl LaunchConfig {
             http_port: 21295,
             rtmp_port: 1935,
             ffmpeg_path: None,
+            client_modes: acheflow_media_api::server::ClientMode::ALL
+                .into_iter()
+                .collect(),
             allow_network: false,
             startup_timeout: Duration::from_secs(30),
         })

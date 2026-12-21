@@ -20,10 +20,10 @@ account. See [extension ownership](extensions.md#connect-chat-and-send).
   Administrators also see the coordinator, the registered servers, their roles
   and anchors. Recent discovery announcements indicate which servers were seen.
 - **Servers** has one card per server and holds the anchor settings, server
-  invitations and server configuration.
+  invitations, coordinator connection and server configuration.
 - **Devices** shows your current device and profile. Administrators can remove
-  devices connected to this server. Use this tab to join a coordinator or sign
-  in to a coordinator you already joined.
+  devices connected to this server. You can also sign in with this device
+  on a coordinator your server has already joined.
 - **Participants** creates invitations for other people and sets their device
   permissions.
 - **Synchronization** shows saved projects, project copies and workspace groups.
@@ -65,8 +65,23 @@ and linking never combines device permissions.
 
 To add someone else, open **Network → Participants** and use **Invite a participant**, choose a role and select
 **Create invitation**. This always creates a separate user, even if names match.
-Viewer, Chat, Scene operator, Operator and Administrator presets cover common
-needs. **Customize permissions** exposes individual grants when needed.
+Viewer and Scene operator open Live. Chat and Moderator open Moderation.
+Relay operator opens Relay. Operator and Administrator include all three modes.
+Under **Customize permissions**, select **Client modes** and the individual
+actions the participant needs. For example, grant Moderation and Read chat
+for read-only chat. Deleting messages also requires Delete chat messages and
+the corresponding platform rights.
+
+The client offers only modes enabled by the [server](local-server.md#desktop-settings)
+for which the device has both a mode grant and a usable section. With one
+available mode the client selects it automatically. If none are available,
+Network and Settings remain accessible. Mode grants control navigation.
+Server APIs still check each action independently.
+
+Existing devices and pending invitations retain the modes their previous
+permissions supported. The first server startup upgrades the access store
+to version 5. Update clients together with the server and keep a private
+backup of the access store before upgrading.
 Share the code privately. Open the server in a browser to see **Connect this
 device** and the language selector. Enter a device name and the code, then select
 **Connect device**. The browser then shows the pages and controls available to
@@ -124,7 +139,7 @@ full studio servers omit the workspace flag.
    participating server's role and select **Invite server**. Share the one-use
    code privately. It expires after ten minutes.
 2. On the participating server, sign in as the server owner. Open
-   **Network → Devices → Join a coordinator** and enter the coordinator's
+   **Network → Servers → Join a coordinator** and enter the coordinator's
    address, a name for this server and the server invitation code. Select
    **Join coordinator**. Use trusted HTTPS for a coordinator on another machine.
    Loopback HTTP accepts literal loopback IP addresses.

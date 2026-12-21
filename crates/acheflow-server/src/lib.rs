@@ -112,6 +112,12 @@ async fn serve(
     request: Option<acheflow_launcher::Request>,
     shutdown: Shutdown,
 ) -> Result<(), Box<dyn Error>> {
+    use acheflow_media_api::server::{ClientMode, ClientModes};
+    let client_modes: ClientModes = match std::env::var("ACHEFLOW_CLIENT_MODES") {
+        Ok(value) => serde_json::from_str(&value)?,
+        Err(std::env::VarError::NotPresent) => ClientMode::ALL.into_iter().collect(),
+        Err(error) => return Err(error.into()),
+    };
     let infrastructure_only = args.infrastructure_only;
     if infrastructure_only && request.is_some() {
         return Err("Native activation is unavailable in infrastructure mode.".into());
@@ -143,6 +149,7 @@ async fn serve(
                 "/api/server/info",
                 get({
                     let info = acheflow_media_api::server::ServerInfo {
+                        client_modes: Some(client_modes),
                         protocol_version: acheflow_media_api::server::SERVER_PROTOCOL_VERSION,
                         version: env!("CARGO_PKG_VERSION").into(),
                         process_id: std::process::id(),

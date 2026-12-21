@@ -65,7 +65,7 @@ cargo run -p acheflow --release --locked
 ```
 
 The desktop starts its configured local server if the selected local workspace
-needs one. Network / Servers shows readiness, endpoint, ports, logs and ownership.
+needs one. Settings / Local server shows readiness, endpoint, ports, logs and ownership.
 Default ports are HTTP 21295 and RTMP 1935. Choose unused ports there if needed.
 Stop/Restart controls only this client's child. A compatible independently started
 server remains external. A workspace targeting a remote server stays remote.

@@ -156,7 +156,6 @@ pub(crate) fn LogsPanel(project: Signal<crate::project::Workspace>) -> Element {
             pre {id:"diagnostic-log",class:"diagnostic-log",tabindex:"0","aria-label":trf("{0} log entries", &[&tr(source_label)]),
                 if text.is_empty(){if filter().is_empty(){{tr("No log entries yet.")}}else{{tr("No entries match this search.")}}}else{"{text}"}
             }
-            if source_label=="Server" || !server_allowed(){crate::server_settings::StartupLogs {}}
         }
     }}
 }

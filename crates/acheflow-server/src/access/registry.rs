@@ -73,6 +73,43 @@ fn migrate_permissions(permissions: &mut BTreeSet<Permission>) {
     }
 }
 
+// Preserve access to usable pages without adding any operational capability.
+fn migrate_mode_permissions(grants: &mut BTreeSet<Permission>) {
+    use Permission as P;
+    if [
+        P::StudioView,
+        P::ChatRead,
+        P::ChatSend,
+        P::InteractiveView,
+        P::InteractiveManage,
+        P::ScenesManage,
+        P::MediaManage,
+    ]
+    .iter()
+    .any(|p| grants.contains(p))
+    {
+        grants.insert(P::LiveMode);
+    }
+    if grants.contains(&P::StudioView) || grants.contains(&P::RelayManage) {
+        grants.insert(P::RelayMode);
+    }
+    if [
+        P::StudioView,
+        P::ChatRead,
+        P::ChatSend,
+        P::InteractiveView,
+        P::InteractiveManage,
+        P::TeamChatRead,
+        P::TeamChatSend,
+        P::AccessManage,
+    ]
+    .iter()
+    .any(|p| grants.contains(p))
+    {
+        grants.insert(P::ModerationMode);
+    }
+}
+
 // No Debug: owner authority and hashed credentials never enter diagnostics.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -240,7 +277,7 @@ impl Registry {
                 }
                 let bytes = std::fs::read(&path).map_err(|_| unavailable())?;
                 let mut disk: Disk = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-                if !matches!(disk.version, 1..=4)
+                if !matches!(disk.version, 1..=5)
                     || !hexadecimal(&disk.server_id, 32)
                     || !hexadecimal(&disk.owner_key, 64)
                     || disk.devices.len() > 128
@@ -281,7 +318,7 @@ impl Registry {
                     }
                     disk.version = 3;
                 }
-                if disk.version < 4 {
+                if disk.version < 5 {
                     for permissions in disk
                         .devices
                         .iter_mut()
@@ -292,9 +329,12 @@ impl Registry {
                                 .map(|invite| &mut invite.permissions),
                         )
                     {
-                        migrate_permissions(permissions);
+                        if disk.version < 4 {
+                            migrate_permissions(permissions);
+                        }
+                        migrate_mode_permissions(permissions);
                     }
-                    disk.version = 4;
+                    disk.version = 5;
                 }
                 let new_quorum_key = disk.quorum_signing_key.is_none();
                 if new_quorum_key {
@@ -319,7 +359,7 @@ impl Registry {
                     name: "Server owner".into(),
                 };
                 let disk = Disk {
-                    version: 4,
+                    version: 5,
                     owner_user: user.id.clone(),
                     users: vec![user],
                     server_id: random(16)?,

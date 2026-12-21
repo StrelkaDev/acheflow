@@ -112,7 +112,7 @@ fn ModerationBody(selected: &'static str, children: Element) -> Element {
         div {class:"moderation-body",
             div {class:"live-pages",
                 main {class:"tab-scroll active",
-                    div {class:"live-content", {children}}
+                    div {class:if selected == "Preview" {"live-content moderation-preview-page"} else {"live-content"}, {children}}
                 }
             }
             crate::dashboard::BroadcastChat {docked}
@@ -183,7 +183,7 @@ fn LivePreviewTargets(targets: Vec<(String, String, String)>) -> Element {
                 if let Some((_, _, path)) = active {
                     crate::video_preview::VideoPreview {
                         key:"{path}",url:path.clone(),
-                        class:"studio-source-image separate-source-image",fit:true,
+                        fit:true,
                     }
                 } else {
                     p {class:"moderation-preview-empty form-help",role:"status",{tr("No active Live video sources.")}}
@@ -191,4 +191,54 @@ fn LivePreviewTargets(targets: Vec<(String, String, String)>) -> Element {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn preview_uses_space_left_after_controls() {
+    use blitz_dom::DocumentConfig;
+    use dioxus_native::DioxusDocument;
+
+    fn fixture() -> Element {
+        rsx! {
+            style {{include_str!("dashboard.css")}}
+            div {style:"width:500px; height:600px;",
+                div {class:"live-content moderation-preview-page",style:"padding:0;",
+                    div {style:"height:80px;"}
+                    section {class:"panel moderation-preview",
+                        div {class:"video-preview-wrapper",
+                            object {class:"live-preview"}
+                        }
+                    }
+                }
+                div {class:"live-content moderation-preview-page",style:"padding:0;",
+                    div {class:"relay-monitor single-preview",
+                        section {class:"panel relay-monitor-preview",
+                            div {class:"padded",style:"padding:10px;",
+                                div {class:"platform-preview",
+                                    div {class:"platform-preview-frame"}
+                                    a {style:"height:20px;","Player"}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+    doc.initial_build();
+    let mut inner = doc.inner.borrow_mut();
+    inner.resolve(0.);
+    let size = |selector| {
+        let id = inner.query_selector(selector).unwrap().unwrap();
+        inner.get_node(id).unwrap().final_layout().size
+    };
+    let panel = size(".moderation-preview");
+    assert_eq!(size(".live-preview").height, panel.height - 2.);
+    assert_eq!(
+        size(".platform-preview-frame").height,
+        600. - 2. - 20. - 36.
+    );
+    assert_eq!(panel.height, 520.);
 }

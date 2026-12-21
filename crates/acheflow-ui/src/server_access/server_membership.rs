@@ -126,25 +126,8 @@ fn NetworkContent(
     onchanged: Callback<()>,
     ondevices: Callback<()>,
 ) -> Element {
-    if section == "Participants" {
+    if matches!(section, "Participants" | "Devices") {
         return rsx! {};
-    }
-    if section == "Devices" {
-        return rsx! {
-            if stale {
-                p {class:"access-error", role:"alert", {tr("Cannot refresh the server list.")}}
-            } else if current.can_connect {
-                section {class:"access-card access-servers-card network-card",
-                    JoinCoordinator {
-                        key:"{endpoint}",
-                        url:format!("{endpoint}/connection"),
-                        saved_coordinator:current.coordinator_url,
-                        state:current.state,
-                        onchanged,
-                    }
-                }
-            }
-        };
     }
 
     let roster = current.roster.as_ref();
@@ -187,12 +170,6 @@ fn NetworkContent(
                 if !stale && coordinator.is_some() && coordinator_manager.is_none() && !writable_directory {
                     div {class:"network-card-action",
                         p {class:"form-help", {tr("Sign in to the coordinator in Devices to manage this server directory.")}}
-                        ActionButton {onclick:move |_|ondevices.call(()),{tr("Open Devices")}}
-                    }
-                }
-                if !stale && current.can_connect {
-                    div {class:"network-card-action",
-                        p {class:"form-help", {tr("To connect this server to another network, open Devices.")}}
                         ActionButton {onclick:move |_|ondevices.call(()),{tr("Open Devices")}}
                     }
                 }
@@ -242,6 +219,17 @@ fn NetworkContent(
             }
             if !stale && (section=="Overview" || section=="Synchronization") && !current.message_support.is_empty() {
                 SupportedMessages {local_id, roster:current.roster, nodes:current.message_support}
+            }
+        }
+        if section=="Servers" && !stale && current.can_connect {
+            section {class:"access-card access-servers-card network-card",
+                JoinCoordinator {
+                    key:"{endpoint}",
+                    url:format!("{endpoint}/connection"),
+                    saved_coordinator:current.coordinator_url,
+                    state:current.state,
+                    onchanged,
+                }
             }
         }
     }
@@ -713,32 +701,38 @@ fn JoinCoordinator(
     };
 
     rsx! {
-        div {class:"access-connect-form",
-            h3 {{tr("Join a coordinator")}}
-            p {class:"access-footnote", {tr("On the coordinator, open Network → Servers, choose a role and select Invite server. Enter the coordinator address, a name for this server and the one-time server invitation code below.")}}
-            label {class:"field", span {{tr("Coordinator address")}}
-                input {r#type:"url", maxlength:512, value:coordinator(), readonly:state == State::Pending,
-                    disabled:busy(), oninput:move |event|coordinator.set(event.value())}
+        div {class:"access-connect-form coordinator-join",
+            div {class:"access-card-heading",
+                h3 {{tr("Join a coordinator")}}
+                p {class:"access-footnote", {tr("On the coordinator, open Network → Servers, choose a role and select Invite server. Enter the coordinator address, a name for this server and the one-time server invitation code below.")}}
             }
-            label {class:"field", span {{tr("Server name")}}
-                input {r#type:"text", maxlength:80, value:name(), disabled:busy(),
-                    oninput:move |event|name.set(event.value())}
-            }
-            label {class:"field", span {{tr("One-time server invitation code")}}
-                input {r#type:"password", maxlength:36, autocomplete:"off", value:code(), disabled:busy(),
-                    oninput:move |event|code.set(event.value())}
+            div {class:"coordinator-fields",
+                label {class:"field", span {{tr("Coordinator address")}}
+                    input {r#type:"url", maxlength:512, value:coordinator(), readonly:state == State::Pending,
+                        disabled:busy(), oninput:move |event|coordinator.set(event.value())}
+                }
+                label {class:"field", span {{tr("Server name")}}
+                    input {r#type:"text", maxlength:80, value:name(), disabled:busy(),
+                        oninput:move |event|name.set(event.value())}
+                }
+                label {class:"field", span {{tr("One-time server invitation code")}}
+                    input {r#type:"password", maxlength:36, autocomplete:"off", value:code(), disabled:busy(),
+                        oninput:move |event|code.set(event.value())}
+                }
             }
             if !error.read().is_empty() {
                 p {class:"access-error", role:"alert", {tr_text(error())}}
             }
-            ActionButton {
-                class:"primary",
-                disabled:busy() || coordinator.read().trim().is_empty() || name.read().trim().is_empty() || code.read().trim().is_empty(),
-                onclick:submit, {tr("Join coordinator")}
-            }
-            if matches!(state, State::Pending | State::Revoked) {
-                ActionButton {class:"access-text-button", disabled:busy(), onclick:clear,
-                    {tr("Clear saved connection")}
+            div {class:"coordinator-actions",
+                ActionButton {
+                    class:"primary",
+                    disabled:busy() || coordinator.read().trim().is_empty() || name.read().trim().is_empty() || code.read().trim().is_empty(),
+                    onclick:submit, {tr("Join coordinator")}
+                }
+                if matches!(state, State::Pending | State::Revoked) {
+                    ActionButton {class:"access-text-button", disabled:busy(), onclick:clear,
+                        {tr("Clear saved connection")}
+                    }
                 }
             }
         }

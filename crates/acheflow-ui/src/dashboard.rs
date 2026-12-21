@@ -6,24 +6,24 @@ use crate::{
     sparks::SparksWidget,
     workspaces::{WorkspaceSwitcher, Workspaces, use_workspaces},
 };
-use acheflow_media_api::access::Permission as P;
+use acheflow_media_api::{access::Permission as P, server::ClientMode as BroadcastMode};
 use base64::Engine;
 use dioxus_native::{CustomWidgetAttr, prelude::*};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROJECT_REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BroadcastMode {
-    Live,
-    Relay,
-    Moderation,
+trait ModeNavigation {
+    fn allowed(self) -> bool;
+    fn page(self) -> &'static str;
+    fn visible_page(self, requested: &'static str) -> &'static str;
 }
 
-impl BroadcastMode {
-    const ALL: [Self; 3] = [Self::Live, Self::Relay, Self::Moderation];
-
+impl ModeNavigation for BroadcastMode {
     fn allowed(self) -> bool {
+        if !crate::server_settings::client_mode_allowed(self) {
+            return false;
+        }
         match self {
             Self::Live => crate::live::SECTIONS
                 .iter()
@@ -41,20 +41,24 @@ impl BroadcastMode {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Live => "Live mode",
-            Self::Relay => "Relay mode",
-            Self::Moderation => "Moderation",
-        }
-    }
-
     fn visible_page(self, requested: &'static str) -> &'static str {
         match requested {
             "Live" | "Relay" | "Moderation" => self.page(),
             _ => requested,
         }
     }
+}
+
+fn selected_mode(preferred: BroadcastMode, active: Option<BroadcastMode>) -> BroadcastMode {
+    if preferred == BroadcastMode::Moderation && preferred.allowed() {
+        return preferred;
+    }
+    active
+        .filter(|mode| mode.allowed())
+        .or_else(|| preferred.allowed().then_some(preferred))
+        .or_else(|| BroadcastMode::ALL.into_iter().find(|mode| mode.allowed()))
+        // The sidebar and page list both omit inaccessible pages.
+        .unwrap_or(preferred)
 }
 
 pub fn dashboard() -> Element {
@@ -140,13 +144,12 @@ pub(crate) fn DashboardShell(
         )
     });
     let backend = use_signal(|| "Starting GPU...".to_owned());
-    let mut page = use_signal(|| "Overview");
+    let mut page = use_signal(|| catalog.peek().client_mode().page());
     let mut network_section = use_signal(|| "Overview");
     let monitor_tab = use_signal(|| true);
     let indicator_telemetry = use_signal(|| false);
     use_context_provider(|| crate::scene_preview::IndicatorTelemetry(indicator_telemetry));
     let relay_tab = use_signal(|| RelayTab::Settings);
-    let mut preferred_mode = use_signal(|| BroadcastMode::Live);
     let telemetry_interval = use_memo(move || match page() {
         "Overview" => Some(250),
         "Relay" if relay_tab() == RelayTab::Settings => Some(250),
@@ -191,16 +194,15 @@ pub(crate) fn DashboardShell(
             None
         }
     });
-    let preferred = preferred_mode();
-    let mode = if preferred == BroadcastMode::Moderation && preferred.allowed() {
-        preferred
-    } else {
-        active_mode()
-            .filter(|mode| mode.allowed())
-            .or_else(|| preferred.allowed().then_some(preferred))
-            .or_else(|| BroadcastMode::ALL.into_iter().find(|mode| mode.allowed()))
-            .unwrap_or(BroadcastMode::Live)
-    };
+    let effective_mode =
+        use_memo(move || selected_mode(catalog.read().client_mode(), active_mode()));
+    let mode = effective_mode();
+    use_effect(move || {
+        let visible = effective_mode().visible_page(page());
+        if visible != *page.peek() {
+            page.set(visible);
+        }
+    });
     let requested = mode.visible_page(page());
     let current_page = if page_allowed(requested) {
         requested
@@ -218,22 +220,8 @@ pub(crate) fn DashboardShell(
     let media_mode = active_mode().map_or("Idle", BroadcastMode::page);
     use_effect(move || {
         if moderation_target().is_some() {
-            preferred_mode.set(BroadcastMode::Moderation);
+            catalog.write().set_client_mode(BroadcastMode::Moderation);
             page.set("Moderation");
-        }
-    });
-    use_effect(move || {
-        if let Some(active) = active_mode()
-            && preferred_mode() != BroadcastMode::Moderation
-        {
-            if *preferred_mode.peek() != active {
-                preferred_mode.set(active);
-            }
-            let requested = *page.peek();
-            let visible = active.visible_page(requested);
-            if requested != visible {
-                page.set(visible);
-            }
         }
     });
     crate::audio_monitor::provide(project, catalog);
@@ -262,11 +250,11 @@ pub(crate) fn DashboardShell(
                 div {class:"sidebar-workspaces",WorkspaceSwitcher {project,open:workspace_open}}
                 SidebarNavigation {mode,active:active_mode(),current_page,
                     onchange:move|next:BroadcastMode|{
-                        if next==BroadcastMode::Moderation || active_mode.peek().is_none_or(|active| active==next) {
+                        if next.allowed() && (next==BroadcastMode::Moderation || active_mode.peek().is_none_or(|active| active==next)) {
                             if next != BroadcastMode::Moderation {
                                 moderation_target.set(None);
                             }
-                            preferred_mode.set(next);
+                            catalog.write().set_client_mode(next);
                             page.set(next.page());
                         }
                     },
@@ -328,7 +316,12 @@ fn SidebarNavigation(
     let options = BroadcastMode::ALL
         .into_iter()
         .filter(|option| option.allowed())
-        .map(|option| (option.page().to_owned(), tr(option.label()).to_owned()))
+        .map(|option| {
+            (
+                option.page().to_owned(),
+                tr(option.permission().label()).to_owned(),
+            )
+        })
         .collect::<Vec<_>>();
     let disabled_options = active.map_or_else(Vec::new, |active| {
         BroadcastMode::ALL
@@ -338,6 +331,9 @@ fn SidebarNavigation(
             .collect()
     });
     rsx! {
+        if options.is_empty() {
+            p {class:"form-help",{tr("No client mode is available. Check the server settings and participant permissions.")}}
+        }
         if options.len() > 1 {div {class:"sidebar-mode",
             crate::extension_panel::KeyedPanelSelect {
                 label:tr("Broadcast mode"),value:mode.page().to_owned(),options,disabled_options,
@@ -429,7 +425,8 @@ pub(crate) fn Network(
     let session = access.session.read();
     let connected = session.is_some();
     let admin = crate::server_access::allows(P::AccessManage);
-    let can_configure = crate::media::encoders_visible()
+    let can_configure = crate::media::can_choose_server()
+        || crate::media::encoders_visible()
         || crate::server_access::section_allowed(&[
             P::ServerConfigure,
             P::ExtensionsConfigure,
@@ -530,11 +527,14 @@ pub(crate) fn GeneralSettings(
         div {class:"page-heading",div {h1 {{tr("Settings")}}p {{tr("Desktop behavior and appearance.")}}}}
         nav {class:"settings-tabs","aria-label":tr("Settings sections"),
             crate::diagnostics::TabButton {id:"settings-general",selected:current=="General",label:tr("General"),onclick:move |_|section.set("General")}
+            if cfg!(not(target_arch = "wasm32")) {
+                crate::diagnostics::TabButton {id:"settings-local-server",selected:current=="Local server",label:tr("Local server"),onclick:move |_|section.set("Local server")}
+            }
             if show_logs {crate::diagnostics::TabButton {id:"settings-logs",selected:current=="Logs",label:tr("Logs"),onclick:move |_|section.set("Logs")}}
         }
         div {class:"general-settings","aria-hidden":(current!="General").to_string(),
         crate::localization::LanguageSettings {catalog}
-        if visible && current=="General" && (!crate::server_access::hosted_interface() || crate::server_access::allows_all(&P::AUDIO_MONITORING)) {crate::audio_monitor::OutputSettings {}}
+        if visible && current=="General" && (crate::server_access::local_draft() || crate::server_access::allows_all(&P::AUDIO_MONITORING)) {crate::audio_monitor::OutputSettings {}}
         section {class:"panel",
             div {class:"panel-heading",h2 {{tr("Appearance")}}}
             div {class:"padded settings-row",
@@ -550,6 +550,7 @@ pub(crate) fn GeneralSettings(
             }
         }
         }
+        if current=="Local server" {crate::server_settings::LocalSettings {project,catalog}}
         if current=="Logs" {crate::diagnostics::LogsPanel {project}}
     }
 }
@@ -781,7 +782,7 @@ mod mode_navigation_tests {
         });
         crate::localization::provide(catalog);
         rsx! {DashboardGate {project,catalog,language:"en",
-            SidebarNavigation {mode:BroadcastMode::Live,active:None,current_page:"Live",
+            SidebarNavigation {mode:selected_mode(BroadcastMode::Live, None),active:None,current_page:"Live",
                 onchange:move |_|{},onnavigate:move |_|{}}
             for name in crate::live::SECTIONS.into_iter().filter(|name|crate::live::section_allowed(name)) {
                 span {"data-available-live-section":name}
@@ -820,6 +821,8 @@ mod mode_navigation_tests {
         };
         let mut session = harness.get().unwrap();
         session.set(Some(session_with(&[
+            P::LiveMode,
+            P::ModerationMode,
             P::StudioView,
             P::ChatRead,
             P::InteractiveView,
@@ -843,6 +846,26 @@ mod mode_navigation_tests {
                 &format!("[data-available-live-section='{name}']")
             ));
         }
+
+        session.set(Some(session_with(&[
+            P::ModerationMode,
+            P::ChatRead,
+            P::ChatDelete,
+        ])));
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-section=Moderation]"));
+        assert!(!exists(
+            &doc,
+            "[data-section=Live], [data-section=Relay], .sidebar-mode"
+        ));
+
+        session.set(Some(session_with(&[P::RelayMode, P::RelayManage])));
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-section=Relay]"));
+        assert!(!exists(
+            &doc,
+            "[data-section=Live], [data-section=Moderation], .sidebar-mode"
+        ));
 
         session.set(Some(session_with(&[P::ChatRead, P::ChatDelete])));
         settle(&mut doc);
@@ -868,11 +891,7 @@ mod mode_navigation_tests {
         let mut preferred = use_signal(|| BroadcastMode::Live);
         let mut page = use_signal(|| "Live");
         control.set(Some(active));
-        let mode = if preferred() == BroadcastMode::Moderation {
-            preferred()
-        } else {
-            active().unwrap_or(preferred())
-        };
+        let mode = selected_mode(preferred(), active());
         rsx! {
             SidebarNavigation {mode,active:active(),current_page:mode.visible_page(page()),
                 onchange:move|next:BroadcastMode|{preferred.set(next);page.set(next.page());},
@@ -907,6 +926,11 @@ mod mode_navigation_tests {
         settle(&mut doc);
         assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
         assert!(!exists(&doc, "[data-section=Relay]"));
+        active.set(None);
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-section=Relay][aria-current=page]"));
+        active.set(Some(BroadcastMode::Live));
+        settle(&mut doc);
         activate(&mut doc, MODE);
         assert!(exists(&doc, &format!("{RELAY}[disabled]")));
         assert!(!exists(&doc, &format!("{MODERATION}[disabled]")));
