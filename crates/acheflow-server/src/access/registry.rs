@@ -89,6 +89,8 @@ struct StoredInvite {
     expires_at_ms: u64,
     #[serde(default)]
     target_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    participant_name: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -377,13 +379,29 @@ impl Registry {
             .find(|d| bool::from(d.token_hash.as_bytes().ct_eq(digest.as_bytes())))?;
         inner.disk.session(&device.device.id, now)
     }
+    #[cfg(test)]
     pub fn invite(
         &self,
         actor: &Session,
         permissions: BTreeSet<Permission>,
         now: u64,
     ) -> Result<Invitation> {
-        self.create_invite(actor, permissions, false, now)
+        self.participant_invite(actor, permissions, None, now)
+    }
+    pub fn participant_invite(
+        &self,
+        actor: &Session,
+        permissions: BTreeSet<Permission>,
+        participant_name: Option<String>,
+        now: u64,
+    ) -> Result<Invitation> {
+        if participant_name
+            .as_deref()
+            .is_some_and(|name| !users::valid_name(name))
+        {
+            return Err(Error(400, "Enter a name of at most 80 bytes."));
+        }
+        self.create_invite(actor, permissions, false, participant_name, now)
     }
     pub fn link_invite(
         &self,
@@ -391,13 +409,14 @@ impl Registry {
         permissions: BTreeSet<Permission>,
         now: u64,
     ) -> Result<Invitation> {
-        self.create_invite(actor, permissions, true, now)
+        self.create_invite(actor, permissions, true, None, now)
     }
     fn create_invite(
         &self,
         actor: &Session,
         permissions: BTreeSet<Permission>,
         link: bool,
+        participant_name: Option<String>,
         now: u64,
     ) -> Result<Invitation> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
@@ -419,6 +438,7 @@ impl Registry {
         next.invitations.push(StoredInvite {
             token_hash: hash(&code),
             permissions,
+            participant_name,
             target_user: link.then_some(actor.user.id),
             issuer: actor.device.id,
             expires_at_ms,
@@ -436,28 +456,13 @@ impl Registry {
         mut next: Disk,
         name: &str,
         permissions: BTreeSet<Permission>,
-        target_user: Option<String>,
+        user_id: String,
         now: u64,
     ) -> Result<PairResponse> {
         next.devices.retain(|d| d.device.expires_at_ms > now);
         if next.devices.len() >= 128 {
             return Err(Error(409, "Device limit reached."));
         }
-        let user_id = match target_user {
-            Some(id) => id,
-            None => {
-                if next.users.len() >= 1024 {
-                    return Err(Error(409, "User limit reached."));
-                }
-                let user = User {
-                    id: random(16)?,
-                    name: name.trim().into(),
-                };
-                let id = user.id.clone();
-                next.users.push(user);
-                id
-            }
-        };
         let token = random(32)?;
         let device = Device {
             user_id,
@@ -483,10 +488,11 @@ impl Registry {
         inner.pair_attempt(peer, name, now)?;
         let mut next = inner.disk.clone();
         let owner = bool::from(code.as_bytes().ct_eq(next.owner_key.as_bytes()));
-        let (permissions, target_user) = if owner {
+        let (permissions, target_user, participant_name) = if owner {
             (
                 Permission::ALL.into_iter().collect(),
                 Some(next.owner_user.clone()),
+                None,
             )
         } else {
             if !hexadecimal(code, 32) {
@@ -514,20 +520,54 @@ impl Registry {
             {
                 return Err(forbidden());
             }
-            (invite.permissions, invite.target_user)
+            (
+                invite.permissions,
+                invite.target_user,
+                invite.participant_name,
+            )
         };
-        self.save_device(&mut inner, next, name, permissions, target_user, now)
+        let user_id = match target_user {
+            Some(id) => id,
+            None => {
+                if next.users.len() >= 1024 {
+                    return Err(Error(409, "User limit reached."));
+                }
+                let user = User {
+                    id: random(16)?,
+                    name: participant_name.as_deref().unwrap_or(name).trim().into(),
+                };
+                let id = user.id.clone();
+                next.users.push(user);
+                id
+            }
+        };
+        self.save_device(&mut inner, next, name, permissions, user_id, now)
     }
-    pub fn devices(&self, actor: &Session, now: u64) -> Result<Vec<Device>> {
+    pub fn devices(
+        &self,
+        actor: &Session,
+        now: u64,
+    ) -> Result<acheflow_media_api::access::Devices> {
         let inner = self.inner.lock().map_err(|_| unavailable())?;
         inner.disk.administrator(actor, now)?;
-        Ok(inner
+        let devices: Vec<_> = inner
             .disk
             .devices
             .iter()
             .filter(|d| d.device.expires_at_ms > now)
             .map(|d| d.device.clone())
-            .collect())
+            .collect();
+        let participant_names = inner
+            .disk
+            .users
+            .iter()
+            .filter(|user| devices.iter().any(|device| device.user_id == user.id))
+            .map(|user| (user.id.clone(), user.name.clone()))
+            .collect();
+        Ok(acheflow_media_api::access::Devices {
+            devices,
+            participant_names,
+        })
     }
     pub fn revoke(&self, actor: &Session, id: &str, now: u64) -> Result<()> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;

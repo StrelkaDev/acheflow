@@ -462,46 +462,52 @@ pub(crate) fn Network(
                 }
             }
         }
-        if current=="Overview" {
-            section {class:"access-card network-card network-summary-card",
-                div {class:"access-card-heading",h3 {{tr("Current connection")}}}
-                div {class:"network-connection",
-                    article {class:"network-node",
-                        h4 {{tr("This device")}}
-                        if let Some(session) = session.as_ref() {p {"{session.device.name}"}}
-                        span {class:"badge",role:"status",{tr(if connected {"Device connected"} else {"Device not connected"})}}
-                    }
-                    span {class:"network-connection-line","aria-hidden":"true"}
-                    article {class:"network-node",
-                        h4 {{tr("Workspace server")}}
-                        if !address.is_empty() {p {"{address}"}}
-                        span {class:"badge",role:"status",{tr(availability)}}
-                        span {class:"badge",role:"status",{tr(if infrastructure_only {"Infrastructure-only server"} else {status})}}
-                    }
-                }
-                if !connected {
-                    div {class:"network-card-action",
-                        crate::server_settings::ActionButton {onclick:move |_|section.set("Devices"),{tr("Open Devices")}}
-                    }
-                }
-            }
-        }
         if connected || current=="Devices" {
             crate::server_access::Panel {project,section:current}
         }
-        if admin && let (Some(session), Ok(endpoint)) = (
-            session.as_ref(), crate::media::server_url(&project.read(), "/api/server-membership"),
-        ) {
-            crate::server_access::NetworkMembership {
-                key:"{endpoint}/{session.server_id}/{session.device.id}",
-                endpoint, section:current, ondevices:move |_|section.set("Devices"),
+        // Mount the selected pane as a unit. Dioxus can otherwise try to place
+        // new controls relative to a sibling removed in the same update.
+        for pane in [current] {
+            div {key:"{pane}",
+                if current=="Overview" {
+                    section {class:"access-card network-card network-summary-card",
+                        div {class:"access-card-heading",h3 {{tr("Current connection")}}}
+                        div {class:"network-connection",
+                            article {class:"network-node",
+                                h4 {{tr("This device")}}
+                                if let Some(session) = session.as_ref() {p {"{session.device.name} ({session.user.name})"}}
+                                span {class:"badge",role:"status",{tr(if connected {"Device connected"} else {"Device not connected"})}}
+                            }
+                            span {class:"network-connection-line","aria-hidden":"true"}
+                            article {class:"network-node",
+                                h4 {{tr("Workspace server")}}
+                                if !address.is_empty() {p {"{address}"}}
+                                span {class:"badge",role:"status",{tr(availability)}}
+                                span {class:"badge",role:"status",{tr(if infrastructure_only {"Infrastructure-only server"} else {status})}}
+                            }
+                        }
+                        if !connected {
+                            div {class:"network-card-action",
+                                crate::server_settings::ActionButton {onclick:move |_|section.set("Devices"),{tr("Open Devices")}}
+                            }
+                        }
+                    }
+                }
+                if admin && let (Some(session), Ok(endpoint)) = (
+                    session.as_ref(), crate::media::server_url(&project.read(), "/api/server-membership"),
+                ) {
+                    crate::server_access::NetworkMembership {
+                        key:"{endpoint}/{session.server_id}/{session.device.id}",
+                        endpoint, section:current, ondevices:move |_|section.set("Devices"),
+                    }
+                }
+                if current=="Servers" && can_configure {
+                    if !connected {
+                        p {class:"form-help",{tr("Your own local server connects automatically. For a remote server, enter its HTTPS address, then open Devices to pair.")}}
+                    }
+                    crate::server_settings::ServerSettings {project,catalog,storage_status}
+                }
             }
-        }
-        if current=="Servers" && can_configure {
-            if !connected {
-                p {class:"form-help",{tr("Your own local server connects automatically. For a remote server, enter its HTTPS address, then open Devices to pair.")}}
-            }
-            crate::server_settings::ServerSettings {project,catalog,storage_status}
         }
     }
 }

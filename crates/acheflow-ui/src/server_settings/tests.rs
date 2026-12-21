@@ -141,6 +141,15 @@ async fn device_access_opens_from_its_own_tab_with_keyboard_and_masks_invitation
     });
     settle(&mut doc);
     assert!(!exists(&doc, ".access-connect-card"));
+    for _ in 0..2 {
+        focus(&mut doc, "#network-overview");
+        press(&mut doc, Key::Named(NamedKey::Enter), Code::Enter);
+        assert!(exists(&doc, ".network-summary-card"));
+        focus(&mut doc, "#network-servers");
+        press(&mut doc, Key::Named(NamedKey::Enter), Code::Enter);
+        assert!(exists(&doc, ".server-settings"));
+        assert!(!exists(&doc, ".network-summary-card"));
+    }
     focus(&mut doc, "#network-devices");
     press(&mut doc, Key::Named(NamedKey::Enter), Code::Enter);
     assert!(exists(&doc, ".access-connect-card"));

@@ -542,6 +542,8 @@ pub(crate) fn Panel(
     let mut copied = use_signal(|| false);
     let mut show_code = use_signal(|| false);
     let mut advanced = use_signal(|| false);
+    let mut participant = use_signal(String::new);
+    let mut participant_names = use_signal(std::collections::BTreeMap::<String, String>::new);
     let mut devices = use_signal(Vec::<Device>::new);
     let mut grants = use_signal(|| Role::Viewer.grants());
     let endpoint = use_memo(move || crate::media::server_url(&project.read(), "/api/access"));
@@ -565,6 +567,7 @@ pub(crate) fn Panel(
                 .copied()
                 .collect(),
         );
+        participant.set(String::new());
         invitation.set(None);
         code.set(String::new());
         error.set(String::new());
@@ -589,6 +592,7 @@ pub(crate) fn Panel(
             };
             loop {
                 if let Ok(result) = get::<Devices>(&format!("{target}/devices")).await {
+                    participant_names.set(result.participant_names);
                     devices.set(result.devices);
                 }
                 crate::scene_preview::pause(5000).await;
@@ -687,6 +691,10 @@ pub(crate) fn Panel(
         }
         let target = endpoint();
         let actor = identity();
+        let participant_name = participant.peek().trim().to_owned();
+        if !valid_participant_name(&participant_name) {
+            return;
+        }
         let selected = grants.peek().clone();
         busy.set(true);
         error.set(String::new());
@@ -696,6 +704,7 @@ pub(crate) fn Panel(
                 decode::<acheflow_media_api::access::Invitation>(
                     request(reqwest::Method::POST, &url)?
                         .json(&InviteRequest {
+                            participant_name: Some(participant_name),
                             permissions: selected.clone(),
                         })
                         .timeout(std::time::Duration::from_secs(10))
@@ -768,7 +777,7 @@ pub(crate) fn Panel(
     }
     rsx! {div {class:"access-page",
         if section=="Devices" {if let Some(session)=session.as_ref() {
-            div {class:"access-current",span {class:"access-device-icon","aria-hidden":"true","◈"}div {strong {"{session.device.name}"}p {if session.device.id=="owner"{{tr("This computer owns the server.")}}else{{tr("This device is connected to the server.")}}}}
+            div {class:"access-current",span {class:"access-device-icon","aria-hidden":"true","◈"}div {strong {"{session.device.name} ({session.user.name})"}p {if session.device.id=="owner"{{tr("This computer owns the server.")}}else{{tr("This device is connected to the server.")}}}}
                 span {class:"access-role-badge",{tr(role_name(&session.device.permissions))}}
                 if session.device.id!="owner" {ActionButton {class:"access-text-button",disabled:busy(),onclick:disconnect,{tr("Disconnect")}}}
             }
@@ -794,25 +803,33 @@ pub(crate) fn Panel(
                         }
                         ActionButton {class:"primary access-copy",onclick:move |_|{let value=invitation.peek().as_ref().map(|v|v.code.clone());if let Some(value)=value {spawn(async move {if let Some(client)=clipboard {if client.copy_text(value).await {copied.set(true);}}else{error.set("Select the code to copy it.".into());}});}},if copied(){{tr("Copied ✓")}}else{{tr("Copy invitation")}}}
                         p {class:"access-footnote",{tr("One use. Expires 10 minutes after creation.")}}
-                        ActionButton {class:"access-text-button",onclick:move |_|invitation.set(None),{tr("Create another invitation")}}
+                        ActionButton {class:"access-text-button",onclick:move |_|{participant.set(String::new());invitation.set(None);},{tr("Create another invitation")}}
                     }
                 } else {
+                    div {class:"access-connect-form",
+                        label {class:"field",span {{tr("Participant name")}}input {r#type:"text",maxlength:80,value:participant(),disabled:busy(),oninput:move|e|participant.set(e.value())}}
+                        if participant.read().trim().len()>80 {p {class:"access-error",{tr("Enter a name of at most 80 bytes.")}}}
+                    }
                     RolePicker {grants,available:available.clone(),busy:busy()}
                     div {class:"access-custom",ActionButton {class:"access-custom-toggle",expanded:Some(advanced()),disabled:busy(),onclick:move |_|advanced.set(!advanced()),span {{tr("Customize permissions")}}span {class:"access-custom-count",{trf("{0} selected", &[&grants.read().len()])}}span {"aria-hidden":"true",if advanced(){"−"}else{"+"}}}
                         if advanced(){PermissionEditor {grants,available:available.clone(),busy:busy()}}
                     }
-                    div {class:"access-invite-footer",ActionButton {id:"access-create-invitation",class:"primary",disabled:busy() || grants.read().is_empty(),onclick:create,if busy(){{tr("Creating…")}}else{{tr("Create invitation")}}}p {{tr("Private · single use · 10 minutes")}}}
+                    div {class:"access-invite-footer",ActionButton {id:"access-create-invitation",class:"primary",disabled:busy() || grants.read().is_empty() || !valid_participant_name(participant.read().trim()),onclick:create,if busy(){{tr("Creating…")}}else{{tr("Create invitation")}}}p {{tr("Private · single use · 10 minutes")}}}
                 }
             }
         }
         if administrator && section=="Devices" && !compact {
             section {class:"access-card access-devices-card",div {class:"access-card-heading access-devices-heading",div {h3 {{tr("Connected devices")}}}span {class:"access-device-count","{devices.read().len()}"}}
                 if devices.read().is_empty(){p {class:"access-devices-note",{tr("No connected devices to manage.")}}}
-                for device in devices.read().clone(){div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}"}p {{tr(role_name(&device.permissions))}}if device.id==current_id {span {class:"access-this-device",{tr("This device")}}}}
+                for device in devices.read().clone(){div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}" if let Some(person)=participant_names.read().get(&device.user_id) {" ({person})"}}p {{tr(role_name(&device.permissions))}}if device.id==current_id {span {class:"access-this-device",{tr("This device")}}}}
                     ActionButton {class:"access-revoke",disabled:busy() || !device.permissions.is_subset(&available),onclick:move |_|revoke(device.id.clone()),{tr("Remove")}}
                 }}
                 p {class:"access-devices-note",{tr("Removing a device ends its access to this server.")}}
             }
         }
     }}
+}
+
+fn valid_participant_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 80 && !name.chars().any(char::is_control)
 }

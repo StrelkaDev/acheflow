@@ -115,7 +115,7 @@ impl Registry {
             next,
             &name,
             actor.device.permissions,
-            Some(actor.user.id),
+            actor.user.id,
             now,
         )?;
         inner.browser_logins.remove(&login.id);

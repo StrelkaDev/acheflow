@@ -356,6 +356,42 @@ fn server_membership_survives_restart_without_storing_bearer_secrets() {
 }
 
 #[test]
+fn named_invitation_survives_restart_and_labels_each_linked_device() {
+    let (dir, registry, owner) = setup();
+    let grants = permissions(&[P::StudioView]);
+    for invalid in ["  ", "bad\nname", &"я".repeat(41)] {
+        assert!(
+            registry
+                .participant_invite(&owner, grants.clone(), Some(invalid.into()), NOW)
+                .is_err()
+        );
+    }
+    let invite = registry
+        .participant_invite(&owner, grants.clone(), Some("  Анна  ".into()), NOW)
+        .unwrap();
+    drop(registry);
+    let registry = Registry::open(dir.path()).unwrap();
+    let phone = registry
+        .pair(&invite.code, "Phone", "phone", NOW)
+        .unwrap()
+        .session;
+    assert_eq!(phone.user.name, "Анна");
+    assert_eq!(phone.device.name, "Phone");
+    let link = registry.link_invite(&phone, grants, NOW).unwrap();
+    let laptop = registry
+        .pair(&link.code, "Laptop", "laptop", NOW)
+        .unwrap()
+        .session;
+    assert_eq!(laptop.user, phone.user);
+    assert_eq!(laptop.device.name, "Laptop");
+    let list = registry.devices(&owner, NOW).unwrap();
+    assert_eq!(list.devices.len(), 2);
+    for device in list.devices {
+        assert_eq!(list.participant_names[&device.user_id], "Анна");
+    }
+}
+
+#[test]
 fn invitations_are_one_use_scoped_and_device_sessions_survive_restart() {
     let (dir, registry, owner) = setup();
     let invitation = registry

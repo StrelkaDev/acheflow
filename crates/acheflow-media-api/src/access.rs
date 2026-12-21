@@ -154,6 +154,8 @@ pub struct PairResponse {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InviteRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant_name: Option<String>,
     pub permissions: BTreeSet<Permission>,
 }
 #[derive(Serialize, Deserialize)]
@@ -163,6 +165,8 @@ pub struct Invitation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Devices {
+    #[serde(default)]
+    pub participant_names: std::collections::BTreeMap<String, String>,
     pub devices: Vec<Device>,
 }
 

@@ -119,7 +119,10 @@ pub(super) fn Identity(project: Signal<Workspace>) -> Element {
                 let target = target.clone()?;
                 decode::<acheflow_media_api::access::Invitation>(
                     request(reqwest::Method::POST, &format!("{target}/link-invitations"))?
-                        .json(&InviteRequest { permissions })
+                        .json(&InviteRequest {
+                            participant_name: None,
+                            permissions,
+                        })
                         .timeout(std::time::Duration::from_secs(10))
                         .send()
                         .await
@@ -184,7 +187,7 @@ pub(super) fn Identity(project: Signal<Workspace>) -> Element {
             label {class:"field",span {{tr("Your name")}}input {r#type:"text",maxlength:80,value:name(),oninput:move|e|{dirty.set(true);name.set(e.value());}}}
             ActionButton {class:"access-text-button",disabled:busy() || !dirty() || name.read().trim().is_empty(),onclick:save,{tr("Save name")}}
         }
-        for device in devices.read().clone() {div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}"}p {"{role_name(&device.permissions)}"}if device.id==session.device.id {span {class:"access-this-device",{tr("This device")}}}}
+        for device in devices.read().clone() {div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name} ({session.user.name})"}p {"{role_name(&device.permissions)}"}if device.id==session.device.id {span {class:"access-this-device",{tr("This device")}}}}
             if device.id!=session.device.id {ActionButton {class:"access-revoke",disabled:busy(),onclick:move |_|remove(device.id.clone()),{tr("Remove")}}}
         }}
         if let Some(value)=code.read().clone() {

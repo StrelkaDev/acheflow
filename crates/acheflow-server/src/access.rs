@@ -801,7 +801,12 @@ async fn invite(
 ) -> Result<Json<acheflow_media_api::access::Invitation>, Error> {
     access
         .registry
-        .invite(&principal.0, request.permissions, now())
+        .participant_invite(
+            &principal.0,
+            request.permissions,
+            request.participant_name,
+            now(),
+        )
         .map(Json)
 }
 async fn link_invite(
@@ -829,6 +834,7 @@ async fn my_devices(
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<Devices>, Error> {
     Ok(Json(Devices {
+        participant_names: Default::default(),
         devices: access.registry.my_devices(&principal.0, now())?,
     }))
 }
@@ -836,9 +842,7 @@ async fn devices(
     State(access): State<Arc<Access>>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<Devices>, Error> {
-    Ok(Json(Devices {
-        devices: access.registry.devices(&principal.0, now())?,
-    }))
+    access.registry.devices(&principal.0, now()).map(Json)
 }
 async fn revoke(
     State(access): State<Arc<Access>>,

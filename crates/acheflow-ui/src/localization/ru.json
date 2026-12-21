@@ -1,4 +1,6 @@
 {
+  "Enter a name of at most 80 bytes.": "Имя должно занимать не более 80 байт.",
+  "Participant name": "Имя участника",
   "Sign in with browser": "Войти через браузер",
   "Sign in with an invitation code": "Войти по коду приглашения",
   "Compare this code in your browser and approve sign-in within five minutes. Code {0}": "Сверьте код в браузере и подтвердите вход в течение пяти минут. Код {0}",
