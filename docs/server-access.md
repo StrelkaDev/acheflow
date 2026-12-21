@@ -14,6 +14,41 @@ platform permission. Shared chat reading grants neither sending nor
 moderation. The server collector has its own independently authorized service
 account. See [extension ownership](extensions.md#connect-chat-and-send).
 
+## Find your way around Network
+
+- **Overview** shows the current device, workspace server and connection state.
+  Administrators also see the coordinator, the registered servers, their roles
+  and anchors. Recent discovery announcements indicate which servers were seen.
+- **Servers** has one card per server and holds the anchor settings, server
+  invitations and server configuration.
+- **Devices** shows your current device and profile. Administrators can remove
+  devices connected to this server. Use this tab to join a coordinator or sign
+  in to a coordinator you already joined.
+- **Participants** creates invitations for other people and sets their device
+  permissions.
+- **Synchronization** shows saved projects, project copies and workspace groups.
+
+## Select a workspace
+
+Open the workspace name in the sidebar. **Local drafts** opens an editable
+copy on this device and stops following the server project. Changes stay
+local until explicitly applied. Use **Workspace settings** to import,
+export or save a draft. Choosing a project never publishes it or stops a
+running stream.
+
+**Network workspaces** shows the connected server's saved project when
+available. Desktop also checks the joined coordinator and previously paired
+studio endpoints advertised in the current network. Each studio must confirm
+the device session and project identity. Selecting the entry resumes following
+that project. Resolve conflicting edits before applying a change.
+
+**Moderation** opens a network project without replacing the editor draft.
+The coordinator must allow discovery and the studio must separately authorize
+the device. Enter the studio's trusted HTTPS address if the directory does
+not supply one. Browser clients need the studio to allow their origin.
+Only actions permitted by both sessions and the platform are available.
+**Return to workspace moderation** leaves this view.
+
 ## Connect devices
 
 The desktop that launches its own server reads its protected local owner authority
@@ -63,15 +98,36 @@ its backups as administrator credentials. On Unix it must be a regular private
 file (0600). On Windows keep its directory private through inherited ACLs. Startup
 fails closed on corruption or unsafe Unix permissions rather than resetting access.
 
+## Run a dedicated coordinator or anchor
+
+Start `acheflow --server --infrastructure-only --config network.json` or
+`acheflow-server --infrastructure-only --config network.json`. Use the same
+config path on restart to retain the server identity and network directory.
+Include the flag on every launch. Omitting it starts the full studio server.
+Join the network and assign anchors as described below. The flag does not
+assign a network role or grant any device moderation permissions.
+
+The node serves device access, the directory, anchor transport and authorized
+moderation APIs. It leaves the local project and installed extension packages
+unopened. It runs no RTMP listener, media processing, workspace voters,
+extension guests, client executors or MCP service. Use studio servers for
+workspace voting and execution. If switching an existing studio, first move
+its workspace voting assignments to other servers to preserve quorum.
+
+Authenticated `GET /api/workspace` reports `infrastructure_only: true` and an
+empty project. The public `/api/server/info` reports RTMP port zero. Older and
+full studio servers omit the workspace flag.
+
 ## Connect servers
 
 1. On the coordinator, open **Network → Servers**, select the
    participating server's role and select **Invite server**. Share the one-use
    code privately. It expires after ten minutes.
-2. On the participating server, sign in as the server owner. In **Servers**,
-   enter the coordinator's address, a name for this server and the invitation
-   code. Select **Join coordinator**. Use trusted HTTPS for a coordinator on
-   another machine. Loopback HTTP accepts literal loopback IP addresses.
+2. On the participating server, sign in as the server owner. Open
+   **Network → Devices → Join a coordinator** and enter the coordinator's
+   address, a name for this server and the server invitation code. Select
+   **Join coordinator**. Use trusted HTTPS for a coordinator on another machine.
+   Loopback HTTP accepts literal loopback IP addresses.
 3. Use the coordinator's **Servers** list to change a member's role or remove
    it. Members refresh their saved roster automatically. While a coordinator is
    unreachable, the panel labels the saved list accordingly. When a member
@@ -82,11 +138,26 @@ private access file. Protect this file and its backups as administrator
 credentials. Server membership roles describe the members in the roster. Use
 the broadcast mode dropdown on each server to choose its operating mode.
 
-On a participating server, sign in under **Manage servers through the
-coordinator** with a device invitation that grants **Manage device access**
-on the coordinator. The same panel can then issue server invitations, change
-roles and remove members. For cross-origin browser sessions, the coordinator
-must trust the UI origin through `ACHEFLOW_UI_ORIGINS`.
+To manage the directory from a participating server, sign in to the
+coordinator with **Manage device access**. In the desktop app, open
+**Network → Devices → Coordinator access**, enter a device name and select
+**Sign in with browser**. The browser opens the coordinator, where you need
+an active session with **Manage device access**. Check the profile and device
+name and compare the code shown in both apps. Select **Allow sign-in** or
+**Decline**. Approval links the desktop to the browser's Acheflow profile
+with the permissions of the approving device. The request works once and
+expires after five minutes.
+
+To enter a device invitation instead, sign in as an administrator on the
+coordinator. Open
+**Network → Participants → Invite a participant**, enable
+**Manage device access** under **Customize permissions** and create a device
+invitation. Return to the participating server and open
+**Network → Devices → Coordinator access**. Enter a device name and the device
+invitation code, then select **Sign in to coordinator**. Use **Network → Servers**
+to issue server invitations, change roles and remove members. For cross-origin
+browser sessions, the coordinator must trust the UI origin through
+`ACHEFLOW_UI_ORIGINS`.
 
 Open **Network → Synchronization** to compare projects. The panel shows the saved project and revision on both servers. In **Project
 copies**, an administrator with workspace management permissions can review the
@@ -230,7 +301,7 @@ Nodes advertise their active workspace ID, protocol versions and message topics
 every five seconds while connected. Switching the active workspace triggers an
 immediate refresh on a participating server. The coordinator shares current
 announcements with members and expires them after twenty seconds without renewal.
-The **Active workspace groups** section in **Servers** groups fresh server
+The **Active workspace groups** section in **Network → Synchronization** groups fresh server
 announcements by workspace. **Supported server messages** shows the individual
 announcements. The network roster continues to synchronize across groups.
 Project chat, events and remote chat execution currently use the group with the
@@ -333,7 +404,7 @@ both types of queues so they can finish deliveries that were sent during
 an outage. Relay priority does not change the network directory authority.
 
 An anchor also stores a read-only replica of the network directory. In
-**Servers**, its connection status shows the replica's roster revision and
+**Network → Overview**, its connection status shows the replica's roster revision and
 whether it matches the most recently confirmed coordinator state. The replica
 holds membership, anchor addresses, workspace voter lists and peer credential
 verifiers. The coordinator retains its pending invitations, device credentials

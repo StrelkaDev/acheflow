@@ -6,6 +6,30 @@ use acheflow_extension_api::{
 };
 use serde::{Deserialize, Serialize};
 
+/// A fresh network advertisement, never a grant to access the target server.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ModerationWorkspace {
+    pub workspace_id: String,
+    pub name: String,
+    pub server_id: String,
+    /// Only stable anchor addresses are advertised. Other members need manual entry.
+    pub endpoint: String,
+}
+
+impl ModerationWorkspace {
+    /// Discovery only. Reading or modifying the project still requires a
+    /// separate device grant from the server running it.
+    pub fn can_discover(
+        permissions: &std::collections::BTreeSet<crate::access::Permission>,
+    ) -> bool {
+        use crate::access::Permission as P;
+        permissions.contains(&P::AccessManage)
+            || permissions.contains(&P::InteractiveManage)
+            || (permissions.contains(&P::ChatRead)
+                && (permissions.contains(&P::ChatDelete) || permissions.contains(&P::UserTimeout)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {

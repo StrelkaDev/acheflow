@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.1.20 — 2026-12-21
+
+- Studio adds static image, audio indicator and application audio sources.
+- The workspace picker groups local and network projects. Moderators can open
+  a network project without replacing their local draft or stopping a broadcast.
+- Chat opens at the latest message and follows new messages until you scroll up.
+  In Moderation, chat stays on the right except when the Chat tab is open.
+- Network settings separate servers, devices, participant permissions and
+  synchronization. Coordinators can run without media or extension jobs.
+- Device pairing supports browser approval alongside single-use codes.
+- Fixed local owner sign-in and the workspace creation dialog in browser builds.
+
 ## 0.1.19 — 2026-12-20
 
 - Moderators can delete messages and apply five-minute timeouts in shared chat

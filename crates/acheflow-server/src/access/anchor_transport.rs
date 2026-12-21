@@ -537,6 +537,6 @@ pub(super) async fn sync(access: Arc<Access>, shutdown: crate::Shutdown) {
         _ = shutdown.cancelled() => (),
         _ = maintain => (),
         _ = receive => (),
-        _ = journal::sync(&access) => (),
+        _ = journal::sync(&access), if !access.host.infrastructure_only => (),
     }
 }

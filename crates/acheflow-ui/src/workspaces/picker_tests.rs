@@ -1,0 +1,324 @@
+use super::*;
+use acheflow_media_api::access::{Device, Permission, Session, User};
+use axum::{Json, Router, routing::get};
+use std::sync::{Arc, RwLock};
+
+fn session() -> Session {
+    Session {
+        server_id: "server".into(),
+        user: User {
+            id: "user".into(),
+            name: "User".into(),
+        },
+        device: Device {
+            id: "device".into(),
+            name: "Device".into(),
+            user_id: "user".into(),
+            permissions: Permission::ALL.into(),
+            expires_at_ms: u64::MAX,
+        },
+    }
+}
+
+fn saved() -> WorkspaceState {
+    let mut project = Workspace {
+        id: "project".into(),
+        name: "Studio".into(),
+        edit_revision: 4,
+        ..Default::default()
+    };
+    project.add_source();
+    project.add_scene(crate::project::Orientation::Horizontal);
+    WorkspaceState {
+        infrastructure_only: false,
+        server_id: "server".into(),
+        revision: 4,
+        summary: Some(WorkspaceSummary {
+            id: project.id.clone(),
+            name: project.name.clone(),
+        }),
+        workspace: Some(project),
+        view: None,
+    }
+}
+
+async fn serve(state: Arc<RwLock<WorkspaceState>>) -> (String, tokio::task::JoinHandle<()>) {
+    serve_with_directory(state, vec![]).await
+}
+
+async fn serve_with_directory(
+    state: Arc<RwLock<WorkspaceState>>,
+    entries: Vec<ModerationWorkspace>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let identity = Session {
+        server_id: state.read().unwrap().server_id.clone(),
+        ..session()
+    };
+    let app = Router::new()
+        .route(
+            "/api/access/session",
+            get(move || async move { Json(identity) }),
+        )
+        .route(
+            "/api/workspace",
+            get(move || async move { Json(state.read().unwrap().clone()) }),
+        )
+        .route(
+            "/api/moderation/workspaces",
+            get(move || async move { Json(entries) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    (
+        endpoint,
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+    )
+}
+
+#[tokio::test]
+async fn stale_network_choice_cannot_open_another_project_or_server() {
+    let state = Arc::new(RwLock::new(saved()));
+    let (endpoint, server) = serve(state.clone()).await;
+    let mut entries = discover(endpoint, "server".into(), false, vec![]).await;
+    let item = entries.projects.pop().unwrap();
+    assert!(item.load().await.is_ok());
+    {
+        let mut current = state.write().unwrap();
+        current.workspace.as_mut().unwrap().id = "other".into();
+        current.summary.as_mut().unwrap().id = "other".into();
+    }
+    assert!(matches!(item.load().await, Err(message) if message==CHANGED));
+    *state.write().unwrap() = WorkspaceState {
+        server_id: "other".into(),
+        ..saved()
+    };
+    assert!(matches!(item.load().await, Err(message) if message==CHANGED));
+    server.abort();
+}
+
+use blitz_dom::{Document, DocumentConfig};
+use blitz_traits::{events::*, shell::Viewport};
+use dioxus_native::DioxusDocument;
+use std::cell::Cell;
+
+struct Fixture {
+    endpoint: String,
+    project: Cell<Option<Signal<Workspace>>>,
+    catalog: Cell<Option<Signal<Catalog>>>,
+}
+
+fn app() -> Element {
+    let fixture = use_context::<Rc<Fixture>>();
+    let catalog = use_signal(|| {
+        let mut catalog = Catalog::default();
+        catalog.set_language(crate::localization::LanguagePreference::Ru);
+        let mut first = saved().workspace.unwrap();
+        first.server_url = fixture.endpoint.clone();
+        catalog.update(first);
+        catalog.add(Workspace {
+            name: "Empty".into(),
+            server_url: fixture.endpoint.clone(),
+            ..Default::default()
+        });
+        catalog.active = 1;
+        catalog
+    });
+    let project = use_signal(|| catalog.peek().current().clone());
+    let status = use_signal(|| StorageStatus::Saved);
+    use_context_provider(|| catalog);
+    use_context_provider(|| Rc::new(ClientCatalog::default()));
+    let language = crate::localization::provide(catalog);
+    super::super::persistence::use_persistence(false, project, catalog, status);
+    server_access::provide_session(project, |_| async { None });
+    crate::server_settings::provide(project, catalog);
+    fixture.project.set(Some(project));
+    fixture.catalog.set(Some(catalog));
+    rsx! {
+        style {{include_str!("../dashboard.css")}}
+        crate::dashboard::DashboardShell {project,catalog,storage_status:status,language:language.tag()}
+    }
+}
+
+fn settle(doc: &mut DioxusDocument) {
+    for _ in 0..50 {
+        if !doc.poll(None) {
+            doc.inner.borrow_mut().resolve(0.);
+            return;
+        }
+    }
+    panic!("picker did not settle");
+}
+
+fn click(doc: &mut DioxusDocument, selector: &str) {
+    let point = {
+        let document = doc.inner.borrow();
+        let id = document.query_selector(selector).unwrap().unwrap();
+        document.get_node(id).unwrap().absolute_position(8., 8.)
+    };
+    let pointer = |pressed| BlitzPointerEvent {
+        id: BlitzPointerId::Mouse,
+        is_primary: true,
+        coords: PointerCoords {
+            page_x: point.x,
+            page_y: point.y,
+            screen_x: point.x,
+            screen_y: point.y,
+            client_x: point.x,
+            client_y: point.y,
+        },
+        button: MouseEventButton::Main,
+        buttons: if pressed {
+            MouseEventButtons::Primary
+        } else {
+            MouseEventButtons::None
+        },
+        mods: Modifiers::empty(),
+        details: Default::default(),
+        element: Default::default(),
+        active_pointers: Default::default(),
+    };
+    doc.handle_ui_event(UiEvent::PointerMove(pointer(false)));
+    doc.handle_ui_event(UiEvent::PointerDown(pointer(true)));
+    doc.handle_ui_event(UiEvent::PointerUp(pointer(false)));
+    settle(doc);
+}
+
+async fn wait_for(doc: &mut DioxusDocument, condition: impl Fn(&DioxusDocument) -> bool) {
+    for _ in 0..150 {
+        settle(doc);
+        if condition(doc) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("picker timed out");
+}
+
+#[tokio::test]
+async fn connected_workspace_round_trip_preserves_the_local_draft() {
+    let (endpoint, server) = serve(Arc::new(RwLock::new(saved()))).await;
+    let fixture = Rc::new(Fixture {
+        endpoint,
+        project: Cell::new(None),
+        catalog: Cell::new(None),
+    });
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(fixture.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    doc.inner
+        .borrow_mut()
+        .set_viewport(Viewport::new(2560, 1800, 2., Default::default()));
+    let mut project = fixture.project.get().unwrap();
+    let catalog = fixture.catalog.get().unwrap();
+    wait_for(&mut doc, |_| catalog.peek().workspaces[0].replica.is_some()).await;
+    click(&mut doc, "[data-section=Network]");
+    project.write().name = "Draft title".into();
+    settle(&mut doc);
+    for _ in 0..2 {
+        click(&mut doc, ".workspace-switch");
+        click(&mut doc, ".workspace-list button:last-child");
+        assert_eq!(project.peek().name, "Empty");
+        assert_eq!(catalog.peek().active_id(), 2);
+        click(&mut doc, ".workspace-switch");
+        click(&mut doc, ".workspace-list button:first-child");
+        assert_eq!(project.peek().name, "Draft title");
+        assert_eq!(project.peek().sources.len(), 1);
+    }
+    click(&mut doc, ".workspace-switch");
+    wait_for(&mut doc, |d| {
+        d.inner
+            .borrow()
+            .query_selector(".network-choice")
+            .unwrap()
+            .is_some()
+    })
+    .await;
+    click(&mut doc, ".network-choice");
+    wait_for(&mut doc, |d| {
+        d.inner
+            .borrow()
+            .query_selector(".project-picker")
+            .unwrap()
+            .is_none()
+    })
+    .await;
+    click(&mut doc, ".workspace-switch");
+    wait_for(&mut doc, |d| {
+        d.inner
+            .borrow()
+            .query_selector(".network-choice.selected")
+            .unwrap()
+            .is_some()
+    })
+    .await;
+    assert_eq!(project.peek().name, "Draft title");
+    assert_eq!(catalog.peek().workspaces.len(), 2);
+    {
+        let dom = doc.inner.borrow();
+        let node = |selector| {
+            dom.get_node(dom.query_selector(selector).unwrap().unwrap())
+                .unwrap()
+        };
+        let manager = node(".workspace-manager");
+        let project_row = node(".network-choice.selected");
+        let manager_width = manager.final_layout().size.width;
+        assert!(project_row.final_layout().size.width > 0.);
+        assert!(project_row.final_layout().size.width <= manager_width);
+        assert!(
+            dom.query_selector(".server-workspace-card")
+                .unwrap()
+                .is_none()
+        );
+    }
+    click(&mut doc, ".workspace-actions button:last-child");
+    assert!(
+        doc.inner
+            .borrow()
+            .query_selector(".server-workspace-card")
+            .unwrap()
+            .is_some()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn infrastructure_directory_lists_paired_studios_without_owning_a_project() {
+    let state = Arc::new(RwLock::new(saved()));
+    let (studio, host) = serve(state.clone()).await;
+    let entry = ModerationWorkspace {
+        server_id: "server".into(),
+        workspace_id: "project".into(),
+        name: "Studio".into(),
+        endpoint: String::new(),
+    };
+    let directory = WorkspaceState {
+        infrastructure_only: true,
+        server_id: "directory".into(),
+        revision: 0,
+        summary: None,
+        workspace: None,
+        view: None,
+    };
+    let (url, anchor) =
+        serve_with_directory(Arc::new(RwLock::new(directory)), vec![entry.clone()]).await;
+    let known = vec![(studio.clone(), "server".into())];
+    let entries = discover(url.clone(), "directory".into(), false, known.clone()).await;
+    assert_eq!(entries.moderation, vec![entry]);
+    assert_eq!(entries.projects.len(), 1);
+    assert_eq!(entries.projects[0].endpoint, studio);
+    {
+        let mut current = state.write().unwrap();
+        current.workspace.as_mut().unwrap().id = "replacement".into();
+        current.summary.as_mut().unwrap().id = "replacement".into();
+    }
+    assert!(
+        discover(url, "directory".into(), false, known)
+            .await
+            .projects
+            .is_empty()
+    );
+    anchor.abort();
+    host.abort();
+}

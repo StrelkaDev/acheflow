@@ -175,8 +175,54 @@ fn chat_channel_help(
     format!("{} · {} · {access}. {help}", channel.label, channel.id)
 }
 
+// Compare with the previous layout so appended messages and resizes do not
+// look like the reader scrolling away from the end.
+fn chat_scroll_target(previous_end: Option<f64>, y: f64, end: f64) -> f64 {
+    if previous_end.is_none_or(|old| y >= old - 2.) {
+        end
+    } else {
+        y.min(end)
+    }
+}
+
+fn use_chat_scroll() -> Signal<Option<NodeHandle>> {
+    let history = use_signal(|| None::<NodeHandle>);
+    use_future(move || async move {
+        let mut previous = None;
+        loop {
+            crate::scene_preview::pause(80).await;
+            let Some(handle) = history.peek().clone() else {
+                continue;
+            };
+            let id = handle.node_id();
+            let Some(doc) = handle.try_doc() else {
+                continue;
+            };
+            let Some(node) = doc.get_node(id) else {
+                continue;
+            };
+            if node.client_height() <= 0. {
+                continue;
+            }
+            let end = f64::from((node.scroll_height() - node.client_height()).max(0.));
+            let y = node.scroll_offset().y;
+            let old = previous.filter(|(last, _)| *last == id).map(|(_, end)| end);
+            let target = chat_scroll_target(old, y, end);
+            previous = Some((id, end));
+            drop(doc);
+            if (target - y).abs() > 0.5 {
+                handle
+                    .doc_mut()
+                    .scroll_to(id, 0., target, blitz_dom::ScrollBehavior::Instant);
+            }
+        }
+    });
+    history
+}
+
 #[component]
 pub fn ChatPanel() -> Element {
+    let mut history = use_chat_scroll();
     let client = use_context::<ControlClient>();
     let catalog = use_context::<Rc<ClientCatalog>>();
     let ChatDraft { text, .. } = use_context::<ChatDraft>();
@@ -218,6 +264,7 @@ pub fn ChatPanel() -> Element {
             div{class:"panel-heading",h2{{tr("Chat")}}if channels.is_empty() && state.chat.entries.is_empty(){span{class:"form-help",{tr("No connected channel")}}}}
             Notice{}
             if crate::server_access::section_allowed(&[P::ChatRead]) {div{class:"chat-history",role:"log","aria-label":tr("Chat messages"),
+                onmounted:move |e|history.set(e.data().downcast::<NodeHandle>().cloned()),
                 if state.chat.entries.is_empty(){p{class:"form-help",{tr("Messages will appear when a connected channel receives chat.")}}}
                 for entry in state.chat.entries.clone() {
                     {

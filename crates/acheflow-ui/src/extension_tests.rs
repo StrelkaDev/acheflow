@@ -420,6 +420,7 @@ async fn resolving_settings_conflicts_is_explicit_and_does_not_send_an_apply() {
     remote.client_capabilities = snapshot.client_capabilities.clone();
     remote.horizontal.fps = 25;
     let response = acheflow_media_api::server_workspace::WorkspaceState {
+        infrastructure_only: false,
         view: None,
         server_id: "fixture".into(),
         revision: 2,

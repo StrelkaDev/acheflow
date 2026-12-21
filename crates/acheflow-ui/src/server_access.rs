@@ -1,4 +1,6 @@
 //! Device pairing, permissions and server-scoped authenticated requests.
+#[cfg(not(target_arch = "wasm32"))]
+mod browser_login;
 mod identity;
 mod server_membership;
 use crate::localization::{tr, trf};
@@ -8,6 +10,7 @@ use acheflow_media_api::access::{
     Device, Devices, InviteRequest, PairRequest, PairResponse, Permission as P, Session,
 };
 use dioxus_native::prelude::*;
+pub(crate) use server_membership::NetworkMembership;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
@@ -90,7 +93,7 @@ pub(crate) fn provide(project: Signal<Workspace>) {
     provide_session(project, restore_session);
 }
 
-async fn restore_session(endpoint: String) -> Option<String> {
+pub(crate) async fn restore_session(endpoint: String) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::native_credentials::run(move || acheflow_client::access::restore(&endpoint))
@@ -243,12 +246,12 @@ pub(crate) async fn get<T: serde::de::DeserializeOwned>(endpoint: &str) -> Resul
     )
     .await
 }
-struct SessionProbeError {
+pub(crate) struct SessionProbeError {
     message: String,
     unavailable: bool,
 }
 
-async fn get_session(endpoint: &str) -> Result<Option<Session>, SessionProbeError> {
+pub(crate) async fn get_session(endpoint: &str) -> Result<Option<Session>, SessionProbeError> {
     let response = request(reqwest::Method::GET, endpoint)
         .map_err(|message| SessionProbeError {
             message,
@@ -275,7 +278,7 @@ async fn get_session(endpoint: &str) -> Result<Option<Session>, SessionProbeErro
             unavailable,
         })
 }
-async fn pair_device(
+pub(crate) async fn pair_device(
     endpoint: &str,
     code: String,
     name: String,
@@ -598,8 +601,6 @@ pub(crate) fn Panel(
         .map(|s| s.device.permissions.clone())
         .unwrap_or_default();
     let administrator = available.contains(&P::AccessManage);
-    let membership_endpoint =
-        crate::media::server_url(&project.read(), "/api/server-membership").ok();
     let current_id = session
         .as_ref()
         .map(|s| s.device.id.clone())
@@ -762,10 +763,10 @@ pub(crate) fn Panel(
             busy.set(false);
         });
     };
+    if !matches!(section, "Devices" | "Participants") {
+        return rsx! {};
+    }
     rsx! {div {class:"access-page",
-        if !compact && section=="Devices" {div {class:"access-intro",div {h2 {{tr("Your studio, together")}}p {{tr("Connect your devices and choose who can watch or take control.")}}}
-            span {class:if session.is_some(){"access-status connected"}else{"access-status"},span {class:"access-status-dot"}if session.is_some(){{tr("Connected")}}else{{tr("Not connected")}}}
-        }}
         if section=="Devices" {if let Some(session)=session.as_ref() {
             div {class:"access-current",span {class:"access-device-icon","aria-hidden":"true","◈"}div {strong {"{session.device.name}"}p {if session.device.id=="owner"{{tr("This computer owns the server.")}}else{{tr("This device is connected to the server.")}}}}
                 span {class:"access-role-badge",{tr(role_name(&session.device.permissions))}}
@@ -783,8 +784,8 @@ pub(crate) fn Panel(
         }
         if session.is_some() {identity::Identity {project}}}
         if !warning.is_empty(){div {class:"access-error",role:"alert","{warning}"}}
-        if administrator {if section=="Participants" {div {class:"access-layout",
-            section {class:"access-card",div {class:"access-card-heading",span {class:"access-eyebrow",{tr("SHARE YOUR STUDIO")}}h3 {{tr("Invite a participant")}}p {{tr("Create a separate profile for someone else. Choose their access below.")}}}
+        if administrator && section=="Participants" {
+            section {class:"access-card access-participants-card",div {class:"access-card-heading",h3 {{tr("Invite a participant")}}p {{tr("Create a separate profile for someone else. Choose their access below.")}}}
                 if let Some(ready)=invitation.read().clone() {
                     div {class:"access-invitation-ready",span {class:"access-ready-icon","aria-hidden":"true","✓"}h4 {{tr("Your invitation is ready")}}
                         p {{trf("{0} · {1} permissions", &[&tr(ready.role), &ready.permission_count])}}
@@ -803,19 +804,14 @@ pub(crate) fn Panel(
                     div {class:"access-invite-footer",ActionButton {id:"access-create-invitation",class:"primary",disabled:busy() || grants.read().is_empty(),onclick:create,if busy(){{tr("Creating…")}}else{{tr("Create invitation")}}}p {{tr("Private · single use · 10 minutes")}}}
                 }
             }
-            section {class:"access-card access-devices-card",div {class:"access-card-heading access-devices-heading",div {span {class:"access-eyebrow",{tr("CONNECTED TO THIS SERVER")}}h3 {{tr("Devices")}}}span {class:"access-device-count","{devices.read().len()}"}}
-                if devices.read().is_empty(){div {class:"access-empty",span {class:"access-empty-icon","aria-hidden":"true","◈"}h4 {{tr("Ready for another device")}}p {{tr("Create an invitation to connect a phone or another computer.")}}}}
+        }
+        if administrator && section=="Devices" && !compact {
+            section {class:"access-card access-devices-card",div {class:"access-card-heading access-devices-heading",div {h3 {{tr("Connected devices")}}}span {class:"access-device-count","{devices.read().len()}"}}
+                if devices.read().is_empty(){p {class:"access-devices-note",{tr("No connected devices to manage.")}}}
                 for device in devices.read().clone(){div {class:"access-device-row",span {class:"access-device-avatar","aria-hidden":"true","◈"}div {class:"access-device-copy",strong {"{device.name}"}p {{tr(role_name(&device.permissions))}}if device.id==current_id {span {class:"access-this-device",{tr("This device")}}}}
                     ActionButton {class:"access-revoke",disabled:busy() || !device.permissions.is_subset(&available),onclick:move |_|revoke(device.id.clone()),{tr("Remove")}}
                 }}
                 p {class:"access-devices-note",{tr("Removing a device ends its access to this server.")}}
-            }
-            }}
-            if matches!(section,"Servers"|"Synchronization") {if let (Some(session), Some(endpoint)) = (session.as_ref(), membership_endpoint) {
-                server_membership::Servers {
-                    key: "{endpoint}/{session.server_id}/{session.device.id}",
-                    endpoint, sync:section=="Synchronization",
-                }}
             }
         }
     }}

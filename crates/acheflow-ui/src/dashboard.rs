@@ -126,7 +126,7 @@ fn page_allowed(page: &str) -> bool {
 }
 
 #[component]
-fn DashboardShell(
+pub(crate) fn DashboardShell(
     project: Signal<crate::project::Workspace>,
     mut catalog: Signal<crate::workspaces::Catalog>,
     storage_status: Signal<crate::workspaces::StorageStatus>,
@@ -141,7 +141,7 @@ fn DashboardShell(
     });
     let backend = use_signal(|| "Starting GPU...".to_owned());
     let mut page = use_signal(|| "Overview");
-    let mut network_section = use_signal(|| "Servers");
+    let mut network_section = use_signal(|| "Overview");
     let monitor_tab = use_signal(|| true);
     let indicator_telemetry = use_signal(|| false);
     use_context_provider(|| crate::scene_preview::IndicatorTelemetry(indicator_telemetry));
@@ -162,6 +162,23 @@ fn DashboardShell(
         }
     });
     let workspace_open = use_signal(|| false);
+    let mut moderation_target =
+        use_signal(|| None::<acheflow_media_api::project_events::ModerationWorkspace>);
+    use_context_provider(|| moderation_target);
+    let access = use_context::<crate::server_access::AccessState>();
+    let monitor_owner = use_memo(move || {
+        (
+            catalog.read().active_id(),
+            crate::media::server_url(&project.read(), "").ok(),
+            access.session.read().clone(),
+        )
+    });
+    use_effect(move || {
+        monitor_owner();
+        if moderation_target.peek().is_some() {
+            moderation_target.set(None);
+        }
+    });
     let live = use_live_client(project);
     crate::media::provide_encoder_discovery(project);
 
@@ -200,6 +217,12 @@ fn DashboardShell(
     let manage_workspace = crate::server_access::workspace_editor_visible();
     let media_mode = active_mode().map_or("Idle", BroadcastMode::page);
     use_effect(move || {
+        if moderation_target().is_some() {
+            preferred_mode.set(BroadcastMode::Moderation);
+            page.set("Moderation");
+        }
+    });
+    use_effect(move || {
         if let Some(active) = active_mode()
             && preferred_mode() != BroadcastMode::Moderation
         {
@@ -235,13 +258,14 @@ fn DashboardShell(
         div {class:"app",lang:language,
             aside {class:"sidebar",
                 div {class:"brand",img {class:"brand-mark",alt:"Acheflow",src:logo}"acheflow"}
-                if manage_workspace {
-                    div {class:"workspace-label",{tr("WORKSPACE")}}
-                    div {class:"sidebar-workspaces",WorkspaceSwitcher {project,open:workspace_open}}
-                }
+                div {class:"workspace-label",{tr("WORKSPACE")}}
+                div {class:"sidebar-workspaces",WorkspaceSwitcher {project,open:workspace_open}}
                 SidebarNavigation {mode,active:active_mode(),current_page,
                     onchange:move|next:BroadcastMode|{
                         if next==BroadcastMode::Moderation || active_mode.peek().is_none_or(|active| active==next) {
+                            if next != BroadcastMode::Moderation {
+                                moderation_target.set(None);
+                            }
                             preferred_mode.set(next);
                             page.set(next.page());
                         }
@@ -252,6 +276,7 @@ fn DashboardShell(
             div {class:"workspace",
                 if effects(){SparksBackground {backend}}
                 if manage_workspace {Workspaces {project,catalog,storage_status,open:workspace_open, onnetwork:move |section|{network_section.set(section);page.set("Network");}}}
+                else {crate::workspaces::NetworkPicker {project,catalog,open:workspace_open}}
                 if current_page!="Live" {{notices()}}
                 div {class:if chat_docked{"workspace-body with-live-chat"}else{"workspace-body"},
                 div {class:"tab-viewport",for tab in PAGES.into_iter().filter(|tab|page_allowed(tab)) {
@@ -355,7 +380,14 @@ fn SidebarFooter(
     #[props(default)] conflict: bool,
     #[props(default)] empty: bool,
 ) -> Element {
-    let status = workspace_status(following, ready, conflict, empty);
+    let status = if following
+        && try_consume_context::<crate::workspace_sync::WorkspaceSync>()
+            .is_some_and(|sync| (sync.infrastructure_only)())
+    {
+        "Infrastructure-only server"
+    } else {
+        workspace_status(following, ready, conflict, empty)
+    };
     rsx! {
         div {class:"sidebar-footer",
             div {class:"local-badge",span {class:"status-dot",style:if conflict{"background:#ef825b"}else if !ready || !following{"background:#91a0b4"}else{""}},span {{tr(status)}}}
@@ -394,7 +426,8 @@ pub(crate) fn Network(
     status: &'static str,
 ) -> Element {
     let access = use_context::<crate::server_access::AccessState>();
-    let connected = access.session.read().is_some();
+    let session = access.session.read();
+    let connected = session.is_some();
     let admin = crate::server_access::allows(P::AccessManage);
     let can_configure = crate::media::encoders_visible()
         || crate::server_access::section_allowed(&[
@@ -404,33 +437,75 @@ pub(crate) fn Network(
             P::ChatDelete,
             P::UserTimeout,
         ]);
-    let current = if !admin && section() == "Participants" {
-        "Devices"
-    } else {
-        section()
+    let current = match section() {
+        "Participants" | "Synchronization" if !admin => "Overview",
+        "Servers" if !admin && !can_configure => "Overview",
+        current => current,
     };
+    let address = crate::media::server_url(&project.read(), "").unwrap_or_default();
+    let availability = crate::server_settings::availability();
+    let infrastructure_only = try_consume_context::<crate::workspace_sync::WorkspaceSync>()
+        .is_some_and(|sync| (sync.infrastructure_only)());
+
     rsx! {
-        div {class:"page-heading",div {h1 {{tr("Network")}}p {"{project.read().name} · {project.read().server_url}"}}}
-        div {class:"network-summary",role:"status",
-            span {{tr(crate::server_settings::availability())}}
-            span {{tr(if connected {"Device connected"} else {"Device not connected"})}}
-            span {{tr(status)}}
-        }
+        div {class:"page-heading",div {h1 {{tr("Network")}}p {"{project.read().name}"}}}
         nav {class:"settings-tabs","aria-label":tr("Network"),
-            for (id,label) in [("network-servers","Servers"),("network-devices","Devices"),("network-participants","Participants"),("network-sync","Synchronization")] {
-                if label!="Participants" || admin {
+            for (id,label,visible) in [
+                ("network-overview","Overview",true),
+                ("network-servers","Servers",admin || can_configure),
+                ("network-devices","Devices",true),
+                ("network-participants","Participants",admin),
+                ("network-sync","Synchronization",admin),
+            ] {
+                if visible {
                     crate::diagnostics::TabButton {id,selected:current==label,label:tr(label),onclick:move |_|section.set(label)}
                 }
             }
         }
-        if current=="Servers" && can_configure {
-            if !connected {p {class:"form-help",{tr("Your own local server connects automatically. For a remote server, enter its HTTPS address, then open Devices to pair.")}}}
+        if current=="Overview" {
+            section {class:"access-card network-card network-summary-card",
+                div {class:"access-card-heading",h3 {{tr("Current connection")}}}
+                div {class:"network-connection",
+                    article {class:"network-node",
+                        h4 {{tr("This device")}}
+                        if let Some(session) = session.as_ref() {p {"{session.device.name}"}}
+                        span {class:"badge",role:"status",{tr(if connected {"Device connected"} else {"Device not connected"})}}
+                    }
+                    span {class:"network-connection-line","aria-hidden":"true"}
+                    article {class:"network-node",
+                        h4 {{tr("Workspace server")}}
+                        if !address.is_empty() {p {"{address}"}}
+                        span {class:"badge",role:"status",{tr(availability)}}
+                        span {class:"badge",role:"status",{tr(if infrastructure_only {"Infrastructure-only server"} else {status})}}
+                    }
+                }
+                if !connected {
+                    div {class:"network-card-action",
+                        crate::server_settings::ActionButton {onclick:move |_|section.set("Devices"),{tr("Open Devices")}}
+                    }
+                }
+            }
         }
-        if current=="Synchronization" && admin {p {class:"form-help",{tr("Joining a network keeps each server’s project separate. Review project copies before applying changes.")}}}
-        if connected || current=="Devices" {crate::server_access::Panel {project,section:current}}
-        if current=="Servers" && can_configure {crate::server_settings::ServerSettings {project,catalog,storage_status}}
+        if connected || current=="Devices" {
+            crate::server_access::Panel {project,section:current}
+        }
+        if admin && let (Some(session), Ok(endpoint)) = (
+            session.as_ref(), crate::media::server_url(&project.read(), "/api/server-membership"),
+        ) {
+            crate::server_access::NetworkMembership {
+                key:"{endpoint}/{session.server_id}/{session.device.id}",
+                endpoint, section:current, ondevices:move |_|section.set("Devices"),
+            }
+        }
+        if current=="Servers" && can_configure {
+            if !connected {
+                p {class:"form-help",{tr("Your own local server connects automatically. For a remote server, enter its HTTPS address, then open Devices to pair.")}}
+            }
+            crate::server_settings::ServerSettings {project,catalog,storage_status}
+        }
     }
 }
+
 #[component]
 pub(crate) fn GeneralSettings(
     mut effects: Signal<bool>,

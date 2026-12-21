@@ -37,7 +37,7 @@ pub(super) fn TeamChat(project: Signal<Workspace>, can_read: bool, can_send: boo
         notice.set(None);
         busy.set(true);
         let workspace = project.read();
-        let endpoint = crate::media::server_url(&workspace, "/api/project-team-chat");
+        let endpoint = crate::moderation::server_url(&workspace, "/api/project-team-chat");
         let request = TeamChatSend {
             workspace_id: workspace.id.clone(),
             id,
@@ -45,6 +45,7 @@ pub(super) fn TeamChat(project: Signal<Workspace>, can_read: bool, can_send: boo
         };
         spawn(async move {
             let result = async {
+                crate::moderation::recheck().await?;
                 let response = crate::server_access::request(reqwest::Method::POST, &endpoint?)?
                     .timeout(Duration::from_secs(5))
                     .json(&request)

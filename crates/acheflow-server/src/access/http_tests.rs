@@ -536,6 +536,107 @@ async fn workspace_voters_are_isolated_and_keep_their_majority_across_switch_and
 }
 
 #[tokio::test]
+async fn moderation_workspaces_are_live_discoveries_and_do_not_grant_remote_access() {
+    use acheflow_media_api::{
+        peer_messages::{ActiveWorkspace, MessageSupport},
+        project_events::ModerationWorkspace,
+        server_membership::{ServerJoinRequest, ServerRole},
+    };
+    use serde_json::json;
+    let (_directory, access, app, owner) = fixture();
+    let admin = access.registry.authenticate(&owner, now()).unwrap();
+    let viewer = paired(&app, &owner, &[P::ChatRead]).await;
+    let moderator = paired(&app, &owner, &[P::ChatRead, P::ChatDelete]).await;
+    let list = |token| {
+        call(
+            &app,
+            "GET",
+            "/api/moderation/workspaces",
+            token,
+            json!(null),
+            None,
+        )
+    };
+    assert_eq!(
+        list(viewer.token.as_deref()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut peers = Vec::new();
+    for (id, name) in [("11".repeat(16), "first"), ("22".repeat(16), "second")] {
+        let invite = access
+            .registry
+            .invite_server(&admin, ServerRole::Live, now())
+            .unwrap();
+        let reply = access
+            .registry
+            .join_server(
+                ServerJoinRequest {
+                    code: invite.code,
+                    server_id: id,
+                    name: name.into(),
+                },
+                None,
+                now(),
+            )
+            .unwrap();
+        peers.push(reply.token);
+    }
+    let announce = |token: &str, workspace| {
+        access
+            .registry
+            .announce_message_support(
+                token,
+                MessageSupport {
+                    versions: vec![1],
+                    topics: vec![],
+                },
+                Some(workspace),
+                None,
+                None,
+                0,
+            )
+            .unwrap();
+    };
+    announce(&peers[0], ActiveWorkspace::Active { id: "alpha".into() });
+    announce(&peers[1], ActiveWorkspace::Active { id: "beta".into() });
+    let targets: Vec<ModerationWorkspace> =
+        serde_json::from_value(value(list(moderator.token.as_deref()).await).await).unwrap();
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].workspace_id, "alpha");
+    assert_eq!(targets[1].workspace_id, "beta");
+    assert_eq!(targets[1].server_id, "22".repeat(16));
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/api/project-chat-history?workspace_id=alpha",
+            moderator.token.as_deref(),
+            json!(null),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    announce(&peers[0], ActiveWorkspace::Inactive);
+    assert_eq!(
+        value(list(moderator.token.as_deref()).await).await,
+        json!([targets[1]])
+    );
+    let path = format!("/api/server-membership/members/{}", targets[1].server_id);
+    assert_eq!(
+        call(&app, "DELETE", &path, Some(&owner), json!(null), None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        value(list(moderator.token.as_deref()).await).await,
+        json!([])
+    );
+}
+
+#[tokio::test]
 async fn peer_message_receiver_routes_supported_topics_and_ignores_unknown_ones() {
     use acheflow_extension_api::interaction::ChatMessage;
     use acheflow_media_api::{
@@ -5415,4 +5516,136 @@ async fn personal_profile_and_link_routes_are_available_without_access_manage() 
             StatusCode::UNAUTHORIZED
         );
     }
+}
+
+#[tokio::test]
+async fn infrastructure_only_serves_the_directory_without_studio_execution() {
+    use crate::{Shutdown, settings::Args};
+    use clap::Parser;
+    use std::{net::TcpListener, time::Duration};
+
+    let directory = Directory::new();
+    let config = directory.path().with_file_name("server.json");
+    let workspace = config.with_extension("workspace.json");
+    let packages = directory.path().with_extension("packages");
+    // A damaged studio or a reserved RTMP socket must not block the directory.
+    std::fs::write(&workspace, "unreadable project").unwrap();
+    std::fs::write(&packages, "unreadable package store").unwrap();
+    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+    std::fs::write(
+        &config,
+        serde_json::json!({"rtmp_port":reserved.local_addr().unwrap().port()}).to_string(),
+    )
+    .unwrap();
+    let http = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let args = Args::parse_from([
+        "acheflow-server",
+        "--infrastructure-only",
+        "--config",
+        config.to_str().unwrap(),
+        "--listen",
+        &http.to_string(),
+    ]);
+    let shutdown = Shutdown::new();
+    let check = async {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let base = format!("http://{http}");
+        let info = loop {
+            if let Ok(reply) = client.get(format!("{base}/api/server/info")).send().await {
+                break reply
+                    .json::<acheflow_media_api::server::ServerInfo>()
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(info.rtmp_address.port(), 0);
+        let owner = directory.owner();
+        let get = |path: &str| client.get(format!("{base}{path}")).bearer_auth(&owner);
+        let project = get("/api/workspace")
+            .send()
+            .await
+            .unwrap()
+            .json::<acheflow_media_api::server_workspace::WorkspaceState>()
+            .await
+            .unwrap();
+        assert!(project.infrastructure_only);
+        assert!(project.workspace.is_none() && project.summary.is_none() && project.view.is_none());
+        for path in [
+            "/api/access/session",
+            "/api/server-membership/connection",
+            "/api/server-membership/roster",
+            "/api/moderation/workspaces",
+        ] {
+            assert_eq!(
+                get(path).send().await.unwrap().status(),
+                StatusCode::OK,
+                "{path}"
+            );
+            assert_eq!(
+                client
+                    .get(format!("{base}{path}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+        for path in [
+            "/api/live/status",
+            "/api/media/cameras",
+            "/api/relay",
+            "/api/extensions/packages",
+            "/api/control/state",
+            "/api/access/actions/authorize",
+            "/api/workspace/import",
+            "/api/control/commands",
+            "/api/control/executor",
+        ] {
+            let response = if matches!(
+                path,
+                "/api/workspace/import"
+                    | "/api/control/commands"
+                    | "/api/control/executor"
+                    | "/api/access/actions/authorize"
+            ) {
+                client
+                    .post(format!("{base}{path}"))
+                    .bearer_auth(&owner)
+                    .header("x-acheflow-request", "1")
+            } else {
+                get(path)
+            }
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(workspace).unwrap(),
+            "unreadable project"
+        );
+        assert_eq!(
+            std::fs::read_to_string(packages).unwrap(),
+            "unreadable package store"
+        );
+        shutdown.cancel();
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(
+            async { crate::serve(args, None, shutdown.clone()).await.unwrap() },
+            check
+        );
+    })
+    .await
+    .unwrap();
 }

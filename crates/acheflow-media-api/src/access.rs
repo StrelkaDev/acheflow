@@ -122,6 +122,22 @@ pub struct Session {
     pub server_id: String,
     pub device: Device,
 }
+/// A short-lived desktop request. Only the public ID goes to the browser.
+/// The polling secret never leaves the desktop except in the POST body.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserLoginRequest {
+    pub server_id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BrowserLogin {
+    pub server_id: String,
+    pub id: String,
+    pub secret: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PairRequest {

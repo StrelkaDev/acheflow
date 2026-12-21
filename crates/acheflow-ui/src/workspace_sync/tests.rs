@@ -131,6 +131,7 @@ fn state(revision: u64) -> WorkspaceState {
         ..Default::default()
     };
     WorkspaceState {
+        infrastructure_only: false,
         server_id: "fixture-server".into(),
         revision,
         summary: Some(WorkspaceSummary {

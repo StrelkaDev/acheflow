@@ -13,8 +13,11 @@ use axum::{
 use std::sync::Arc;
 
 pub(crate) fn routes(host: Arc<ControlHost>) -> Router {
-    Router::new()
-        .route("/api/workspace", get(snapshot))
+    let routes = Router::new().route("/api/workspace", get(snapshot));
+    if host.infrastructure_only {
+        return routes.with_state(host);
+    }
+    routes
         .route("/api/workspace/import", post(import))
         .with_state(host)
 }
@@ -31,6 +34,7 @@ fn view(host: &ControlHost, principal: &Principal) -> WorkspaceState {
         workspace.clone().map(|w| display(w, principal))
     };
     WorkspaceState {
+        infrastructure_only: host.infrastructure_only,
         server_id: principal.0.server_id.clone(),
         revision,
         summary,

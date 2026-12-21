@@ -45,12 +45,15 @@ fn role_for_key(key: &str) -> Option<ServerRole> {
 }
 
 #[component]
-pub(super) fn Servers(endpoint: String, sync: bool) -> Element {
+pub(crate) fn NetworkMembership(
+    endpoint: String,
+    section: &'static str,
+    ondevices: Callback<()>,
+) -> Element {
     let mut connection = use_signal(|| None::<ServerConnection>);
     let mut stale = use_signal(|| false);
     let mut refresh = use_signal(|| 0u64);
-    let connection_url = format!("{endpoint}/connection");
-    let load_url = connection_url.clone();
+    let load_url = format!("{endpoint}/connection");
     use_resource(move || {
         refresh();
         let url = load_url.clone();
@@ -63,169 +66,269 @@ pub(super) fn Servers(endpoint: String, sync: bool) -> Element {
                         }
                         stale.set(false);
                     }
-                    Err(_) => {
-                        stale.set(true);
-                    }
+                    Err(_) => stale.set(true),
                 }
                 crate::scene_preview::pause(5000).await;
             }
         }
     });
 
-    let current = connection();
-    let access = use_context::<AccessState>();
-    let local_id = access
+    let local_id = use_context::<AccessState>()
         .session
         .read()
         .as_ref()
         .map(|session| session.server_id.clone())
         .unwrap_or_default();
     let reload = Callback::new(move |()| *refresh.write() += 1);
+    let Some(current) = connection() else {
+        return rsx! {
+            if section!="Participants" {
+                if stale() {
+                    p {class:"access-error", role:"alert", {tr("Cannot refresh the server list.")}}
+                } else {
+                    p {class:"form-help", role:"status", {tr("Loading network directory…")}}
+                }
+            }
+        };
+    };
+    let coordinator = match (&current.coordinator_url, &current.roster) {
+        (Some(url), Some(roster))
+            if current.state == State::Connected && !roster.directory_writes_sealed =>
+        {
+            Some((url.clone(), roster.coordinator_id.clone()))
+        }
+        _ => None,
+    };
     rsx! {
-        section { class:"access-card access-devices-card access-servers-card",
-            div {class:"access-card-heading", h3 {{tr(if sync {"Synchronization"} else {"Servers"})}}}
-            if stale() {
+        if let Some((url, id)) = coordinator {
+            coordinator::CoordinatorAccess {
+                key:"{url}/{id}",
+                url, expected_id:id,
+                endpoint, local_id, section, current, stale:stale(), onchanged:reload, ondevices,
+            }
+        } else {
+            NetworkContent {
+                endpoint, local_id, section, current, stale:stale(), onchanged:reload, ondevices,
+            }
+        }
+    }
+}
+
+#[component]
+fn NetworkContent(
+    endpoint: String,
+    local_id: String,
+    section: &'static str,
+    current: ServerConnection,
+    stale: bool,
+    #[props(default)] coordinator: Option<String>,
+    #[props(default)] coordinator_manager: Option<String>,
+    onchanged: Callback<()>,
+    ondevices: Callback<()>,
+) -> Element {
+    if section == "Participants" {
+        return rsx! {};
+    }
+    if section == "Devices" {
+        return rsx! {
+            if stale {
+                p {class:"access-error", role:"alert", {tr("Cannot refresh the server list.")}}
+            } else if current.can_connect {
+                section {class:"access-card access-servers-card network-card",
+                    JoinCoordinator {
+                        key:"{endpoint}",
+                        url:format!("{endpoint}/connection"),
+                        saved_coordinator:current.coordinator_url,
+                        state:current.state,
+                        onchanged,
+                    }
+                }
+            }
+        };
+    }
+
+    let roster = current.roster.as_ref();
+    let local_directory = !stale
+        && current.state == State::Standalone
+        && current.directory_handoff.is_none()
+        && !roster.is_some_and(|roster| roster.directory_writes_sealed);
+    let writable_directory = !stale && current.directory_roles_writable;
+    let coordinator_manager = coordinator_manager.filter(|_| !stale);
+    let member_endpoint = local_directory
+        .then(|| endpoint.clone())
+        .or(coordinator_manager.clone());
+    let show_groups = !stale
+        && (!current.message_support.is_empty()
+            || !current.workspace_voters.is_empty()
+            || current.directory_roles_writable
+            || current.workspace_rules_writable == Some(true));
+    let can_manage_workspace = crate::server_access::allows_all(
+        &acheflow_media_api::access::Permission::WORKSPACE_MANAGEMENT,
+    );
+
+    rsx! {
+        section {class:"access-card access-servers-card network-card",
+            div {class:"access-card-heading", h3 {
+                {tr(match section {
+                    "Overview" => "Network topology",
+                    "Servers" => "Server directory",
+                    _ => "Workspace synchronization",
+                })}
+            }}
+            if stale {
                 p {class:"access-error", role:"alert", {tr("Cannot refresh the server list.")}}
             }
-            if let Some(current) = current.as_ref() {
-                if !sync {
-                    div {class:"network-summary",
-                        strong {{tr("This server")}}
-                        if current.roster.as_ref().is_some_and(|r| r.coordinator_id==local_id) {
-                            span {{tr("Coordinator")}}
-                        }
-                        if let Some(roster)=current.roster.as_ref() {
-                            for member in roster.members.iter() {
-                                span {key:"{member.id}", "{member.name} · ",{ROLES.iter().find(|(role,_,_)| *role==member.role).map(|(_,_,label)|tr(label)).unwrap_or_default()}}
+            if section=="Overview" || section=="Servers" {
+                DirectoryStatus {local_id:local_id.clone(), current:current.clone(), stale}
+            }
+            if section=="Overview" {
+                Topology {local_id:local_id.clone(), current:current.clone(), stale}
+            } else if section=="Servers" {
+                if !stale && coordinator.is_some() && coordinator_manager.is_none() && !writable_directory {
+                    div {class:"network-card-action",
+                        p {class:"form-help", {tr("Sign in to the coordinator in Devices to manage this server directory.")}}
+                        ActionButton {onclick:move |_|ondevices.call(()),{tr("Open Devices")}}
+                    }
+                }
+                if !stale && current.can_connect {
+                    div {class:"network-card-action",
+                        p {class:"form-help", {tr("To connect this server to another network, open Devices.")}}
+                        ActionButton {onclick:move |_|ondevices.call(()),{tr("Open Devices")}}
+                    }
+                }
+                MembershipControls {
+                    local_id:local_id.clone(),
+                    endpoint:member_endpoint,
+                    role_endpoint:writable_directory.then(|| endpoint.clone()),
+                    roster:current.roster.clone(),
+                    onchanged,
+                }
+            } else if section=="Synchronization" {
+                p {class:"form-help",{tr("Joining a network keeps each server’s project separate. Review project copies before applying changes.")}}
+                if let Some(project) = current.local_project.as_ref() {
+                    ProjectVersion {label:"Local saved project", project:project.clone()}
+                }
+                if let Some(project) = current.coordinator_project.as_ref() {
+                    ProjectVersion {label:"Coordinator saved project", project:project.clone()}
+                }
+                if show_groups {
+                    workspace_voters::WorkspaceGroups {
+                        local_id:local_id.clone(), connection:current.clone(),
+                        edit_endpoint:member_endpoint.or_else(||writable_directory.then(||endpoint.clone())),
+                        workspace_leader_endpoint:(current.workspace_rules_writable == Some(true)).then(||endpoint.clone()),
+                        onchanged,
+                    }
+                }
+                if can_manage_workspace && let Some(local_project) = &current.local_project {
+                    div {key:"{endpoint}",
+                        if let Some(summary) = &local_project.summary {
+                            executor_rules::ExecutorRulesPanel {
+                                key:"{summary.id}",
+                                endpoint:format!("{endpoint}/executor-rules"),
+                                editable:!stale && current.workspace_rules_writable.unwrap_or(
+                                    current.state == State::Standalone && current.directory_handoff.is_none()
+                                ),
+                                onchanged,
                             }
                         }
-                    }
-                }
-                if current.directory_roles_writable && !stale() {
-                    p {role:"status", {tr("Server membership changes are committed through OpenRaft")}}
-                } else if let Some(recovery) = current.directory_recovery.as_ref().filter(|_| !stale()) {
-                    p {role:"status", {trf("Network directory via {0} · read-only",
-                        &[&server_label(&local_id, current.roster.as_ref(), &recovery.anchor_id)])}}
-                    p {class:"access-footnote", "{recovery.endpoint}"}
-                } else if let Some(url) = current.coordinator_url.as_ref() {
-                    p {class:"access-footnote", "{url}"}
-                    p {role:"status", {
-                        match current.state {
-                            State::Standalone => "",
-                            State::Pending => tr("Server connection pending"),
-                            State::Connected if current.roster.as_ref().is_some_and(|roster| roster.directory_writes_sealed) =>
-                                tr("Network directory is read-only"),
-                            State::Connected => tr("Connected to coordinator"),
-                            State::Unreachable => tr("Coordinator unavailable. Showing the saved server list."),
-                            State::Revoked => tr("Server access revoked by the coordinator"),
+                        project_copies::ProjectCopies {
+                            endpoint:endpoint.clone(),
+                            connected:!stale && current.state == State::Connected,
+                            local_project:local_project.clone(),
+                            onchanged,
                         }
-                    }}
-                }
-                if let Some(replica) = current.directory_replica.as_ref() {
-                    if !stale() && replica.caught_up {
-                        p {{trf("Network directory replica synchronized · revision {0}", &[&replica.roster_revision])}}
-                    } else {
-                        p {class:"form-help", {trf("Saved network directory replica · revision {0}", &[&replica.roster_revision])}}
-                    }
-                } else if current.roster.as_ref().is_some_and(|roster|
-                    roster.coordinator_id != local_id && roster.anchors.contains_key(&local_id)
-                ) {
-                    p {class:"form-help",{tr("Waiting for the network directory replica.")}}
-                }
-                if let Some(handoff) = current.directory_handoff.as_ref() {
-                    p {role:"status",{trf("Network directory handoff recorded for {0} · revision {1}",
-                        &[&server_label(&local_id,current.roster.as_ref(),&handoff.successor_id), &handoff.directory_revision])}}
-                }
-                if matches!(current.state, State::Connected | State::Unreachable) {
-                    if let Some(project) = current.local_project.as_ref() {
-                        ProjectVersion {label:"Local saved project", project:project.clone()}
-                    }
-                    if let Some(project) = current.coordinator_project.as_ref() {
-                        ProjectVersion {label:"Coordinator saved project", project:project.clone()}
-                    }
-                }
-                if sync && !stale() && (!current.message_support.is_empty() || current.directory_roles_writable || current.workspace_rules_writable == Some(true)) {
-                    if current.state != State::Connected || current.directory_roles_writable || current.workspace_rules_writable == Some(true) {
-                        workspace_voters::WorkspaceGroups {
-                            local_id:local_id.clone(), connection:current.clone(),
-                            edit_endpoint:((current.state == State::Standalone && current.directory_handoff.is_none()
-                                && !current.roster.as_ref().is_some_and(|roster| roster.directory_writes_sealed))
-                                || current.directory_roles_writable)
-                                .then(||endpoint.clone()),
-                            workspace_leader_endpoint:(current.workspace_rules_writable == Some(true)).then(||endpoint.clone()),
-                            onchanged:reload,
-                        }
-                    }
-                    SupportedMessages {
-                        local_id:local_id.clone(),
-                        roster:current.roster.clone(),
-                        nodes:current.message_support.clone(),
                     }
                 }
             }
-            if let Some(current) = current.as_ref() {
-                if sync && crate::server_access::allows_all(&acheflow_media_api::access::Permission::WORKSPACE_MANAGEMENT) {
-                    if let Some(local_project) = &current.local_project {
-                        div {key:"{endpoint}",
-                            if let Some(summary) = &local_project.summary {
-                                executor_rules::ExecutorRulesPanel {
-                                    key:"{summary.id}",
-                                    endpoint:format!("{endpoint}/executor-rules"),
-                                    editable:!stale() && current.workspace_rules_writable.unwrap_or(
-                                        current.state == State::Standalone && current.directory_handoff.is_none()
-                                    ),
-                                    onchanged:reload,
-                                }
-                            }
-                            project_copies::ProjectCopies {
-                                endpoint:endpoint.clone(),
-                                connected:current.state == State::Connected,
-                                local_project:local_project.clone(),
-                                onchanged:reload,
+            if !stale && (section=="Overview" || section=="Synchronization") && !current.message_support.is_empty() {
+                SupportedMessages {local_id, roster:current.roster, nodes:current.message_support}
+            }
+        }
+    }
+}
+
+#[component]
+fn DirectoryStatus(local_id: String, current: ServerConnection, stale: bool) -> Element {
+    let roster = current.roster.as_ref();
+    rsx! {
+        p {role:"status", {
+            tr(match current.state {
+                _ if stale => "Showing the last known network directory.",
+                State::Standalone if roster.is_some_and(|roster| !roster.members.is_empty()) =>
+                    "This server coordinates the network",
+                State::Standalone => "Standalone server",
+                State::Pending => "Server connection pending",
+                State::Connected => "Connected to coordinator",
+                State::Unreachable => "Coordinator unavailable. Showing the saved server list.",
+                State::Revoked => "Server access revoked by the coordinator",
+            })
+        }}
+        if let Some(url) = current.coordinator_url.as_ref() {
+            p {class:"access-footnote", "{url}"}
+        }
+        if current.directory_roles_writable && !stale {
+            p {role:"status", {tr("Server membership changes are committed through OpenRaft")}}
+        } else if let Some(recovery) = current.directory_recovery.as_ref().filter(|_| !stale) {
+            p {role:"status", {trf("Network directory via {0} · read-only",
+                &[&server_label(&local_id, roster, &recovery.anchor_id)])}}
+            p {class:"access-footnote", "{recovery.endpoint}"}
+        } else if roster.is_some_and(|roster| roster.directory_writes_sealed) {
+            p {role:"status", {tr("Network directory is read-only")}}
+        }
+        if let Some(replica) = current.directory_replica.as_ref() {
+            p {class:"form-help", {trf(
+                if !stale && replica.caught_up {"Network directory replica synchronized · revision {0}"}
+                else {"Saved network directory replica · revision {0}"},
+                &[&replica.roster_revision]
+            )}}
+        } else if roster.is_some_and(|roster| roster.coordinator_id != local_id && roster.anchors.contains_key(&local_id)) {
+            p {class:"form-help",{tr("Waiting for the network directory replica.")}}
+        }
+        if let Some(handoff) = current.directory_handoff.as_ref() {
+            p {role:"status",{trf("Network directory handoff recorded for {0} · revision {1}",
+                &[&server_label(&local_id,roster,&handoff.successor_id), &handoff.directory_revision])}}
+        }
+    }
+}
+
+#[component]
+fn Topology(local_id: String, current: ServerConnection, stale: bool) -> Element {
+    let Some(roster) = current.roster.as_ref() else {
+        return rsx! {p {class:"form-help",{tr("No network directory available.")}}};
+    };
+    let discovery = !stale && matches!(current.state, State::Connected | State::Standalone);
+    rsx! {
+        div {class:"network-topology",
+            article {class:"network-node network-coordinator",
+                h4 {{tr("Coordinator")}}
+                if roster.coordinator_id == local_id {span {class:"badge",{tr("This server")}}}
+                if roster.anchors.contains_key(&roster.coordinator_id) {span {class:"badge",{tr("Anchor server")}}}
+            }
+            if !roster.members.is_empty() {
+                ul {class:"network-topology-peers",
+                    for member in &roster.members {
+                        li {key:"{member.id}",class:"network-node",
+                            h4 {"{member.name}"}
+                            if member.id == local_id {span {class:"badge",{tr("This server")}}}
+                            span {class:"badge",{tr(server_role_label(member.role))}}
+                            if roster.anchors.contains_key(&member.id) {span {class:"badge",{tr("Anchor server")}}}
+                            if member.id != local_id {
+                                p {{tr(if discovery && current.message_support.iter().any(|node|node.server_id==member.id && node.valid_for_ms>0)
+                                    {"Recently seen"} else {"Reachability unknown"})}}
                             }
                         }
                     }
-                }
-                if !sync {if current.state == State::Standalone {
-                    MembershipControls {
-                        role_endpoint:None,
-                        endpoint:(current.directory_handoff.is_none()
-                            && !current.roster.as_ref().is_some_and(|roster| roster.directory_writes_sealed))
-                            .then(||endpoint.clone()),
-                        roster:current.roster.clone(),
-                        onchanged:reload,
-                    }
-                } else if current.state == State::Connected
-                    && !current.roster.as_ref().is_some_and(|roster| roster.directory_writes_sealed) {
-                    if let (Some(url), Some(roster)) = (&current.coordinator_url, &current.roster) {
-                        coordinator::CoordinatorControls {
-                            key:"{url}/{roster.coordinator_id}",
-                            url:url.clone(),
-                            roster:roster.clone(),
-                            local_id:local_id.clone(),
-                            workspace_connection:(!stale()).then(||current.clone()),
-                            onchanged:reload,
-                        }
-                    }
-                } else if current.roster.is_some() {
-                    MembershipControls {
-                        endpoint:None,
-                        role_endpoint:(!stale() && current.directory_roles_writable).then(||endpoint.clone()),
-                        roster:current.roster.clone(),
-                        onchanged:reload,
-                    }
-                }
-            }}
-            if let Some(current) = current.filter(|current| !sync && current.can_connect) {
-                JoinCoordinator {
-                    key: "{connection_url}",
-                    url: connection_url,
-                    saved_coordinator: current.coordinator_url,
-                    state: current.state,
-                    onchanged: reload,
                 }
             }
         }
+    }
+}
+
+fn server_role_label(role: ServerRole) -> &'static str {
+    match role {
+        ServerRole::Live => "Live",
+        ServerRole::Relay => "Relay",
+        ServerRole::Moderation => "Moderation",
     }
 }
 
@@ -320,6 +423,7 @@ fn ProjectVersion(
 
 #[component]
 fn MembershipControls(
+    #[props(default)] local_id: String,
     endpoint: Option<String>,
     role_endpoint: Option<String>,
     roster: Option<ServerRoster>,
@@ -417,10 +521,11 @@ fn MembershipControls(
                         endpoint:format!("{endpoint}/directory-handoff"), roster:current.clone(), onchanged,
                     }
                 }
-                if anchor_endpoint.is_some() || current.anchors.contains_key(&current.coordinator_id) {
-                    div {class:"access-device-row",
+                div {class:"network-server-grid",
+                    article {class:"network-node network-server-card",
+                        h4 {{tr("Coordinator")}}
+                        if current.coordinator_id == local_id {span {class:"badge",{tr("This server")}}}
                         div {class:"access-device-copy",
-                            strong {{tr("Coordinator")}}
                             anchors::AnchorSettings {
                                 key:"{current.coordinator_id}:{current.anchors.get(&current.coordinator_id):?}",
                                 endpoint:anchor_endpoint.as_ref().map(|base|format!("{base}/anchors/{}", current.coordinator_id)),
@@ -429,13 +534,12 @@ fn MembershipControls(
                             }
                         }
                     }
-                }
-                if current.members.is_empty() {
-                    p {class:"access-servers-note", {tr("No other servers have joined.")}}
-                }
                 for member in current.members.iter().cloned() {
-                    div {key:"{member.id}", class:"access-device-row",
-                        div {class:"access-device-copy", strong {"{member.name}"}
+                    article {key:"{member.id}", class:"network-node network-server-card",
+                        h4 {"{member.name}"}
+                        if member.id == local_id {span {class:"badge",{tr("This server")}}}
+                        span {class:"badge",{tr(server_role_label(member.role))}}
+                        div {class:"access-device-copy",
                             if edit_members {
                                 MemberRole {
                                     id:member.id.clone(),
@@ -444,8 +548,6 @@ fn MembershipControls(
                                     busy:busy(),
                                     onupdate:update_member,
                                 }
-                            } else {
-                                p {{ROLES.iter().find(|(role, _, _)| *role == member.role).map(|(_, _, label)| tr(label)).unwrap_or_default()}}
                             }
                             anchors::AnchorSettings {
                                 key:"{member.id}:{current.anchors.get(&member.id):?}",
@@ -460,6 +562,10 @@ fn MembershipControls(
                             }
                         }
                     }
+                }
+                }
+                if current.members.is_empty() {
+                    p {class:"access-servers-note", {tr("No other servers have joined.")}}
                 }
             }
             if edit_members {
@@ -608,7 +714,8 @@ fn JoinCoordinator(
 
     rsx! {
         div {class:"access-connect-form",
-            h4 {{tr("Join a coordinator")}}
+            h3 {{tr("Join a coordinator")}}
+            p {class:"access-footnote", {tr("On the coordinator, open Network → Servers, choose a role and select Invite server. Enter the coordinator address, a name for this server and the one-time server invitation code below.")}}
             label {class:"field", span {{tr("Coordinator address")}}
                 input {r#type:"url", maxlength:512, value:coordinator(), readonly:state == State::Pending,
                     disabled:busy(), oninput:move |event|coordinator.set(event.value())}

@@ -1,4 +1,6 @@
 mod persistence;
+mod picker;
+pub(crate) use picker::NetworkPicker;
 
 pub(crate) use persistence::FlushCatalog;
 
@@ -106,6 +108,24 @@ impl Catalog {
         output: Option<crate::audio_monitor::OutputDevice>,
     ) {
         self.preferences.monitor_output = output;
+    }
+    pub(crate) fn moderation_project(
+        &self,
+        workspace_id: &str,
+        endpoint: &str,
+    ) -> Option<Workspace> {
+        use acheflow_media_api::workspace::normalize_server_url;
+        let endpoint = normalize_server_url(endpoint).ok()?;
+        self.workspaces
+            .iter()
+            .find(|record| {
+                record.config.id == workspace_id
+                    && normalize_server_url(&record.config.server_url)
+                        .ok()
+                        .as_ref()
+                        == Some(&endpoint)
+            })
+            .map(|record| record.config.clone())
     }
     pub fn active_id(&self) -> u32 {
         self.active
@@ -222,7 +242,12 @@ pub(crate) fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<St
 
 #[component]
 pub fn WorkspaceSwitcher(project: Signal<Workspace>, mut open: Signal<bool>) -> Element {
-    let name = project.read().name.clone();
+    let name = try_consume_context::<
+        Signal<Option<acheflow_media_api::project_events::ModerationWorkspace>>,
+    >()
+    .and_then(|target| target())
+    .map(|item| item.name)
+    .unwrap_or_else(|| project.read().name.clone());
     rsx! {
         button {class:"workspace-switch",title:"{name}","aria-label":trf("Choose workspace: {0}", &[&name]),"aria-expanded":open().to_string(),"aria-controls":"workspace-manager",onclick:move |_|open.set(!open()),
             span {class:"workspace-icon","A"}
@@ -246,25 +271,31 @@ pub fn Workspaces(
     let mut busy = use_signal(|| false);
     let mut notice = use_signal(String::new);
     let mut creating = use_signal(|| false);
+    let mut managing = use_signal(|| false);
+    use_effect(move || {
+        if !open() {
+            creating.set(false);
+            managing.set(false);
+            notice.set(String::new());
+        }
+    });
     let server = crate::media::server_url(&project.read(), "").unwrap_or_else(|e| e);
     rsx! {div {class:"workspace-controls",
         if open() {section {class:"workspace-manager",id:"workspace-manager",
-            div {class:"panel-heading",div {h2 {{tr("Workspace settings")}}p {{tr("Sources, scenes and both stream formats belong to this workspace.")}}}button {onclick:move |_|open.set(false),{tr("Close")}}}
+            div {class:"panel-heading",h2 {{tr("Workspaces")}}button {onclick:move |_|open.set(false),{tr("Close")}}}
+            picker::Choices {project,catalog,open,local:true}
             div {class:"padded",
+                div {class:"workspace-actions",
+                    button {class:"primary", onclick:move |_|{creating.set(true);managing.set(false);},{tr("+ New workspace")}}
+                    button {onclick:move |_|{open.set(false);onnetwork.call("Servers");},{tr("Connect server")}}
+                    button {"aria-expanded":managing().to_string(), onclick:move |_|{creating.set(false);managing.toggle();},{tr("Workspace settings")}}
+                }
+                if managing() {
+                p {class:"form-help",{tr("Sources, scenes and both stream formats belong to this workspace.")}}
                 Field {label:tr("Workspace name"),value:project.read().name.clone(),change:move |v|project.write().name=v}
                 p {class:"form-help",{trf("Server: {0}", &[&server])}}
-                crate::server_workspace::SavedWorkspace {project,open}
-                div {class:"workspace-list",role:"group","aria-label":tr("Workspaces"),
-                    for workspace in catalog.read().workspaces.clone() {
-                        button {class:if workspace.id==catalog.read().active {"selected"}else{""},onclick:move |_| {
-                            let mut next=catalog.peek().clone();next.update(project.peek().clone());next.active=workspace.id;
-                            if let Some(sync)=sync {sync.local();}
-                            project.set(next.current().clone());catalog.set(next);flush.call(());notice.set(String::new());
-                        },"{workspace.config.name}"}
-                    }
-                }
+                {rsx! {crate::server_workspace::SavedWorkspace {key:"{catalog.read().active_id()}",project,open}}}
                 div {class:"row",
-                    button {class:"primary",onclick:move |_|creating.set(true),{tr("+ New workspace")}}
                     button {disabled:busy(),onclick:move |_| {
                         match project.read().json() {
                             Err(e)=>notice.set(e),
@@ -284,6 +315,8 @@ pub fn Workspaces(
                         }busy.set(false);
                     });},{tr("Add from file")}}
                 }
+                p {class:"form-help",{tr("Workspace files and local storage include RTMP keys.")}}
+                }
                 if creating() {
                     WorkspaceCreation {
                         name:format!("Workspace {}",catalog.read().workspaces.len()+1),
@@ -291,14 +324,13 @@ pub fn Workspaces(
                         cancel:move |_|creating.set(false),
                         create:move |(config,mode):(Workspace,&'static str)| {
                             let mut next=catalog.peek().clone();next.update(project.peek().clone());
-                            if let Some(mut sync)=sync {if mode=="Join existing" {sync.following.set(true);} else {sync.local();}}
+                            if let Some(sync)=sync {sync.begin_selection(mode=="Join existing");}
                             next.add(config.clone());project.set(config);catalog.set(next);flush.call(());
                             creating.set(false);open.set(false);if mode!="Local project" {onnetwork.call(if mode=="Join existing" {"Devices"} else {"Servers"});}
                         }
                     }
                 }
                 p {class:"form-help",role:"status",{storage_status.read().label()}}
-                p {class:"form-help",{tr("Workspace files and local storage include RTMP keys.")}}
                 if !notice.read().is_empty(){p {role:"status",{tr_text(notice())}}}
             }
         }}

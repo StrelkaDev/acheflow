@@ -16,7 +16,7 @@ pub(super) fn ChatHistory(project: Signal<Workspace>) -> Element {
     let target = use_memo(move || {
         let workspace = project.read();
         (
-            crate::media::server_url(&workspace, "/api/project-chat-history"),
+            crate::moderation::server_url(&workspace, "/api/project-chat-history"),
             workspace.id.clone(),
         )
     });

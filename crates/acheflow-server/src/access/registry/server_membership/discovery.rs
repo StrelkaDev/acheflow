@@ -1,6 +1,7 @@
 use super::*;
 use acheflow_extension_api::integration::valid_id;
 use acheflow_media_api::peer_messages::{ActiveWorkspace, MessageSupport, ServerMessageSupport};
+use acheflow_media_api::project_events::ModerationWorkspace;
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::Instant;
 
@@ -172,6 +173,60 @@ pub(in crate::access) struct PeerDirectory {
 }
 
 impl Registry {
+    pub(in crate::access) fn moderation_workspaces(
+        &self,
+        actor: &Session,
+        now: u64,
+    ) -> Result<Vec<ModerationWorkspace>> {
+        let inner = self.inner.lock().map_err(|_| unavailable())?;
+        let actor = inner.disk.current(actor, now)?;
+        if !ModerationWorkspace::can_discover(&actor.device.permissions) {
+            return Err(forbidden());
+        }
+        let local = &inner.disk.server_id;
+        let membership = &inner.disk.server_membership;
+        let roster = membership.routing_roster(local).ok_or_else(unavailable)?;
+        // Only fresh, authenticated announcements by current members. Neither
+        // a saved configuration nor this server's active project is evidence.
+        Ok(inner
+            .discovery
+            .view(local, Some(&roster), Instant::now())
+            .into_iter()
+            .filter_map(|record| {
+                let ActiveWorkspace::Active { id: workspace_id } = record.workspace? else {
+                    return None;
+                };
+                let server_id = record.server_id;
+                let name = roster
+                    .members
+                    .iter()
+                    .find(|peer| peer.id == server_id)
+                    .map(|peer| peer.name.clone())
+                    .unwrap_or_else(|| server_id.clone());
+                let endpoint = roster
+                    .anchors
+                    .get(&server_id)
+                    .cloned()
+                    .or_else(|| {
+                        membership
+                            .upstream
+                            .as_ref()
+                            .filter(|upstream| {
+                                !upstream.revoked && server_id == roster.coordinator_id
+                            })
+                            .map(|upstream| upstream.endpoint.clone())
+                    })
+                    .unwrap_or_default();
+                Some(ModerationWorkspace {
+                    workspace_id,
+                    name,
+                    server_id,
+                    endpoint,
+                })
+            })
+            .collect())
+    }
+
     pub(in crate::access) fn anchor_delivery_peers(
         &self,
         workspace: &str,

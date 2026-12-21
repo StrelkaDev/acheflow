@@ -1,5 +1,7 @@
 mod history;
+mod network;
 mod remote;
+pub(crate) use network::{recheck, server_url, spawn_chat};
 
 use crate::{
     live_client::LiveClient,
@@ -35,11 +37,24 @@ fn allowed(section: &str) -> bool {
 }
 
 pub(crate) fn available() -> bool {
+    if network::selected().is_some() {
+        return network::authorized();
+    }
     SECTIONS.into_iter().any(allowed)
 }
 
 #[component]
 pub(crate) fn Moderation(project: Signal<Workspace>) -> Element {
+    if let Some(target) = network::selected() {
+        if !network::authorized() {
+            return rsx! {p {role:"status",{tr("The selected server did not grant access to this view.")}}};
+        }
+        return rsx! {
+            network::NetworkModeration {
+                key:"{target.server_id}/{target.workspace_id}/{target.endpoint}", target, project
+            }
+        };
+    }
     let workspace = project.read();
     rsx! {ModerationPages {key:"{workspace.id}/{workspace.server_url}",project}}
 }
@@ -68,28 +83,39 @@ fn ModerationPages(project: Signal<Workspace>) -> Element {
                         onclick:move |_|tab.set(option),{tr(option)}}
                 }
             }
-            div {class:"live-pages",
-                main {class:"tab-scroll active",
-                    div {class:"live-content",
-                        if matches!(selected, "Analytics" | "Preview" | "Interactive") {
-                            remote::ServerPicker {project,endpoint,servers}
-                        }
-                        match selected {
-                            "Analytics" | "Preview" | "Interactive" if !endpoint.read().is_empty() => rsx! {
-                                remote::RemoteMonitor {key:"{endpoint}",endpoint:endpoint(), workspace_id:project.read().id.clone(),section:selected}
-                            },
-                            "Analytics" if relay => rsx! {crate::relay::RelayAnalytics {project}},
-                            "Analytics" => rsx! {crate::live::Analytics {hide_notice:true}},
-                            "Preview" if relay => rsx! {crate::relay::monitor::Monitor {project,hide_chat:true}},
-                            "Preview" => rsx! {LivePreview {key:"{project.read().id}-{project.read().server_url}",project}},
-                            "Chat" => rsx! {crate::interaction::ChatPanel {}},
-                            "Interactive" => rsx! {crate::interaction::InteractivePage {key:"{project.read().id}",relay_mode:relay}},
-                            "Event history" => rsx! {history::History {key:"{project.read().id}-{project.read().server_url}",project}},
-                            _ => VNode::empty(),
-                        }
-                    }
+            ModerationBody {selected,
+                if matches!(selected, "Analytics" | "Preview" | "Interactive") {
+                    remote::ServerPicker {project,endpoint,servers}
+                }
+                match selected {
+                    "Analytics" | "Preview" | "Interactive" if !endpoint.read().is_empty() => rsx! {
+                        remote::RemoteMonitor {key:"{endpoint}",endpoint:endpoint(), workspace_id:project.read().id.clone(),section:selected}
+                    },
+                    "Analytics" if relay => rsx! {crate::relay::RelayAnalytics {project}},
+                    "Analytics" => rsx! {crate::live::Analytics {hide_notice:true}},
+                    "Preview" if relay => rsx! {crate::relay::monitor::Monitor {project,hide_chat:true}},
+                    "Preview" => rsx! {LivePreview {key:"{project.read().id}-{project.read().server_url}",project}},
+                    "Chat" => rsx! {crate::interaction::ChatPanel {}},
+                    "Interactive" => rsx! {crate::interaction::InteractivePage {key:"{project.read().id}",relay_mode:relay}},
+                    "Event history" => rsx! {history::History {key:"{project.read().id}-{project.read().server_url}",project}},
+                    _ => VNode::empty(),
                 }
             }
+        }
+    }
+}
+
+#[component]
+fn ModerationBody(selected: &'static str, children: Element) -> Element {
+    let docked = selected != "Chat" && allowed("Chat");
+    rsx! {
+        div {class:"moderation-body",
+            div {class:"live-pages",
+                main {class:"tab-scroll active",
+                    div {class:"live-content", {children}}
+                }
+            }
+            crate::dashboard::BroadcastChat {docked}
         }
     }
 }

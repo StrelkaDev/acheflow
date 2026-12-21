@@ -1,6 +1,6 @@
 use super::{
     super::{get_session, pair_device, restore_session},
-    MembershipControls,
+    NetworkContent,
 };
 use crate::{
     localization::{tr, tr_text},
@@ -8,7 +8,7 @@ use crate::{
 };
 use acheflow_media_api::{
     access::{Permission, Session},
-    server_membership::{ServerConnection, ServerRoster},
+    server_membership::ServerConnection,
 };
 use dioxus_native::prelude::*;
 
@@ -21,12 +21,16 @@ fn can_manage(session: &Session, coordinator_id: &str) -> bool {
 }
 
 #[component]
-pub(super) fn CoordinatorControls(
+pub(super) fn CoordinatorAccess(
     url: String,
-    roster: ServerRoster,
+    expected_id: String,
+    endpoint: String,
     local_id: String,
-    workspace_connection: Option<ServerConnection>,
+    section: &'static str,
+    current: ServerConnection,
+    stale: bool,
     onchanged: Callback<()>,
+    ondevices: Callback<()>,
 ) -> Element {
     let mut session = use_signal(|| None::<Session>);
     let mut finished_probe = use_signal(|| false);
@@ -36,7 +40,6 @@ pub(super) fn CoordinatorControls(
     let mut code = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut login_generation = use_signal(|| 0u64);
-    let expected_id = roster.coordinator_id.clone();
     let access_url = format!("{url}/api/access");
     let session_url = format!("{access_url}/session");
     let probe_id = expected_id.clone();
@@ -104,58 +107,74 @@ pub(super) fn CoordinatorControls(
         });
     };
 
+    #[cfg(not(target_arch = "wasm32"))]
+    let browser_login = super::super::browser_login::use_browser_login(
+        url.clone(),
+        expected_id.clone(),
+        name,
+        busy,
+        login_generation,
+        login_error,
+        session,
+    );
+    #[cfg(target_arch = "wasm32")]
+    let browser_login = rsx! {};
     let observed = session();
     let manager = observed
         .as_ref()
-        .filter(|session| can_manage(session, &expected_id));
+        .is_some_and(|session| can_manage(session, &expected_id));
     rsx! {
-        if let Some(connection) = workspace_connection {
-            super::workspace_voters::WorkspaceGroups {
-                local_id,connection,
-                edit_endpoint:manager.map(|_|format!("{url}/api/server-membership")),
-                workspace_leader_endpoint:None,
-                onchanged,
+        if section=="Devices" {
+            section {class:"access-card access-servers-card network-card",
+                div {class:"access-card-heading",
+                    h3 {{tr("Coordinator access")}}
+                    p {"{url}"}
+                }
+                if manager {
+                    p {role:"status", {tr("Signed in to the coordinator with access management permission.")}}
+                } else {
+                    if !finished_probe() {
+                        p {role:"status", {tr("Checking coordinator access…")}}
+                    } else {
+                        div {class:"access-connect-form",
+                            if observed.is_some() {
+                                p {role:"status", {tr("Your coordinator session cannot manage access.")}}
+                            }
+                            label {class:"field", span {{tr("Device name")}}
+                                input {r#type:"text", maxlength:80, value:name(), disabled:busy(),
+                                    oninput:move |event| name.set(event.value())}
+                            }
+                            {browser_login}
+                            strong {{tr("Sign in with an invitation code")}}
+                            ol {class:"network-sign-in-steps",
+                                li {{tr("Open the coordinator at the address above and sign in as an administrator.")}}
+                                li {{tr("On the coordinator, open Network → Participants → Invite a participant. Under Customize permissions, enable Manage device access and create an invitation.")}}
+                                li {{tr("Return here, enter a name for this device and paste the invitation code.")}}
+                            }
+                            label {class:"field", span {{tr("Coordinator device invitation")}}
+                                input {r#type:"password", maxlength:64, autocomplete:"off", value:code(), disabled:busy(),
+                                    oninput:move |event| code.set(event.value())}
+                            }
+                            ActionButton {class:"primary",
+                                disabled:busy() || name.read().trim().is_empty() || code.read().trim().is_empty(),
+                                onclick:sign_in, {tr("Sign in to coordinator")}
+                            }
+                        }
+                    }
+                    if !probe_error.read().is_empty() {
+                        p {class:"access-error", role:"alert", {tr_text(probe_error())}}
+                    }
+                    if !login_error.read().is_empty() {
+                        p {class:"access-error", role:"alert", {tr_text(login_error())}}
+                    }
+                }
             }
         }
-        if let Some(manager) = manager {
-            MembershipControls {
-                key:"{manager.server_id}/{manager.device.id}",
-                role_endpoint:None,
-                endpoint:Some(format!("{url}/api/server-membership")),
-                roster:Some(roster),
-                onchanged,
-            }
-        } else {
-            MembershipControls {endpoint:None, role_endpoint:None, roster:Some(roster), onchanged}
-            div {class:"access-connect-form",
-                h4 {{tr("Manage servers through the coordinator")}}
-                if !finished_probe() {
-                    p {role:"status", {tr("Checking coordinator access…")}}
-                } else {
-                    p {class:"access-footnote", {tr("Use a device invitation with access management permission from the coordinator.")}}
-                    if observed.is_some() {
-                        p {role:"status", {tr("Your coordinator session cannot manage access.")}}
-                    }
-                    label {class:"field", span {{tr("Device name")}}
-                        input {r#type:"text", maxlength:80, value:name(), disabled:busy(),
-                            oninput:move |event| name.set(event.value())}
-                    }
-                    label {class:"field", span {{tr("Coordinator device invitation")}}
-                        input {r#type:"password", maxlength:64, autocomplete:"off", value:code(), disabled:busy(),
-                            oninput:move |event| code.set(event.value())}
-                    }
-                    ActionButton {class:"primary",
-                        disabled:busy() || name.read().trim().is_empty() || code.read().trim().is_empty(),
-                        onclick:sign_in, {tr("Sign in to coordinator")}
-                    }
-                }
-                if !probe_error.read().is_empty() {
-                    p {class:"access-error", role:"alert", {tr_text(probe_error())}}
-                }
-                if !login_error.read().is_empty() {
-                    p {class:"access-error", role:"alert", {tr_text(login_error())}}
-                }
-            }
+        NetworkContent {
+            endpoint, local_id, section, current, stale,
+            coordinator:Some(url.clone()),
+            coordinator_manager:manager.then(||format!("{url}/api/server-membership")),
+            onchanged, ondevices,
         }
     }
 }

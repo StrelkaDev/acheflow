@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acheflow Desktop</title>
+<style>
+  :root {color-scheme: dark; font: 16px/1.55 system-ui; color: #eef3fb; background: #10141c}
+  body {margin: 0; min-height: 100svh; display: grid; place-items: center}
+  main {width: min(27rem, 85vw); padding: 2rem 0; overflow-wrap: anywhere}
+  h1 {font-size: 1.65rem; line-height: 1.25}
+  strong {color: #84e7d2}
+  dl {background: #1b2330; padding: 1rem 1.25rem; border-radius: .75rem}
+  dt {font-size: .85rem; color: #acbacc}
+  dd {font-weight: 600; margin: 0 0 .75rem; unicode-bidi: isolate}
+  dd:last-child {font: bold 1.5rem monospace; letter-spacing: .14rem; margin-bottom: 0}
+  button {border: none; padding: .75rem 1rem; border-radius: .6rem; font: inherit; cursor: pointer; margin: 0 .4rem .5rem 0}
+  #allow {background: #84e7d2; color: #08251d}
+</style>
+<main>
+  <strong>Acheflow Desktop</strong>
+  <h1 id="title"></h1>
+  <p id="status" role="status"></p>
+  <section id="review" hidden>
+    <dl>
+      <dt id="profileLabel"></dt><dd id="profile"></dd>
+      <dt id="nameLabel"></dt><dd id="name"></dd>
+      <dt id="codeLabel"></dt><dd id="code"></dd>
+    </dl>
+    <p id="warning"></p>
+    <button id="decline"></button>
+    <button id="allow"></button>
+  </section>
+</main>
+<script src="./device-login.js"></script>
+</html>

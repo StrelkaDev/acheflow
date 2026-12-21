@@ -163,7 +163,14 @@ async fn upload_install_and_execution_consent_are_distinct_permissions_and_survi
     let restored = Access::open(directory.path(), host.clone()).unwrap();
     assert!(host.extension(&review.id).is_some());
     assert!(host.package_execution_allowed(&review.id));
-    assert_eq!(restored.package_store.installed().unwrap().len(), 1);
+    assert_eq!(
+        super::package_store(&restored)
+            .unwrap()
+            .installed()
+            .unwrap()
+            .len(),
+        1
+    );
     host.runtime.shutdown.cancel();
 }
 #[tokio::test]
@@ -260,6 +267,12 @@ async fn slow_uploads_are_bounded_before_buffering_and_revocation_prevents_stagi
         .unwrap();
     release.send(()).unwrap();
     assert_eq!(pending.await.unwrap().status(), StatusCode::UNAUTHORIZED);
-    assert!(access.package_store.installed().unwrap().is_empty());
+    assert!(
+        super::package_store(&access)
+            .unwrap()
+            .installed()
+            .unwrap()
+            .is_empty()
+    );
     host.runtime.shutdown.cancel();
 }

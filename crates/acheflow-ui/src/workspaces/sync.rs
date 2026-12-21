@@ -107,6 +107,24 @@ fn reconcile(
     Ok((config, conflict))
 }
 impl Catalog {
+    /// Endpoints with a verified merge base. Imported files never carry replicas.
+    pub(super) fn known_servers(&self) -> Vec<(String, String)> {
+        let mut known = Vec::new();
+        for record in &self.workspaces {
+            let Some(replica) = record.replica.as_ref() else {
+                continue;
+            };
+            let Ok(address) = crate::media::server_url(&record.config, "") else {
+                continue;
+            };
+            let pair = (address, replica.server.clone());
+            if !known.contains(&pair) {
+                known.push(pair);
+            }
+        }
+        known
+    }
+
     pub(crate) fn editable_base(&self, local: &Workspace) -> Option<&Workspace> {
         self.workspaces
             .iter()
@@ -265,6 +283,17 @@ impl Catalog {
         local: &Workspace,
         state: &WorkspaceState,
     ) -> Result<Option<Update>, String> {
+        self.sync_server_at(local, state, &local.server_url)
+    }
+
+    /// Keep the outgoing draft bound to its original endpoint. Only the incoming
+    /// record uses the server that supplied the verified snapshot.
+    pub(crate) fn sync_server_at(
+        &mut self,
+        local: &Workspace,
+        state: &WorkspaceState,
+        address: &str,
+    ) -> Result<Option<Update>, String> {
         let editable = state.workspace.is_some();
         let Some(remote) = state.workspace.as_ref().or(state.view.as_ref()) else {
             return Ok(None);
@@ -274,9 +303,16 @@ impl Catalog {
         {
             return Err("Invalid server workspace version.".into());
         }
-        let endpoint = crate::media::server_url(local, "")?;
+        let endpoint = if address == local.server_url {
+            crate::media::server_url(local, "")?
+        } else {
+            acheflow_media_api::workspace::normalize_server_url(address)?
+        };
         let index = self.workspaces.iter().position(|r| {
             r.config.id == remote.id
+                && r.replica
+                    .as_ref()
+                    .is_none_or(|base| base.server == state.server_id)
                 && crate::media::server_url(&r.config, "").ok().as_ref() == Some(&endpoint)
         });
         if let Some(index) = index
@@ -291,7 +327,7 @@ impl Catalog {
             Some(index) => index,
             None => {
                 let mut project = remote.clone();
-                project.server_url = local.server_url.clone();
+                project.server_url = address.to_owned();
                 self.add(project);
                 self.workspaces.len() - 1
             }
@@ -304,7 +340,7 @@ impl Catalog {
         let current = record.config.clone();
         let (config, mut conflict) = reconcile(&current, remote, previous, editable)?;
         let mut project = config;
-        project.server_url = local.server_url.clone();
+        project.server_url = address.to_owned();
         project.client_extensions = current.client_extensions;
         project.client_callback_proxy_url = current.client_callback_proxy_url;
         project.edit_revision = if editable && conflict {

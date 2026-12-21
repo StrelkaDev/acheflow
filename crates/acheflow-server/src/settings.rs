@@ -17,6 +17,9 @@ use tokio::sync::Mutex;
 #[derive(Debug, Default, Parser)]
 #[command(version, about = "Acheflow stream server")]
 pub struct Args {
+    /// Serve network directory, anchor and moderation APIs without studio execution.
+    #[arg(long, conflicts_with_all = ["native_links", "forward_stdin", "rtmp_listen", "rtmp_port"])]
+    pub infrastructure_only: bool,
     /// Desktop-owned process: parent stdin lifetime controls graceful shutdown.
     #[arg(long, conflicts_with = "forward_stdin")]
     pub desktop_managed: bool,

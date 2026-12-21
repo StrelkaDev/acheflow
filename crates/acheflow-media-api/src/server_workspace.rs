@@ -24,6 +24,9 @@ pub struct SavedProject {
 // No Debug: configurations can contain ingest and output keys.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WorkspaceState {
+    /// The server provides network services without a local studio or executors.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub infrastructure_only: bool,
     pub server_id: String,
     pub revision: u64,
     pub summary: Option<WorkspaceSummary>,

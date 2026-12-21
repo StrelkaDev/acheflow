@@ -68,6 +68,9 @@ pub fn run_from(
     let args = settings::Args::parse_from(args);
     #[cfg(target_os = "macos")]
     {
+        if args.infrastructure_only {
+            return run_parsed(args, request, Shutdown::new());
+        }
         std::thread::scope(|scope| {
             let backend = scope.spawn(move || {
                 run_parsed(args, request, Shutdown::new()).map_err(|error| error.to_string())
@@ -109,6 +112,10 @@ async fn serve(
     request: Option<acheflow_launcher::Request>,
     shutdown: Shutdown,
 ) -> Result<(), Box<dyn Error>> {
+    let infrastructure_only = args.infrastructure_only;
+    if infrastructure_only && request.is_some() {
+        return Err("Native activation is unavailable in infrastructure mode.".into());
+    }
     let desktop = desktop::Desktop::new(args.desktop_managed)?;
     let receiver = match native_activation::prepare(&args, request).await? {
         native_activation::Launch::Serve(receiver) => receiver,
@@ -121,22 +128,75 @@ async fn serve(
     let settings = settings::SettingsState::from_args(args)?;
     let config = &settings.active;
     let http_tls = tls::load(&config.http_tls)?;
-    let rtmp_tls = tls::load(&config.rtmp_tls)?;
     let listener =
         tokio::net::TcpListener::bind((config.http_host.as_str(), config.http_port)).await?;
-    let rtmp_listener =
-        tokio::net::TcpListener::bind((config.rtmp_host.as_str(), config.rtmp_port)).await?;
     crate::desktop::log(format_args!(
         "Acheflow listening on {}://{}",
         if http_tls.is_some() { "https" } else { "http" },
         listener.local_addr()?
     ));
+    let http_address = listener.local_addr()?;
+    let discovery = |rtmp_address| {
+        Router::new()
+            .route("/healthz", get(|| async { "ok\n" }))
+            .route(
+                "/api/server/info",
+                get({
+                    let info = acheflow_media_api::server::ServerInfo {
+                        protocol_version: acheflow_media_api::server::SERVER_PROTOCOL_VERSION,
+                        version: env!("CARGO_PKG_VERSION").into(),
+                        process_id: std::process::id(),
+                        managed_instance: desktop.instance,
+                        desktop_attached: false,
+                        http_address,
+                        rtmp_address,
+                    };
+                    let attached = desktop.attached;
+                    move || {
+                        let mut info = info.clone();
+                        info.desktop_attached = attached.load(std::sync::atomic::Ordering::Acquire);
+                        async move { axum::Json(info) }
+                    }
+                }),
+            )
+    };
+    let web_root = assets::web_root();
+    if infrastructure_only {
+        crate::desktop::log(format_args!(
+            "Network infrastructure only, studio execution disabled"
+        ));
+        let host = control::ControlHost::infrastructure();
+        let runtime_shutdown = host.runtime.shutdown.clone();
+        let access = access::Access::open(access_path, host.clone())?;
+        let app = discovery(std::net::SocketAddr::new(http_address.ip(), 0))
+            .merge(server_workspace::routes(host))
+            .merge(
+                access
+                    .routes()
+                    .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+            )
+            .layer(cors)
+            .fallback_service(ServeDir::new(web_root).append_index_html_on_directories(true))
+            .layer(axum::middleware::from_fn(diagnostics::requests));
+        return serve_http(
+            listener,
+            http_tls,
+            app,
+            access,
+            runtime_shutdown,
+            shutdown,
+            desktop.shutdown,
+        )
+        .await;
+    }
+    let rtmp_tls = tls::load(&config.rtmp_tls)?;
+    let rtmp_listener =
+        tokio::net::TcpListener::bind((config.rtmp_host.as_str(), config.rtmp_port)).await?;
     crate::desktop::log(format_args!(
         "{} ingest listening on {}",
         if rtmp_tls.is_some() { "RTMPS" } else { "RTMP" },
         rtmp_listener.local_addr()?
     ));
-    let web_root = assets::web_root();
     let capabilities = tokio::select! {
         _ = shutdown.cancelled() => return Ok(()),
         _ = desktop.shutdown.cancelled() => return Ok(()),
@@ -242,32 +302,12 @@ async fn serve(
             get(application_audio::list),
         )
         .route("/api/server/logs", get(diagnostics::get))
-        .route("/healthz", get(|| async { "ok\n" }))
-        .route(
-            "/api/server/info",
-            get({
-                let info = acheflow_media_api::server::ServerInfo {
-                    protocol_version: acheflow_media_api::server::SERVER_PROTOCOL_VERSION,
-                    version: env!("CARGO_PKG_VERSION").into(),
-                    process_id: std::process::id(),
-                    managed_instance: desktop.instance,
-                    desktop_attached: false,
-                    http_address: listener.local_addr()?,
-                    rtmp_address: rtmp_listener.local_addr()?,
-                };
-                let attached = desktop.attached;
-                move || {
-                    let mut info = info.clone();
-                    info.desktop_attached = attached.load(std::sync::atomic::Ordering::Acquire);
-                    async move { axum::Json(info) }
-                }
-            }),
-        )
         .route(
             "/api/media/capabilities",
             get(ffmpeg::get).post(ffmpeg::refresh),
         )
         .with_state(media_state)
+        .merge(discovery(rtmp_listener.local_addr()?))
         .merge(live_routes)
         .merge(relay::routes(runtime.clone()))
         .merge(control_routes)
@@ -282,25 +322,59 @@ async fn serve(
         .merge(settings_routes)
         .fallback_service(ServeDir::new(web_root).append_index_html_on_directories(true))
         .layer(axum::middleware::from_fn(diagnostics::requests));
-    let app = access.protect(app);
-    let membership_task = tokio::spawn(access.clone().sync_server_membership(runtime.shutdown.clone()));
-    let directory_quorum_task = tokio::spawn(access.sync_directory_quorum(runtime.shutdown.clone()));
     let rtmp_runtime = runtime.clone();
     let rtmp_task = tokio::spawn(async move {
         if let Err(error) = rtmp::serve(rtmp_listener, rtmp_runtime, rtmp_tls).await {
             crate::desktop::log(format_args!("RTMP listener stopped: {error}"));
         }
     });
+    let result = serve_http(
+        listener,
+        http_tls,
+        app,
+        access,
+        runtime.shutdown.clone(),
+        shutdown,
+        desktop.shutdown,
+    )
+    .await;
+    control_host.providers.suspend(&control_host).await;
+    runtime.close().await;
+    if let Some(task) = native_task {
+        let _ = task.await;
+    }
+    let _ = mcp_task.await;
+    let _ = rtmp_task.await;
+    result
+}
+
+async fn serve_http(
+    listener: tokio::net::TcpListener,
+    http_tls: Option<axum_server::tls_openssl::OpenSSLConfig>,
+    app: Router,
+    access: std::sync::Arc<access::Access>,
+    runtime_shutdown: Shutdown,
+    shutdown: Shutdown,
+    desktop_shutdown: Shutdown,
+) -> Result<(), Box<dyn Error>> {
+    let app = access.protect(app);
+    let membership_task = tokio::spawn(
+        access
+            .clone()
+            .sync_server_membership(runtime_shutdown.clone()),
+    );
+    let directory_quorum_task =
+        tokio::spawn(access.sync_directory_quorum(runtime_shutdown.clone()));
+    let shutdown_runtime = runtime_shutdown.clone();
     let handle = axum_server::Handle::new();
     let shutdown_handle = handle.clone();
-    let shutdown_runtime = runtime.clone();
     let shutdown_task = tokio::spawn(async move {
         tokio::select! {
             _ = shutdown_signal() => {},
             _ = shutdown.cancelled() => {},
-            _ = desktop.shutdown.cancelled() => {},
+            _ = desktop_shutdown.cancelled() => {},
         }
-        shutdown_runtime.shutdown.cancel();
+        shutdown_runtime.cancel();
         shutdown_handle.graceful_shutdown(Some(Duration::from_secs(10)));
     });
     let listener = listener.into_std()?;
@@ -317,15 +391,9 @@ async fn serve(
             .await
     };
     shutdown_task.abort();
-    control_host.providers.suspend(&control_host).await;
-    runtime.close().await;
+    runtime_shutdown.cancel();
     membership_task.abort();
     let _ = directory_quorum_task.await;
-    if let Some(task) = native_task {
-        let _ = task.await;
-    }
-    let _ = mcp_task.await;
-    let _ = rtmp_task.await;
     result?;
     Ok(())
 }

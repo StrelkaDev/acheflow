@@ -5,6 +5,124 @@ use blitz_traits::{
     shell::Viewport,
 };
 use dioxus_native::DioxusDocument;
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy)]
+struct NetworkTestState {
+    section: &'static str,
+    can_join: bool,
+}
+
+type TestNetwork = Rc<Cell<Option<Signal<NetworkTestState>>>>;
+
+fn network_panel() -> Element {
+    let mut active = use_signal(|| NetworkTestState {
+        section: "Overview",
+        can_join: false,
+    });
+    use_context::<TestNetwork>().set(Some(active));
+    let current = use_hook(|| {
+        serde_json::from_value::<ServerConnection>(serde_json::json!({
+            "state": "standalone",
+            "roster": {
+                "coordinator_id": "local",
+                "revision": 1,
+                "members": [{
+                    "id": "relay",
+                    "name": "Backup relay",
+                    "role": "relay"
+                }],
+                "anchors": {"relay": "https://relay.example"},
+            },
+            "can_connect": false,
+            "message_support": [{
+                "server_id": "relay",
+                "support": {"versions": [1], "topics": []},
+                "workspace": {"state": "active", "id": "project"},
+                "valid_for_ms": 1000
+            }]
+        }))
+        .unwrap()
+    });
+    let mut current = current.clone();
+    if active().can_join {
+        current.can_connect = true;
+        current.roster.as_mut().unwrap().members.clear();
+        current.roster.as_mut().unwrap().anchors.clear();
+        current.message_support.clear();
+    }
+    rsx! {
+        style {{include_str!("../../dashboard.css")}}
+        NetworkContent {
+            endpoint:"https://server.example/membership",
+            local_id:"local",
+            section:active().section,
+            current,
+            stale:false,
+            onchanged: |_| {},
+            ondevices: move |_| active.write().section = "Devices",
+        }
+    }
+}
+
+#[tokio::test]
+async fn network_overview_cards_and_synchronization_show_distinct_controls() {
+    let active = TestNetwork::default();
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(network_panel).with_root_context(active.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    settle(&mut doc);
+    let mut active = active.get().unwrap();
+    let content = |doc: &DioxusDocument, selector: &str| {
+        let document = doc.inner.borrow();
+        document
+            .query_selector(selector)
+            .unwrap()
+            .and_then(|id| document.get_node(id))
+            .map(|node| node.text_content())
+    };
+    let overview = content(&doc, ".network-topology").unwrap();
+    assert!(overview.contains("Backup relay"));
+    assert!(overview.contains("Anchor server"));
+    assert!(overview.contains("Recently seen"));
+    assert!(content(&doc, ".access-server-invite").is_none());
+    assert!(content(&doc, ".access-connect-form").is_none());
+
+    active.write().section = "Servers";
+    settle(&mut doc);
+    assert!(content(&doc, ".network-topology").is_none());
+    assert!(
+        content(&doc, ".network-server-grid")
+            .unwrap()
+            .contains("Backup relay")
+    );
+    assert!(content(&doc, ".access-anchor-toggle").is_some());
+    assert!(content(&doc, ".access-server-invite").is_some());
+    assert!(content(&doc, ".access-connect-form").is_none());
+
+    active.write().section = "Synchronization";
+    settle(&mut doc);
+    assert!(content(&doc, ".network-server-grid").is_none());
+    assert!(content(&doc, ".access-server-invite").is_none());
+    let synchronization = content(&doc, ".network-card").unwrap();
+    assert!(synchronization.contains("Workspace synchronization"));
+    assert!(synchronization.contains("Active workspace groups"));
+
+    active.set(NetworkTestState {
+        section: "Servers",
+        can_join: true,
+    });
+    settle(&mut doc);
+    assert!(content(&doc, ".access-connect-form").is_none());
+    activate(&mut doc, ".network-card-action button");
+    assert_eq!(active().section, "Devices");
+    let join = content(&doc, ".access-connect-form").unwrap();
+    assert!(join.contains("Join a coordinator"));
+    assert!(join.contains("Network → Servers"));
+    assert!(join.contains("One-time server invitation code"));
+}
 
 fn server_panel() -> Element {
     let endpoint = "https://server.example/membership";

@@ -22,6 +22,8 @@ pub(crate) struct WorkspaceSync {
     pub following: Signal<bool>,
     pub ready: Signal<bool>,
     pub empty: Signal<bool>,
+    pub infrastructure_only: Signal<bool>,
+    selection: Signal<u64>,
     pub error: Signal<Option<String>>,
     project: Signal<Workspace>,
     catalog: Signal<Catalog>,
@@ -317,7 +319,9 @@ impl WorkspaceSync {
     ) -> Result<(), String> {
         let mut next = self.catalog.peek().clone();
         let update = next.sync_server(&self.project.peek(), state)?;
-        self.empty.set(state.summary.is_none());
+        self.infrastructure_only.set(state.infrastructure_only);
+        self.empty
+            .set(!state.infrastructure_only && state.summary.is_none());
         if let Some(update) = update {
             if *self.project.peek() != update.project {
                 self.project.set(update.project);
@@ -333,8 +337,15 @@ impl WorkspaceSync {
         }
         Ok(())
     }
-    pub fn local(mut self) {
-        self.following.set(false);
+    pub fn local(self) {
+        self.begin_selection(false);
+    }
+    pub(crate) fn begin_selection(mut self, follow: bool) {
+        *self.selection.write() += 1;
+        self.ready.set(false);
+        self.empty.set(false);
+        self.error.set(None);
+        self.following.set(follow);
         self.control.sync_conflict.set(false);
     }
     pub fn resolve(mut self, use_server: bool) {
@@ -379,6 +390,8 @@ pub(crate) fn provide(
         following: use_signal(|| true),
         ready: use_signal(|| false),
         empty: use_signal(|| false),
+        infrastructure_only: use_signal(|| false),
+        selection: use_signal(|| 0),
         error: use_signal(|| None),
     };
     use_context_provider(|| sync);
@@ -389,18 +402,20 @@ pub(crate) fn provide(
             crate::media::server_url(&project.read(), "/api/workspace"),
             access.session.read().clone(),
             (sync.following)(),
+            (sync.selection)(),
         )
     });
     use_resource(move || {
         let owner = identity();
         sync.ready.set(false);
+        sync.infrastructure_only.set(false);
         sync.empty.set(false);
         sync.error.set(None);
         if owner.1.is_none() || !owner.2 {
             sync.control.sync_conflict.set(false);
         }
         async move {
-            let (Ok(_), Some(session), true) = &owner else {
+            let (Ok(_), Some(session), true, _) = &owner else {
                 return;
             };
             let mut failures = 0u8;
@@ -411,7 +426,7 @@ pub(crate) fn provide(
                 }
                 let requested = project.peek().clone();
                 let result = crate::server_workspace::fetch(&requested).await;
-                if identity() != owner {
+                if *sync.selection.peek() != owner.3 || identity() != owner {
                     return;
                 }
                 if *live.scoped_pending.peek() || *live.busy.peek() {

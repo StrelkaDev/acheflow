@@ -2,6 +2,16 @@
 use super::*;
 use acheflow_extension_api::package::{InstallPackage, PackageReview};
 use axum::body::Bytes;
+fn package_store(access: &Access) -> Result<Arc<acheflow_client::package::Store>, Error> {
+    access
+        .host
+        .packages
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or(Error(503, "Extension packages are unavailable."))
+}
+
 fn current(access: &Access, principal: &Principal, permission: P) -> Result<(), Error> {
     let actor = access.registry.current(&principal.0, now())?;
     if !actor.device.permissions.contains(&permission) {
@@ -19,7 +29,7 @@ pub(super) async fn list(
         .package_checks
         .try_acquire()
         .map_err(|_| Error(429, "Another package is being inspected."))?;
-    let store = access.package_store.clone();
+    let store = package_store(&access)?;
     let values = tokio::task::spawn_blocking(move || store.installed())
         .await
         .map_err(|_| Error(503, "Package inspection is unavailable."))?
@@ -35,9 +45,10 @@ pub(super) async fn stage(
     current(&access, &principal, P::ExtensionsUpload)?;
     let actor = principal.clone();
     let target = access.clone();
+    let store = package_store(&access)?;
     let bytes = bytes.to_vec();
     let result = tokio::task::spawn_blocking(move || {
-        target.package_store.stage_checked(&bytes, now(), || {
+        store.stage_checked(&bytes, now(), || {
             current(&target, &actor, P::ExtensionsUpload)
                 .map_err(|_| "Package upload permission changed.".into())
         })
@@ -57,7 +68,7 @@ pub(super) async fn install(
         .package_checks
         .try_acquire()
         .map_err(|_| Error(429, "Another package is being inspected."))?;
-    let store = access.package_store.clone();
+    let store = package_store(&access)?;
     let prepared = tokio::task::spawn_blocking(move || {
         store.prepare(&request.digest, request.expected_current.as_deref())
     })
@@ -85,7 +96,7 @@ pub(super) async fn install(
     if !available {
         return Err(Error(422, "The selected host catalog is full."));
     }
-    access.package_store.commit(&prepared).map_err(|_| {
+    package_store(&access)?.commit(&prepared).map_err(|_| {
         Error(
             503,
             "Package could not be saved; the previous installation remains selected.",
@@ -127,12 +138,11 @@ pub(super) async fn allow(
 ) -> Result<Json<serde_json::Value>, Error> {
     let _command = access.host.command_lock.lock().await;
     current(&access, &principal, P::ExtensionsRun)?;
-    let id = access
-        .package_store
+    let store = package_store(&access)?;
+    let id = store
         .id_for_digest(&request.digest)
         .ok_or(Error(409, "Installed package changed; review it again."))?;
-    access
-        .package_store
+    store
         .allow_execution(&id, &request.digest)
         .map_err(|_| Error(409, "Installed package changed; review it again."))?;
     access.host.providers.reconcile(&access.host).await;

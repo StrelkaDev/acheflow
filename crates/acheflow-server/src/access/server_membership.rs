@@ -800,7 +800,7 @@ async fn clear_connection(
     access
         .registry
         .clear_inactive_upstream(&principal.0, now())?;
-    if had_upstream {
+    if had_upstream && !access.host.infrastructure_only {
         access.host.providers.suspend(&access.host).await;
         access.host.providers.reconcile(&access.host).await;
     }
@@ -827,8 +827,10 @@ async fn connect(
         .registry
         .prepare_upstream(&principal.0, endpoint, now())?;
     // Drop local subscriptions before joining the other coordinator.
-    access.host.providers.suspend(&access.host).await;
-    access.host.providers.reconcile(&access.host).await;
+    if !access.host.infrastructure_only {
+        access.host.providers.suspend(&access.host).await;
+        access.host.providers.reconcile(&access.host).await;
+    }
     let response = link
         .client
         .post(format!("{}/api/server-membership/join", upstream.endpoint))
@@ -1008,8 +1010,14 @@ pub(super) async fn refresh(access: &Access) {
     } else {
         link.update_recovery(None);
     }
-    if let Ok(Some(Some(rules))) = live {
-        if access.registry.workspace_group(&rules.workspace_id).is_some() {
+    if !access.host.infrastructure_only
+        && let Ok(Some(Some(rules))) = live
+    {
+        if access
+            .registry
+            .workspace_group(&rules.workspace_id)
+            .is_some()
+        {
             return;
         }
         let host = &access.host;

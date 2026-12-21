@@ -6,8 +6,8 @@ use super::{
 use acheflow_media_api::{
     peer_messages::{PROTOCOL_VERSION, PeerBatch, PeerMessage, PeerReceipt},
     project_events::{
-        EventBatch, EventInput, EventKind, EventPage, EventQuery, ProjectEvent, TeamChatMessage,
-        TeamChatSend,
+        EventBatch, EventInput, EventKind, EventPage, EventQuery, ModerationWorkspace,
+        ProjectEvent, TeamChatMessage, TeamChatSend,
     },
 };
 use axum::extract::{DefaultBodyLimit, Query};
@@ -20,6 +20,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(super) fn routes() -> Router<Arc<Access>> {
     Router::new()
+        .route("/api/moderation/workspaces", get(moderation_workspaces))
         .route("/api/project-events", get(device_page))
         .route("/api/project-team-chat/history", get(coordinator_team_page))
         .route(ARCHIVE_PATH, get(coordinator_event_page))
@@ -29,6 +30,17 @@ pub(super) fn routes() -> Router<Arc<Access>> {
         )
         .route(PEER_PATH, get(peer_page).post(peer_append))
         .layer(DefaultBodyLimit::max(WIRE_BYTES))
+}
+
+async fn moderation_workspaces(
+    State(access): State<Arc<Access>>,
+    Extension(grant): Extension<DeviceGrant>,
+) -> Result<Json<Vec<ModerationWorkspace>>, Error> {
+    let actor = grant.current().ok_or_else(denied)?;
+    access
+        .registry
+        .moderation_workspaces(&actor.0, now())
+        .map(Json)
 }
 
 fn unavailable() -> Error {

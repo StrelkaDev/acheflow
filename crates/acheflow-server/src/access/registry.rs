@@ -1,3 +1,4 @@
+mod browser_login;
 mod personal;
 pub(super) mod project_events;
 pub(super) mod server_membership;
@@ -159,6 +160,7 @@ struct Attempts {
 struct Inner {
     disk: Disk,
     attempts: HashMap<String, Attempts>,
+    browser_logins: HashMap<String, browser_login::Pending>,
     collectors: server_membership::Collectors,
     shared_chat: Option<server_membership::ChatFeed>,
     discovery: server_membership::Discovery,
@@ -166,6 +168,28 @@ struct Inner {
     handoff_readiness: HashMap<String, server_membership::handoff::ReadyAnchor>,
     project_events: project_events::Store,
 }
+impl Inner {
+    fn pair_attempt(&mut self, peer: &str, name: &str, now: u64) -> Result<()> {
+        self.attempts
+            .retain(|_, a| now < a.started.saturating_add(ATTEMPT_MS));
+        if self.attempts.len() >= 256 && !self.attempts.contains_key(peer) {
+            return Err(Error(429, "Too many pairing attempts. Try later."));
+        }
+        let attempt = self.attempts.entry(peer.into()).or_insert(Attempts {
+            started: now,
+            count: 0,
+        });
+        if attempt.count >= 10 {
+            return Err(Error(429, "Too many pairing attempts. Try later."));
+        }
+        attempt.count += 1;
+        if name.trim().is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
+            return Err(Error(400, "Enter a device name of at most 80 bytes."));
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Registry {
     path: PathBuf,
     inner: Mutex<Inner>,
@@ -326,6 +350,7 @@ impl Registry {
             inner: Mutex::new(Inner {
                 disk,
                 attempts: HashMap::new(),
+                browser_logins: HashMap::new(),
                 collectors,
                 shared_chat,
                 discovery: Default::default(),
@@ -405,60 +430,15 @@ impl Registry {
             expires_at_ms,
         })
     }
-    pub fn pair(&self, code: &str, name: &str, peer: &str, now: u64) -> Result<PairResponse> {
-        let mut inner = self.inner.lock().map_err(|_| unavailable())?;
-        inner
-            .attempts
-            .retain(|_, a| now < a.started.saturating_add(ATTEMPT_MS));
-        if inner.attempts.len() >= 256 && !inner.attempts.contains_key(peer) {
-            return Err(Error(429, "Too many pairing attempts. Try later."));
-        }
-        let attempt = inner.attempts.entry(peer.into()).or_insert(Attempts {
-            started: now,
-            count: 0,
-        });
-        if attempt.count >= 10 {
-            return Err(Error(429, "Too many pairing attempts. Try later."));
-        }
-        attempt.count += 1;
-        if name.trim().is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
-            return Err(Error(400, "Enter a device name of at most 80 bytes."));
-        }
-        let mut next = inner.disk.clone();
-        let owner = bool::from(code.as_bytes().ct_eq(next.owner_key.as_bytes()));
-        let (permissions, target_user) = if owner {
-            (
-                Permission::ALL.into_iter().collect(),
-                Some(next.owner_user.clone()),
-            )
-        } else {
-            if !hexadecimal(code, 32) {
-                return Err(Error(401, "Invitation is invalid or expired."));
-            }
-            let digest = hash(code);
-            let index = next
-                .invitations
-                .iter()
-                .position(|i| {
-                    bool::from(i.token_hash.as_bytes().ct_eq(digest.as_bytes()))
-                        && i.expires_at_ms > now
-                })
-                .ok_or(Error(401, "Invitation is invalid or expired."))?;
-            let invite = next.invitations.remove(index);
-            let issuer = next.session(&invite.issuer, now).ok_or_else(forbidden)?;
-            if !invite.permissions.is_subset(&issuer.device.permissions)
-                || match &invite.target_user {
-                    Some(user) => user != &issuer.user.id,
-                    None => !issuer
-                        .device
-                        .permissions
-                        .contains(&Permission::AccessManage),
-                }
-            {
-                return Err(forbidden());
-            }
-            (invite.permissions, invite.target_user)
-        };
+    fn save_device(
+        &self,
+        inner: &mut Inner,
+        mut next: Disk,
+        name: &str,
+        permissions: BTreeSet<Permission>,
+        target_user: Option<String>,
+        now: u64,
+    ) -> Result<PairResponse> {
         next.devices.retain(|d| d.device.expires_at_ms > now);
         if next.devices.len() >= 128 {
             return Err(Error(409, "Device limit reached."));
@@ -497,6 +477,46 @@ impl Registry {
             session,
             token: Some(token),
         })
+    }
+    pub fn pair(&self, code: &str, name: &str, peer: &str, now: u64) -> Result<PairResponse> {
+        let mut inner = self.inner.lock().map_err(|_| unavailable())?;
+        inner.pair_attempt(peer, name, now)?;
+        let mut next = inner.disk.clone();
+        let owner = bool::from(code.as_bytes().ct_eq(next.owner_key.as_bytes()));
+        let (permissions, target_user) = if owner {
+            (
+                Permission::ALL.into_iter().collect(),
+                Some(next.owner_user.clone()),
+            )
+        } else {
+            if !hexadecimal(code, 32) {
+                return Err(Error(401, "Invitation is invalid or expired."));
+            }
+            let digest = hash(code);
+            let index = next
+                .invitations
+                .iter()
+                .position(|i| {
+                    bool::from(i.token_hash.as_bytes().ct_eq(digest.as_bytes()))
+                        && i.expires_at_ms > now
+                })
+                .ok_or(Error(401, "Invitation is invalid or expired."))?;
+            let invite = next.invitations.remove(index);
+            let issuer = next.session(&invite.issuer, now).ok_or_else(forbidden)?;
+            if !invite.permissions.is_subset(&issuer.device.permissions)
+                || match &invite.target_user {
+                    Some(user) => user != &issuer.user.id,
+                    None => !issuer
+                        .device
+                        .permissions
+                        .contains(&Permission::AccessManage),
+                }
+            {
+                return Err(forbidden());
+            }
+            (invite.permissions, invite.target_user)
+        };
+        self.save_device(&mut inner, next, name, permissions, target_user, now)
     }
     pub fn devices(&self, actor: &Session, now: u64) -> Result<Vec<Device>> {
         let inner = self.inner.lock().map_err(|_| unavailable())?;

@@ -1,6 +1,7 @@
 use super::*;
 fn state(project: Workspace, editable: bool) -> WorkspaceState {
     WorkspaceState {
+        infrastructure_only: false,
         server_id: "fixture".into(),
         revision: project.edit_revision,
         summary: Some(acheflow_media_api::server_workspace::WorkspaceSummary {
@@ -389,4 +390,44 @@ fn concurrent_source_removal_and_scene_creation_require_resolution() {
     let authoritative = catalog.resolve_server(&update.project, true).unwrap();
     assert_eq!(authoritative.project.sources.len(), 1);
     assert_eq!(authoritative.project.scenes.len(), 1);
+}
+
+#[test]
+fn network_selection_keeps_drafts_bound_to_their_servers() {
+    let mut catalog = Catalog::default();
+    let mut draft = catalog.current().clone();
+    draft.name = "Unsent edit".into();
+    draft.server_url = "http://127.0.0.1:12345".into();
+    let local_id = catalog.active;
+    let url = "https://studio.example";
+    let mut snapshot = state(remote(7), true);
+    let mut selected = catalog
+        .sync_server_at(&draft, &snapshot, url)
+        .unwrap()
+        .unwrap()
+        .project;
+    assert_eq!(selected.server_url, url);
+    assert_eq!(catalog.workspaces[0].config, draft);
+    let network_id = catalog.active;
+    assert_ne!(network_id, local_id);
+    selected.name = "Network draft".into();
+    catalog.update(selected.clone());
+    catalog.active = local_id;
+    assert_eq!(catalog.current(), &draft);
+    let back = catalog
+        .sync_server_at(&draft, &snapshot, url)
+        .unwrap()
+        .unwrap()
+        .project;
+    assert_eq!(catalog.active, network_id);
+    assert_eq!(back, selected);
+    snapshot.server_id = "replacement".into();
+    let other = catalog
+        .sync_server_at(&back, &snapshot, url)
+        .unwrap()
+        .unwrap()
+        .project;
+    assert_ne!(catalog.active, network_id);
+    assert_ne!(other.name, selected.name);
+    assert_eq!(catalog.workspaces[1].config, selected);
 }

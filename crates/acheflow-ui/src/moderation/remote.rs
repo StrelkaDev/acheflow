@@ -131,7 +131,7 @@ fn MonitorAccess(endpoint: String, workspace_id: String, section: &'static str) 
 }
 
 #[component]
-fn PairMonitor(endpoint: String) -> Element {
+pub(super) fn PairMonitor(endpoint: String, expected_server: Option<String>) -> Element {
     let mut code = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(String::new);
@@ -140,12 +140,21 @@ fn PairMonitor(endpoint: String) -> Element {
             return;
         }
         let endpoint = format!("{endpoint}/api/access/pair");
+        let expected = expected_server.clone();
         let secret = code().trim().to_owned();
         code.set(String::new());
         error.set(String::new());
         busy.set(true);
         spawn(async move {
-            if let Err(message) = server_access::pair_monitor(&endpoint, secret, "Moderation".into()).await {
+            let pairing = match expected {
+                Some(id) => {
+                    server_access::pair_device(&endpoint, secret, "Moderation".into(), Some(&id))
+                        .await
+                        .map(|_| ())
+                }
+                None => server_access::pair_monitor(&endpoint, secret, "Moderation".into()).await,
+            };
+            if let Err(message) = pairing {
                 error.set(message);
             }
             busy.set(false);
@@ -272,22 +281,34 @@ async fn monitor_status(
 }
 
 #[component]
-fn ConnectedMonitor(
+pub(super) fn ConnectedMonitor(
     endpoint: String,
     server_id: String,
     workspace_id: String,
     section: &'static str,
     media: bool,
     interactive: bool,
+    #[props(default)] network: bool,
 ) -> Element {
-    let project = use_signal(|| Workspace {
-        id: workspace_id.clone(),
-        ..Workspace::default()
+    let catalog = try_consume_context::<Signal<crate::workspaces::Catalog>>();
+    let project = use_signal(|| {
+        let saved = catalog
+            .filter(|_| network)
+            .and_then(|catalog| catalog.peek().moderation_project(&workspace_id, &endpoint));
+        Workspace {
+            id: workspace_id.clone(),
+            server_url: endpoint.clone(),
+            ..saved.unwrap_or_default()
+        }
     });
+    crate::interaction::use_chat_draft(project);
+    crate::client_authorization::provide_accounts(project);
     let mut control = crate::control_client::use_control_state(project);
     let mut result = use_signal(|| None);
     let remote = endpoint.clone();
     let requested_workspace = workspace_id.clone();
+    let fetch_control =
+        interactive || (network && server_access::section_allowed(&[P::ChatRead, P::ChatSend]));
     use_future(move || {
         let (endpoint, server_id, workspace_id) = (
             remote.clone(),
@@ -297,7 +318,8 @@ fn ConnectedMonitor(
         async move {
             loop {
                 let status =
-                    monitor_status(&endpoint, &server_id, &workspace_id, media, interactive).await;
+                    monitor_status(&endpoint, &server_id, &workspace_id, media, fetch_control)
+                        .await;
                 let status = status.map(
                     |RemoteStatus {
                          live,
@@ -325,45 +347,63 @@ fn ConnectedMonitor(
             }
         }
     });
-    let state = result.read();
-    let (live, sources) = match &*state {
-        Some(Ok(status)) => status,
-        Some(Err(message)) => return rsx! {p {role:"status",{tr_text(message)}}},
-        None => return rsx! {p {role:"status",{tr("Checking the selected server…")}}},
-    };
-    let relay = live.as_ref().is_some_and(|status| status.relay_active);
-    match section {
-        "Preview" if relay => rsx! {
-            crate::relay::monitor::MonitorSources {endpoint:format!("{endpoint}/api/relay/preview"),hide_chat:true,workspace_id:Some(workspace_id.clone())}
-        },
-        "Preview" => {
-            let workspace = project.read();
-            let targets = preview_targets(live.as_ref(), sources, &endpoint, &workspace.id);
-            rsx! {super::LivePreviewTargets {targets}}
+    let content = (|| {
+        let state = result.read();
+        let (live, sources) = match &*state {
+            Some(Ok(status)) => status,
+            Some(Err(message)) => return rsx! {p {role:"status",{tr_text(message)}}},
+            None => return rsx! {p {role:"status",{tr("Checking the selected server…")}}},
+        };
+        let relay = live.as_ref().is_some_and(|status| status.relay_active);
+        match section {
+            "Chat" if network => rsx! {
+                if let Some(message) = control.connection.read().as_ref() {
+                    p {role:"status",{tr_text(message)}}
+                } else if control.state.read().is_some() {
+                    super::network::Accounts {project}
+                    crate::interaction::ChatPanel {}
+                } else {
+                    p {role:"status",{tr("No connected channel")}}
+                }
+            },
+            "Event history" if network => rsx! {super::history::History {project}},
+            "Preview" if relay => rsx! {
+                crate::relay::monitor::MonitorSources {endpoint:format!("{endpoint}/api/relay/preview"),hide_chat:true,workspace_id:Some(workspace_id.clone())}
+            },
+            "Preview" => {
+                let workspace = project.read();
+                let targets = preview_targets(live.as_ref(), sources, &endpoint, &workspace.id);
+                rsx! {super::LivePreviewTargets {targets}}
+            }
+            "Analytics" => rsx! {
+                if control.state.read().is_some() {
+                    crate::interaction::Audience {}
+                } else if let Some(message) = control.connection.read().as_ref() {
+                    p {role:"status",{tr_text(message)}}
+                }
+                if relay {
+                    div {class:"page-heading",div {h1 {{tr("Analytics")}}p {{tr("Relay route statistics")}}}}
+                    crate::relay::RouteMetrics {endpoint:format!("{endpoint}/api/relay/analytics?{}", workspace_query(&workspace_id))}
+                } else {
+                    crate::live::LiveCounters {state:live.clone(),running:live.as_ref().is_some_and(|s| !s.formats.is_empty())}
+                }
+            },
+            "Interactive" => rsx! {
+                if let Some(message) = control.connection.read().as_ref() {
+                    p {role:"status",{tr_text(message)}}
+                } else if control.state.read().is_some() {
+                    crate::interaction::InteractivePage {relay_mode:relay,read_only:true}
+                } else {
+                    p {role:"status",{tr("No active interactions on the selected server.")}}
+                }
+            },
+            _ => VNode::empty(),
         }
-        "Analytics" => rsx! {
-            if control.state.read().is_some() {
-                crate::interaction::Audience {}
-            } else if let Some(message) = control.connection.read().as_ref() {
-                p {role:"status",{tr_text(message)}}
-            }
-            if relay {
-                div {class:"page-heading",div {h1 {{tr("Analytics")}}p {{tr("Relay route statistics")}}}}
-                crate::relay::RouteMetrics {endpoint:format!("{endpoint}/api/relay/analytics?{}", workspace_query(&workspace_id))}
-            } else {
-                crate::live::LiveCounters {state:live.clone(),running:live.as_ref().is_some_and(|s| !s.formats.is_empty())}
-            }
-        },
-        "Interactive" => rsx! {
-            if let Some(message) = control.connection.read().as_ref() {
-                p {role:"status",{tr_text(message)}}
-            } else if control.state.read().is_some() {
-                crate::interaction::InteractivePage {relay_mode:relay,read_only:true}
-            } else {
-                p {role:"status",{tr("No active interactions on the selected server.")}}
-            }
-        },
-        _ => VNode::empty(),
+    })();
+    if network {
+        rsx! {super::ModerationBody {selected:section, {content}}}
+    } else {
+        content
     }
 }
 

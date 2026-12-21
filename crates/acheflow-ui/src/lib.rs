@@ -33,6 +33,8 @@ mod native_credentials;
 mod native_text_input;
 #[cfg(target_os = "macos")]
 pub mod native_window;
+#[cfg(not(target_arch = "wasm32"))]
+mod panic_report;
 mod platform_preview;
 mod project;
 mod relay;
@@ -73,6 +75,7 @@ fn launch_with_contexts(
 ) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     let server = {
+        panic_report::install();
         let service = server_settings::native::Service::new()?;
         let manager = service.manager.clone();
         contexts.push(Box::new(move || Box::new(manager.clone())));

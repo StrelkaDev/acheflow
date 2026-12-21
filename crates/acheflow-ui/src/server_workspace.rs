@@ -43,6 +43,11 @@ async fn save(workspace: &Workspace, revision: u64) -> Result<WorkspaceState, St
     )
     .await
 }
+fn same_configuration(local: &Workspace, saved: &Workspace) -> bool {
+    use acheflow_media_api::server_workspace::fingerprint;
+    matches!((fingerprint(local), fingerprint(saved)), (Ok(a), Ok(b)) if a == b)
+}
+
 #[derive(Clone)]
 struct Pending {
     workspace: Workspace,
@@ -80,6 +85,13 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
             }
         }
     });
+    if state
+        .read()
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.infrastructure_only)
+    {
+        return rsx! {p {class:"form-help",{tr("This server only coordinates the network. Select a studio server to save a workspace.")}}};
+    }
     let allowed = state.read().is_some()
         && [
             acheflow_media_api::access::Permission::WorkspaceManage,
@@ -105,7 +117,7 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
                         match result {
                             Ok(saved)=>{
                                 if let Some(sync)=try_consume_context::<crate::workspace_sync::WorkspaceSync>() {sync.applied(&review.workspace,saved.revision);}
-                                if project.peek().id==review.workspace.id && acheflow_media_api::server_workspace::fingerprint(&project.peek()).ok()==acheflow_media_api::server_workspace::fingerprint(&review.workspace).ok(){project.write().edit_revision=saved.revision;}
+                                if project.peek().id==review.workspace.id && same_configuration(&project.peek(), &review.workspace){project.write().edit_revision=saved.revision;}
                                 state.set(Some(saved));notice.set("Workspace saved on the server. Activate workspace sources when ready.".into());
                             },
                             Err(e)=>{error.set(e);*refresh.write()+=1;}
@@ -114,9 +126,28 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
                     });
                 },if busy(){{tr("Saving…")}}else{{tr("Save to server")}}}
                 crate::server_settings::ActionButton {disabled:busy(),onclick:move |_|pending.set(None),{tr("Cancel")}}}
-            }else {div {class:"row",crate::server_settings::ActionButton {disabled:busy() || !allowed,onclick:move |_|{if let Some(state)=state.peek().as_ref(){pending.set(Some(Pending {workspace:project.peek().clone(),revision:state.revision}));notice.set(String::new());}},{tr("Save this workspace to server")}}}}
+            }else {div {class:"row",crate::server_settings::ActionButton {disabled:busy() || !allowed,onclick:move |_|{if let Some(state)=state.peek().as_ref() {
+                    error.set(String::new());
+                    if state.workspace.as_ref().is_some_and(|saved| same_configuration(&project.peek(), saved)) {
+                        notice.set("No changes to save. This workspace matches the server copy.".into());
+                        return;
+                    }
+                    pending.set(Some(Pending {workspace:project.peek().clone(),revision:state.revision}));
+                    notice.set(String::new());
+                }},{tr("Save this workspace to server")}}}}
             if !error.read().is_empty(){p {role:"alert",class:"field-error",{tr_text(error())}}}
             if !notice.read().is_empty(){p {role:"status",class:"form-help",{tr_text(notice())}}}
         }
     }}
+}
+
+#[test]
+fn server_save_compares_configuration_without_client_address_or_revision() {
+    let saved = Workspace::default();
+    let mut local = saved.clone();
+    local.server_url = "https://studio.example".into();
+    local.edit_revision += 1;
+    assert!(same_configuration(&local, &saved));
+    local.name.push_str(" edited");
+    assert!(!same_configuration(&local, &saved));
 }

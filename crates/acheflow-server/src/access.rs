@@ -1,5 +1,6 @@
 //! Device authentication is required even for requests arriving over loopback.
 mod anchor_transport;
+mod browser_login;
 mod directory_quorum;
 mod workspace_quorum;
 mod direct_actions;
@@ -51,7 +52,6 @@ pub(crate) struct Access {
     project_copies: project_transfer::Copies,
     remote_chat: remote_chat::Network,
     package_checks: Arc<tokio::sync::Semaphore>,
-    pub(crate) package_store: Arc<acheflow_client::package::Store>,
 }
 #[derive(Clone)]
 pub(crate) struct MonitorGrant {
@@ -107,17 +107,18 @@ impl Access {
             .map(|v| url::Url::parse(v).map(|url| url.origin().ascii_serialization()))
             .collect::<Result<_, _>>()
             .map_err(|_| "Invalid UI origin.".to_owned())?;
-        let package_store = Arc::new(acheflow_client::package::Store::open(
-            package_root,
-            acheflow_extension_api::parts::ExecutionHost::Server,
-        )?);
-        for package in package_store.installed()? {
-            host.replace_package(package);
+        if !host.infrastructure_only {
+            let package_store = Arc::new(acheflow_client::package::Store::open(
+                package_root,
+                acheflow_extension_api::parts::ExecutionHost::Server,
+            )?);
+            for package in package_store.installed()? {
+                host.replace_package(package);
+            }
+            *host.packages.lock().unwrap() = Some(package_store);
         }
-        *host.packages.lock().unwrap() = Some(package_store.clone());
         let access = Arc::new(Self {
             registry,
-            package_store,
             package_checks: Arc::new(tokio::sync::Semaphore::new(1)),
             host,
             origins,
@@ -140,7 +141,29 @@ impl Access {
         Ok(access)
     }
     pub fn routes(self: &Arc<Self>) -> Router {
-        Router::new()
+        let network = Router::new()
+            .merge(browser_login::routes())
+            .route("/api/access/pair", post(pair))
+            .route("/api/access/session", get(session))
+            .route("/api/access/invitations", post(invite))
+            .route("/api/access/link-invitations", post(link_invite))
+            .route("/api/access/my-devices", get(my_devices))
+            .route("/api/access/profile", put(profile))
+            .route("/api/access/devices", get(devices))
+            .route("/api/access/devices/{id}", delete(revoke))
+            .merge(server_membership::routes())
+            .merge(anchor_transport::routes())
+            .merge(quorum_relay::routes())
+            .merge(project_events::routes())
+            .merge(peer_messages::routes())
+            .merge(peer_subscriptions::routes())
+            .route("/api/access/logout", post(logout));
+        if self.host.infrastructure_only {
+            return network.with_state(self.clone());
+        }
+        network
+            .merge(project_transfer::routes())
+            .merge(remote_chat::routes())
             .route(
                 "/api/extensions/server-providers",
                 get(server_accounts::catalog),
@@ -174,23 +197,6 @@ impl Access {
                 "/api/access/personal-accounts/{workspace}/{provider}",
                 post(personal_accounts::retired).delete(personal_accounts::disconnect),
             )
-            .route("/api/access/pair", post(pair))
-            .route("/api/access/session", get(session))
-            .route("/api/access/invitations", post(invite))
-            .route("/api/access/link-invitations", post(link_invite))
-            .route("/api/access/my-devices", get(my_devices))
-            .route("/api/access/profile", put(profile))
-            .route("/api/access/devices", get(devices))
-            .route("/api/access/devices/{id}", delete(revoke))
-            .merge(server_membership::routes())
-            .merge(anchor_transport::routes())
-            .merge(quorum_relay::routes())
-            .merge(project_events::routes())
-            .merge(project_transfer::routes())
-            .merge(remote_chat::routes())
-            .merge(peer_messages::routes())
-            .merge(peer_subscriptions::routes())
-            .route("/api/access/logout", post(logout))
             .route(
                 "/api/access/server-accounts/{provider}",
                 get(server_accounts::settings)
@@ -205,6 +211,13 @@ impl Access {
     }
 
     pub(crate) async fn sync_server_membership(self: Arc<Self>, shutdown: crate::Shutdown) {
+        if self.host.infrastructure_only {
+            tokio::join!(
+                server_membership::sync(self.clone(), shutdown.clone()),
+                anchor_transport::sync(self, shutdown),
+            );
+            return;
+        }
         tokio::join!(
             server_membership::sync(self.clone(), shutdown.clone()),
             server_membership::sync_shared_chat(self.clone(), shutdown.clone()),
@@ -215,6 +228,9 @@ impl Access {
     }
 
     pub(crate) async fn sync_directory_quorum(self: Arc<Self>, shutdown: crate::Shutdown) {
+        if self.host.infrastructure_only {
+            return directory_quorum::sync(self, shutdown).await;
+        }
         tokio::join!(
             directory_quorum::sync(self.clone(), shutdown.clone()),
             workspace_quorum::sync(self, shutdown),
@@ -380,6 +396,19 @@ async fn authorize(
     if !path.starts_with("/api/") {
         return Ok(next.run(request).await);
     }
+    // Never pass a disabled API through to the static file service, or
+    // collect a potentially large request body for an unavailable handler.
+    if access.host.infrastructure_only
+        && request
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .is_none()
+    {
+        return Err(Error(
+            404,
+            "This API is unavailable in infrastructure mode.",
+        ));
+    }
     if !origin_allowed(request.headers(), &access.origins) {
         return Err(Error(403, "This browser origin is not allowed."));
     }
@@ -398,6 +427,21 @@ async fn authorize(
             != Some("1")
     {
         return Err(Error(403, "A same-origin API request is required."));
+    }
+    if matches!(path.as_str(), browser_login::START | browser_login::POLL)
+        && request.method() == Method::POST
+    {
+        if request.headers().contains_key(header::ORIGIN)
+            || request.headers().contains_key(header::COOKIE)
+        {
+            return Err(denied());
+        }
+        let mut response = next.run(request).await;
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        return Ok(response);
     }
     if path == "/api/access/pair" && request.method() == Method::POST {
         return Ok(next.run(request).await);
@@ -542,7 +586,8 @@ async fn authorize(
         (&Method::GET, "/api/access/session" | "/api/access/my-devices")
         | (&Method::POST, "/api/access/logout" | "/api/access/link-invitations")
         | (&Method::PUT, "/api/access/profile") => true,
-        (&Method::GET, "/api/access/devices") | (&Method::POST, "/api/access/invitations") => {
+        (&Method::GET, "/api/access/devices")
+        | (&Method::POST, "/api/access/invitations" | browser_login::REVIEW) => {
             principal.allows(P::AccessManage)
         }
         (&Method::GET, "/api/server-membership/roster")
@@ -606,6 +651,11 @@ async fn authorize(
             if path.starts_with("/api/live/preview/") || path.starts_with("/api/live/source/") =>
         {
             principal.allows(P::StudioView)
+        }
+        (&Method::GET, "/api/moderation/workspaces") => {
+            acheflow_media_api::project_events::ModerationWorkspace::can_discover(
+                &principal.0.device.permissions,
+            )
         }
         (&Method::GET, "/api/project-events") => principal.any(&[P::InteractiveView, P::InteractiveManage, P::TeamChatRead]),
         (&Method::GET, project_events::ARCHIVE_PATH) => principal.any(&[P::InteractiveView, P::InteractiveManage]),

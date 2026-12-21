@@ -109,8 +109,35 @@ async fn read(response: Response) -> Value {
 
 #[tokio::test]
 async fn outbound_only_members_exchange_authenticated_probes_through_another_workspace_anchor() {
-    let (coordinator_dir, coordinator, coordinator_app) = node("coord-workspace");
-    let (anchor_dir, anchor, anchor_app) = node("anchor-workspace");
+    exchange_authenticated_probes(node).await;
+}
+
+#[tokio::test]
+async fn infrastructure_only_coordinator_and_anchor_relay_between_studios() {
+    exchange_authenticated_probes(|_| {
+        let dir = Directory::new();
+        let host = crate::control::ControlHost::infrastructure();
+        let access = Access::open(dir.path(), host).unwrap();
+        assert!(access.host.runtime.workspace.read().unwrap().is_none());
+        assert!(access.host.installed_ids().is_empty());
+        assert!(
+            access
+                .host
+                .provider_catalog
+                .read()
+                .unwrap()
+                .installed
+                .is_empty()
+        );
+        let app = access.protect(access.routes());
+        (dir, access, app)
+    })
+    .await;
+}
+
+async fn exchange_authenticated_probes(network_node: fn(&str) -> (Directory, Arc<Access>, Router)) {
+    let (coordinator_dir, coordinator, coordinator_app) = network_node("coord-workspace");
+    let (anchor_dir, anchor, anchor_app) = network_node("anchor-workspace");
     let (sender_dir, sender, sender_app) = node("stream-workspace");
     let (recipient_dir, recipient, recipient_app) = node("stream-workspace");
     let (coordinator_url, coordinator_task) = serve(coordinator_app.clone()).await;

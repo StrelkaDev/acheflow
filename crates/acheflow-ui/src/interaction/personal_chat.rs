@@ -212,7 +212,7 @@ pub(super) fn Composer(
                 let prepared=sessions.peek().get(&key).ok_or_else(||"Reconnect this device's account.".to_owned()).and_then(|session|session.direct_action(&installed.module,&channel.id)).and_then(|action|action.with_stream(channel.stream_id.as_deref()));
                 let request=PendingSend{id:crate::project::new_token(),channel:channel.key(),text:text.peek().clone(),account:account.clone(),running:true,outcome:ExecutionOutcome::Unknown,error:None};
                 pending.set(Some(request.clone()));
-                dioxus_core::spawn_forever(async move{
+                crate::moderation::spawn_chat(async move{
                     let result=async{
                         authorize(client,access,&current,&channel,"chat.send",None).await?;
                         let mut action=prepared?;
@@ -295,7 +295,7 @@ fn queue_as(
         },
     };
     pending.set(Some(send.clone()));
-    dioxus_core::spawn_forever(async move {
+    crate::moderation::spawn_chat(async move {
         let result = submit_registered(&workspace, &request).await;
         if actor(client, access) != current
             || !pending.peek().as_ref().is_some_and(|p| p.id == send.id)
@@ -331,8 +331,9 @@ async fn submit_registered(
             "Could not confirm submission to the selected sender.".into(),
         )
     };
+    crate::moderation::recheck().await.map_err(rejected)?;
     let endpoint =
-        crate::media::server_url(workspace, "/api/control/commands").map_err(rejected)?;
+        crate::moderation::server_url(workspace, "/api/control/commands").map_err(rejected)?;
     let response = server_access::request(reqwest::Method::POST, &endpoint)
         .map_err(rejected)?
         .json(request)
@@ -360,6 +361,7 @@ async fn authorize(
     operation: &str,
     target: Option<&ModerationTarget>,
 ) -> Result<(), String> {
+    crate::moderation::recheck().await?;
     let required = required_permission(operation).ok_or("Unsupported direct action.")?;
     if &actor(client, access) != owner
         || !access.is_some_and(|a| {
@@ -372,7 +374,7 @@ async fn authorize(
         return Err("This device is no longer allowed to send here.".into());
     }
     let endpoint =
-        crate::media::server_url(&client.project.peek(), "/api/access/actions/authorize")?;
+        crate::moderation::server_url(&client.project.peek(), "/api/access/actions/authorize")?;
     let started = web_time::Instant::now();
     let response = server_access::request(reqwest::Method::POST, &endpoint)?
         .json(&AuthorizeDirectAction {

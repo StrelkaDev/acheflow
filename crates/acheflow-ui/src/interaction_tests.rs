@@ -9,6 +9,7 @@ use std::{cell::Cell, rc::Rc};
 struct Harness {
     initially_empty: bool,
     relay_tabs: bool,
+    moderation: bool,
     live: Cell<Option<crate::live_client::LiveClient>>,
     client: Cell<Option<ControlClient>>,
 }
@@ -78,7 +79,9 @@ fn app() -> Element {
     let docked = live.chat_docked();
     let relay_tab = use_signal(|| crate::relay::RelayTab::Settings);
     rsx! {style{{include_str!("dashboard.css")}}div{class:"content",
-        if harness.relay_tabs {
+        if harness.moderation {
+            crate::moderation::Moderation {project}
+        } else if harness.relay_tabs {
             crate::relay::Relay {project,visible:true,tab:relay_tab}
         } else {
             crate::live::StandaloneChat{running:docked}
@@ -286,10 +289,7 @@ fn exists(doc: &DioxusDocument, selector: &str) -> bool {
 }
 #[tokio::test]
 async fn chat_targets_keep_one_explicit_recipient_and_never_redirect_after_disconnect() {
-    use acheflow_extension_api::{
-        integration::Channel,
-        interaction::{ChatEntry, ChatMessage},
-    };
+    use acheflow_extension_api::integration::Channel;
     let harness = Rc::new(Harness::default());
     let mut doc = DioxusDocument::new(
         VirtualDom::new(app).with_root_context(harness.clone()),
@@ -319,22 +319,7 @@ async fn chat_targets_keep_one_explicit_recipient_and_never_redirect_after_disco
             channel("youtube", "YouTube / Example broadcast", true),
             channel("vklive", "VK Video Live / example", false),
         ];
-        state.chat.entries = vec![ChatEntry {
-            cursor: 1,
-            message: ChatMessage {
-                platform: "youtube".into(),
-                channel_id: "channel".into(),
-                message_id: "message".into(),
-                user_id: "viewer".into(),
-                display_name: "Viewer".into(),
-                text: "Hello from the live broadcast".into(),
-                roles: vec![],
-                occurred_at_ms: 1000,
-            },
-            deleted: false,
-            merged_into: None,
-            delivery: vec![],
-        }];
+        state.chat.entries = vec![chat_entry(1)];
     }
     settle(&mut doc);
     assert!(!exists(&doc, ".panel-heading select"));
@@ -416,4 +401,90 @@ async fn a_single_channel_arriving_after_startup_is_selected_for_an_empty_draft(
         &doc,
         ".chat-target[aria-label='Shared channel'][aria-pressed='true']"
     ));
+}
+
+#[tokio::test]
+async fn moderation_moves_chat_between_sidebar_and_tab() {
+    let harness = Rc::new(Harness {
+        moderation: true,
+        ..Default::default()
+    });
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(harness),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    settle(&mut doc);
+    let sidebar = ".moderation-body > aside .chat-history";
+    let inline = ".moderation-body main .chat-history";
+    assert!(exists(&doc, sidebar));
+    activate(&mut doc, "nav.subnav button:nth-child(3)");
+    assert!(!exists(&doc, sidebar));
+    assert!(exists(&doc, inline));
+    activate(&mut doc, "nav.subnav button:nth-child(2)");
+    assert!(exists(&doc, sidebar));
+    assert!(!exists(&doc, inline));
+}
+
+fn chat_entry(cursor: u64) -> acheflow_extension_api::interaction::ChatEntry {
+    use acheflow_extension_api::interaction::{ChatEntry, ChatMessage};
+    ChatEntry {
+        cursor,
+        message: ChatMessage {
+            platform: "youtube".into(),
+            channel_id: "channel".into(),
+            message_id: cursor.to_string(),
+            user_id: "viewer".into(),
+            display_name: "Viewer".into(),
+            text: "Hello from the live broadcast".into(),
+            roles: vec![],
+            occurred_at_ms: 1000,
+        },
+        deleted: false,
+        merged_into: None,
+        delivery: vec![],
+    }
+}
+
+#[tokio::test]
+async fn chat_follows_the_end_until_the_reader_scrolls_up() {
+    let harness = Rc::new(Harness::default());
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(harness.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    settle(&mut doc);
+    let mut state = harness.client.get().unwrap().state;
+    let position = |doc: &DioxusDocument| {
+        let dom = doc.inner.borrow();
+        let id = dom.query_selector(".chat-history").unwrap().unwrap();
+        let node = dom.get_node(id).unwrap();
+        (
+            id,
+            node.scroll_offset().y,
+            f64::from(node.scroll_height() - node.client_height()),
+        )
+    };
+    for count in [40, 50, 60, 70] {
+        state.write().as_mut().unwrap().chat.entries = (1..=count).map(chat_entry).collect();
+        settle(&mut doc);
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        settle(&mut doc);
+        let (id, y, end) = position(&doc);
+        assert!(end > 100.);
+        if count == 60 {
+            assert_eq!(y, 50.);
+            doc.inner
+                .borrow_mut()
+                .scroll_to(id, 0., end, blitz_dom::ScrollBehavior::Instant);
+        } else {
+            assert!((end - y).abs() < 1., "offset {y}, end {end}");
+        }
+        if count == 50 {
+            doc.inner
+                .borrow_mut()
+                .scroll_to(id, 0., 50., blitz_dom::ScrollBehavior::Instant);
+        }
+    }
 }

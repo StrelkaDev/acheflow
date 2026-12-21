@@ -50,6 +50,7 @@ pub struct Services {
 }
 
 pub struct ControlHost {
+    pub(crate) infrastructure_only: bool,
     pub runtime: RuntimeState,
     pub client_execution: Mutex<acheflow_control::client_execution::ExecutionRegistry>,
     pub services: Arc<Mutex<Services>>,
@@ -126,12 +127,28 @@ impl ControlHost {
     }
 
     pub fn new(runtime: RuntimeState) -> Arc<Self> {
+        Self::build(runtime, false)
+    }
+
+    /// Keep shared identity and directory code usable with an empty, inert host.
+    /// No workspace store, media listeners or extension catalogs are opened.
+    pub(crate) fn infrastructure() -> Arc<Self> {
+        Self::build(
+            crate::live::Runtime::new(Default::default(), String::new()),
+            true,
+        )
+    }
+
+    fn build(runtime: RuntimeState, infrastructure_only: bool) -> Arc<Self> {
         let host = Arc::new(Self {
-            provider_catalog: std::sync::RwLock::new(
+            infrastructure_only,
+            provider_catalog: std::sync::RwLock::new(if infrastructure_only {
+                Default::default()
+            } else {
                 acheflow_client::catalog::ClientCatalog::discover_server_at(
                     &crate::extension_registry::root(),
-                ),
-            ),
+                )
+            }),
             packages: std::sync::Mutex::new(None),
             providers: Default::default(),
             runtime,
@@ -144,7 +161,11 @@ impl ControlHost {
             extension_storage: Mutex::new(Default::default()),
             extension_owner: Mutex::new(None),
             command_lock: AsyncMutex::new(()),
-            installed: std::sync::RwLock::new(crate::extension_registry::discover()),
+            installed: std::sync::RwLock::new(if infrastructure_only {
+                Default::default()
+            } else {
+                crate::extension_registry::discover()
+            }),
             guests: AsyncMutex::new(std::collections::HashMap::new()),
             events: tokio::sync::broadcast::channel(512).0,
         });

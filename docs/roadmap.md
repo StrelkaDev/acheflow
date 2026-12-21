@@ -380,12 +380,35 @@ Dependencies: SHARED-09, SHARED-11 and SHARED-12.
 
 ## Multi-server operation
 
-The first deployment has one voting coordinator on the moderation server, a
-local live server and an optional relay server. Live, Relay and Moderation are
+The coordinator can run with only network services or alongside a studio.
+A network can include a live server and an optional relay server. Live, Relay and Moderation are
 selected through the existing mode dropdown. A server's operating mode, voting
 membership and current leadership are independent. Workspace administrators
 manage membership and can request leadership transfer. Clients connect as
 authorized endpoints and can execute assigned interaction commands.
+
+### Network roles and workspace selection
+
+- [ ] **NET-01** Diagnose the reported native crash when returning from an empty draft
+  to a populated project on a connected server. The dashboard regression test
+  covers the round trip, but the original failure has not been reproduced.
+- [x] **NET-02** Run a coordinator and anchor without media or extension jobs.
+- [x] **NET-03** Retain existing server configuration and network compatibility.
+- [x] **NET-04** Discover network projects using verified device access.
+- [x] **NET-05** Open a network project without replacing a local draft,
+  publishing changes or stopping a broadcast.
+- [x] **NET-06** Group local and network projects in the workspace picker.
+- [x] **NET-07** Show server connectivity and topology under Network → Overview.
+- [x] **NET-08** Manage server membership and anchors in server cards.
+- [x] **NET-09** Separate device authorization from participant permissions.
+- [x] **NET-10** Group project copies and conflicts under Synchronization.
+- [x] **NET-11** Support explicit browser approval for device pairing and
+  retain manual single-use codes.
+- [ ] **NET-12** Verify desktop and browser flows, localization, existing
+  profiles, revocation and coordinator outages.
+- [x] **NET-13** Allow authorized clients to moderate the selected network
+  project independently of the coordinator's compute policy. Enforce device
+  and channel permissions on each request and isolate concurrent projects.
 
 ### First deployment
 

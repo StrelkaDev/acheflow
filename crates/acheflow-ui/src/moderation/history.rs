@@ -107,7 +107,7 @@ fn Journal(
     let target = use_memo(move || {
         let workspace = project.read();
         (
-            crate::media::server_url(
+            crate::moderation::server_url(
                 &workspace,
                 match (coordinator_history, kind) {
                     (true, Some(EventKind::TeamChat)) => "/api/project-team-chat/history",
