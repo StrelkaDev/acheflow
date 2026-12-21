@@ -65,10 +65,11 @@ supported features in user guides.
 
 ## Shared server workspace
 
-Target: [ADR-003](decisions/003-trusted-server-workspace.md), refined by
+Single-server baseline in [ADR-003](decisions/003-trusted-server-workspace.md), refined by
 [ADR-004](decisions/004-extension-client-server-ownership.md). One server owns one
 active workspace; connected clients share state with independently granted rights.
-No cloud account is required.
+No cloud account is required. The [distributed workspace migration](#distributed-workspace-migration)
+retains this deployment and separates project ownership from host selection.
 
 ### Agreed extension model
 
@@ -380,12 +381,121 @@ Dependencies: SHARED-09, SHARED-11 and SHARED-12.
 
 ## Multi-server operation
 
-The coordinator can run with only network services or alongside a studio.
-A network can include a live server and an optional relay server. Live, Relay and Moderation are
-selected through the existing mode dropdown. A server's operating mode, voting
-membership and current leadership are independent. Workspace administrators
-manage membership and can request leadership transfer. Clients connect as
-authorized endpoints and can execute assigned interaction commands.
+The current coordinator can run alone or alongside a studio. Membership roles,
+voting membership and leadership are independent. The NET and deployment
+checklists below describe the existing protocol. In those checklists,
+“workspace” can still refer to the active project stored by a server.
+
+### Distributed workspace migration
+
+**Target workflow.** Join a production server to an existing workspace once.
+Select a project, assign rendering to that server and use chat collected on a
+different server directly in a scene. A reward can trigger a locally approved
+desktop action and a scene effect on separate machines. Moderators can work
+through the public server while the production machine stays behind NAT.
+No second workspace, matching extension installation or manual project copy
+is required. A single machine can still host the entire workflow offline.
+
+| Scope | Owns |
+| --- | --- |
+| Network | Server identities, discovery, membership transport and anchors. Joining the network alone grants no project access. |
+| Workspace | Members, participating servers, grants, shared services, advertised extension instances and a catalog of projects. |
+| Project | Versioned scenes, logical sources, audio, output definitions, interaction rules and bindings to specific instances. |
+| Server or device | Installed packages, private configuration, credentials, hardware, local consent and running tasks. |
+| Client session | Connection endpoint, selected workspace and project, view and inspected server. |
+
+Live, Moderation and Relay become independent client views. A job has an
+explicit target and lifetime. Changing views, connecting through another
+server or closing an operator panel never starts, stops or moves a job.
+A device-bound action requires its executor to remain online. A directory-only
+coordinator remains free of extension and media work.
+
+#### Implementation audit
+
+| Reuse | Boundary to change |
+| --- | --- |
+| [Workspace model](../crates/acheflow-media-api/src/workspace.rs) and [project copies](server-access.md) | One record mixes project data, server URL, grants and extension settings. Copy and apply is a manual transfer with local bindings. |
+| Membership, anchors, workspace voters and OpenRaft assignments described below | Directory authority and execution placement are separate. Replicated assignments do not provide a replicated project catalog or full event history. |
+| [Project events](../crates/acheflow-server/src/access/project_events.rs), subscriptions, journals and anchor delivery | Existing typed feeds cover specific domains. Extensions need a versioned way to publish and subscribe across hosts. |
+| [Workspace commands](../crates/acheflow-media-api/src/remote_chat.rs), [executor registry](../crates/acheflow-control/src/client_execution.rs) and [client runtime](../crates/acheflow-client/src/runtime.rs) | Chat and interaction targets already span servers and clients. Provider-bound interaction IDs do not describe arbitrary instance inputs, outputs or local OS permissions. |
+| [Dashboard](../crates/acheflow-ui/src/dashboard.rs), [Live](../crates/acheflow-server/src/live/commands.rs) and [Relay](../crates/acheflow-server/src/relay.rs) | Moderation can already be selected independently. Active media influences view selection and the server rejects concurrent Live and Relay starts. |
+| [Telemetry polling](../crates/acheflow-ui/src/live_client/telemetry.rs) and [server filtering](../crates/acheflow-server/src/live.rs) | Overview follows the workspace endpoint. Load requires MediaManage. The graph needs an explicit host identity and per-host authorization. |
+
+#### Delivery order and acceptance
+
+Keep the existing protocol operational through DIST-07. Ship the first
+cross-host interaction through DIST-01 to DIST-05 before generalizing media
+placement. Each step includes regression coverage for single-server operation.
+
+- [ ] **DIST-01 — Separate identities and migrate storage.** Introduce distinct
+  workspace and project IDs in storage, APIs, editors, journals, grants and
+  assignments. Keep endpoint selection in the connection profile. Map each
+  standalone legacy record to one workspace with one initial project. Preserve
+  existing group identities and vault references through an explicit mapping.
+  Require owner review for conflicting copies or unrelated records with equal
+  names. Never merge by name or broadcast secrets. Back up before conversion,
+  support dry run and rollback before new writes, and verify idempotent restart,
+  stale revisions, old invitations and isolation between two projects.
+- [ ] **DIST-02 — Open one project through any authorized member.** Add a
+  versioned catalog and authoritative project revisions using existing leader
+  and quorum mechanisms. Forward authenticated reads and edits with the
+  original actor's rights. Cache only required project data on workers.
+  Resolve logical inputs to host-local bindings and show missing bindings.
+  Verify two editors through different servers, conflicting saves, reconnect
+  and project switching while a running job retains its pinned revision.
+  Keep copy/apply for explicit imports only.
+- [ ] **DIST-03 — Discover extension instances.** Extend the
+  [v2 contract](extension-contract.md) with versioned event, action, state,
+  source and panel descriptors. Start with events and actions. Advertise
+  only enabled live instances with stable host and instance IDs, generation,
+  availability lease and permitted operations. Filter discovery by grants.
+  Keep provider code, authentication and subscriptions in guests. Verify two
+  different real WASM providers on different hosts, duplicate installations,
+  disable, upgrade, expiry and revocation without stale selectable targets.
+- [ ] **DIST-04 — Route events and commands.** Extend existing peer subscriptions,
+  journals and command receipts. Scope envelopes by workspace, optional project,
+  origin instance, schema version, event or command ID, correlation and expiry.
+  Authorize publish, subscribe and execute separately at both ends. Use bounded
+  queues, per-source ordering, replay cursors, duplicate suppression and explicit
+  gap reporting. Give each rule one active evaluator and each action a stable
+  delivery ID. Reject stale generations and late actions. Retry receipts only
+  after uncertain side effects. Test duplicate events, loops, partitions,
+  leader handoff and cross-project denial. Keep history takeover dependent on
+  the journal ownership work below.
+- [ ] **DIST-05 — Prove desktop interaction end to end.** Bind a remote reward
+  event to a named action exposed by a local extension and a separate scene
+  effect. Use a host adapter in the interactive desktop session with explicit
+  local consent, validated arguments and an allowlist. Never accept remote
+  shell text or infer OS access from workspace administration. Show each
+  action's result independently. Verify one observed action after duplicate
+  delivery, no action after withdrawal or expiry, no execution on a replacement
+  device, and an unknown outcome after a lost acknowledgment. Exercise a
+  headless device action using the same contract without desktop dependencies.
+- [ ] **DIST-06 — Assign independent jobs and media routes.** Give collection,
+  rule evaluation, rendering, publishing and relay separate start, stop,
+  health and ownership records. Preserve exclusive collectors and fence old
+  owners before reassignment. Replace blanket Live/Relay exclusions with
+  resource checks for ports, devices and encoder capacity. Keep media on
+  dedicated authorized transports, with stream references on the event bus.
+  Verify simultaneous Live and Relay on compatible hardware, a precise conflict
+  on a busy resource, remote chat in a local scene and authorized preview
+  through an outbound path without exposing a local administration port.
+- [ ] **DIST-07 — Separate navigation from control.** Show workspace, project,
+  connected server and task hosts separately. Select extensions and actions by
+  instance. Make view selection local to each client. Label Overview load with
+  the connected host and show per-host metrics under Network → Servers only
+  with that host's management permission. Clear samples on switch or revocation.
+  Verify desktop and browser clients in different views, including a moderator
+  without metrics access. Switching views must leave job IDs and uptime intact.
+- [ ] **DIST-08 — Qualify rollout and retire legacy coupling.** Negotiate peer
+  versions and reject unsupported writes explicitly. Rehearse upgrade, recovery
+  and rollback on a standalone installation and a mixed-version network with
+  a public integration server, local production server, desktop executor and
+  optional relay. Disconnect the coordinator and confirm existing local media
+  continues while changes requiring unavailable authority fail safely. Rejoin
+  without duplicate effects. Include NET-12, remote moderation and the quorum
+  checks below. Update guides and remove legacy writes only after migration,
+  access isolation and recovery pass.
 
 ### Network roles and workspace selection
 
