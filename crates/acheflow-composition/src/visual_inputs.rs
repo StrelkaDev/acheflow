@@ -10,6 +10,7 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub struct VisualInputRenderer {
+    arcade: crate::arcade::Arcade,
     entries: HashMap<u32, Entry>,
 }
 struct Entry {
@@ -48,6 +49,29 @@ fn activity(
 }
 
 impl VisualInputRenderer {
+    pub fn update_arcade(
+        &mut self,
+        sources: &[Source],
+        ids: impl Iterator<Item = u32>,
+        inputs: &mut HashMap<u32, SourceFrame>,
+        time: f64,
+    ) {
+        let mut frame = None;
+        for id in ids {
+            if sources
+                .iter()
+                .any(|s| s.id == id && matches!(s.kind, SourceKind::Arcade))
+            {
+                inputs.insert(
+                    id,
+                    frame
+                        .get_or_insert_with(|| self.arcade.render(time))
+                        .clone(),
+                );
+            }
+        }
+    }
+
     /// `peak` reads the selected source's raw track meter, before mixer gain/mute.
     pub fn update(
         &mut self,

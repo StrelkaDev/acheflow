@@ -74,6 +74,7 @@ pub(super) fn BindingEditor(
                             ProjectSourceType::Microphone => tr("Microphone"),
                             ProjectSourceType::ApplicationAudio => tr("Application audio"),
                             ProjectSourceType::AudioIndicator => tr("Audio indicator"),
+                            ProjectSourceType::Arcade => "Acheflow Arcade",
                             ProjectSourceType::StaticImage => tr("Static Image"),
                             ProjectSourceType::Chat => tr("Chat"),
                             ProjectSourceType::Extension => tr("Extension source"),

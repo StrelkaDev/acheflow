@@ -332,6 +332,7 @@ struct Subscription {
 }
 
 pub async fn run(
+    epoch: std::time::Instant,
     runtime: crate::live::RuntimeState,
     orientation: Orientation,
     destinations: Vec<Destination>,
@@ -343,7 +344,8 @@ pub async fn run(
     use crate::audio_meter::PeakHold;
     use acheflow_media_api::audio::{AUDIO_RATE, TrackSyncStatus};
     use std::time::{Duration, Instant};
-    let started = tokio::time::Instant::now();
+    let started = tokio::time::Instant::from_std(epoch);
+    let mut arcade = acheflow_composition::arcade::Arcade::default();
     let mut ticker = tokio::time::interval_at(started, Duration::from_millis(20));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sources = BTreeMap::<u32, Arc<crate::ingest::Input>>::new();
@@ -496,6 +498,27 @@ pub async fn run(
             });
         }
         *sync.audio.lock().unwrap() = readouts;
+        if let Some(workspace) = &workspace {
+            for source in &workspace.sources {
+                if matches!(source.kind, acheflow_media_api::visual::SourceKind::Arcade)
+                    && scene.is_some_and(|s| {
+                        s.layers.iter().any(|l| l.source_id == source.id)
+                            || s.audio
+                                .strips
+                                .iter()
+                                .any(|strip| strip.source_id == source.id)
+                    })
+                {
+                    pcm.insert(
+                        TrackKey {
+                            source_id: source.id,
+                            track_id: 0,
+                        },
+                        arcade.audio(sequence),
+                    );
+                }
+            }
+        }
         let buses = scene
             .map(|s| render_buses(&s.audio, s.layers.iter().map(|l| l.source_id), &pcm))
             .unwrap_or_default();

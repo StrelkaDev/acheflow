@@ -44,6 +44,7 @@ fn add(mut project: Signal<Workspace>, kind: SourceKind, name: String) {
                 .dimensions()
                 .map(|(w, h)| (w.max(16).next_multiple_of(2), h.max(16).next_multiple_of(2)))
                 .unwrap_or((256, 256)),
+            SourceKind::Arcade => (1280, 720),
             SourceKind::AudioIndicator(_) => (256, 256),
             _ => (420, 720),
         };
@@ -87,6 +88,9 @@ pub(crate) fn AddSourceOptions(
             crate::server_settings::ActionButton{id:"add-audio-indicator",onclick:move |_|{
                 add(project,SourceKind::AudioIndicator(Default::default()),tr("Audio indicator").into());on_added.call(());
             },strong{{tr("Audio indicator")}}span{{tr("Highlight a layer when audio is active")}}}
+            crate::server_settings::ActionButton{id:"add-arcade",onclick:move |_|{
+                add(project,SourceKind::Arcade,"Acheflow Arcade".into());on_added.call(());
+            },strong{"Acheflow Arcade"}span{"1280 × 720 · AUTO"}}
             button{id:"add-chat-source",onclick:move |_|{add(project,SourceKind::Chat(ChatSource::default()),"Chat".into());on_added.call(());},onkeydown:move |event|{if activates(&event){event.prevent_default();add(project,SourceKind::Chat(ChatSource::default()),"Chat".into());on_added.call(());}},strong{{tr("Chat")}}span{{tr("Chat overlay")}}}
             for definition in source_types {
                 {
@@ -110,7 +114,7 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
     rsx! {
         for source in project.read().sources.iter().filter(|s|!s.kind.is_media_input()).cloned().collect::<Vec<_>>() {
             section{key:"visual-{source.id}",class:"panel",
-                div{class:"panel-heading",button{id:"toggle-visual-{source.id}",class:"destination-toggle",onkeydown:move |event|{if activates(&event){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2{"{source.name}"}}span{class:"badge",if matches!(source.kind,SourceKind::StaticImage(_)){{tr("Static Image")}}else if matches!(source.kind,SourceKind::AudioIndicator(_)){{tr("Audio indicator")}}else if matches!(source.kind,SourceKind::Chat(_)){{tr("Chat overlay")}}else{{tr("Extension source")}}}crate::source_settings::RemoveSource {project,source_id:source.id}}
+                div{class:"panel-heading",button{id:"toggle-visual-{source.id}",class:"destination-toggle",onkeydown:move |event|{if activates(&event){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2{"{source.name}"}}span{class:"badge",if matches!(source.kind,SourceKind::Arcade){"Arcade"}else if matches!(source.kind,SourceKind::StaticImage(_)){{tr("Static Image")}}else if matches!(source.kind,SourceKind::AudioIndicator(_)){{tr("Audio indicator")}}else if matches!(source.kind,SourceKind::Chat(_)){{tr("Chat overlay")}}else{{tr("Extension source")}}}crate::source_settings::RemoveSource {project,source_id:source.id}}
                 div{style:if expanded.read().contains(&source.id){"display:block"}else{"display:none"},
                 crate::source_settings::SourceCaptureActions {source:source.clone()}
                 div{class:"form-grid",
@@ -136,7 +140,7 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
                             CodeEditor{label:tr("Source CSS"),kind:CodeKind::Css,value:settings.css,change:move|v|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.css=v;})}
                         }}
                     },
-                    SourceKind::Rtmp | SourceKind::Srt { .. } | SourceKind::Camera { .. } | SourceKind::Microphone { .. } | SourceKind::ApplicationAudio { .. }=>rsx!{}
+                    SourceKind::Arcade | SourceKind::Rtmp | SourceKind::Srt { .. } | SourceKind::Camera { .. } | SourceKind::Microphone { .. } | SourceKind::ApplicationAudio { .. }=>rsx!{}
                 }
                 }
             }
@@ -317,6 +321,18 @@ mod tests {
     }
     #[tokio::test]
     async fn audio_indicator_is_an_independent_keyboard_accessible_source() {
+        check_visual_add(
+            "#add-audio-indicator",
+            SourceKind::AudioIndicator(Default::default()),
+        );
+    }
+
+    #[tokio::test]
+    async fn arcade_is_an_independent_keyboard_accessible_source() {
+        check_visual_add("#add-arcade", SourceKind::Arcade);
+    }
+
+    fn check_visual_add(selector: &str, expected: SourceKind) {
         let harness = Rc::new(Harness::default());
         let mut doc = dioxus_native::DioxusDocument::new(
             VirtualDom::new(app).with_root_context(harness.clone()),
@@ -327,7 +343,7 @@ mod tests {
         let id = doc
             .inner
             .borrow()
-            .query_selector("#add-audio-indicator")
+            .query_selector(selector)
             .unwrap()
             .unwrap();
         doc.inner.borrow_mut().set_focus_to(id);
@@ -345,10 +361,7 @@ mod tests {
         settle(&mut doc);
         let project = harness.project.get().unwrap();
         assert_eq!(project.peek().sources.len(), 1);
-        assert!(matches!(
-            project.peek().sources[0].kind,
-            SourceKind::AudioIndicator(_)
-        ));
+        assert_eq!(project.peek().sources[0].kind, expected);
         project.peek().validate().unwrap();
     }
 

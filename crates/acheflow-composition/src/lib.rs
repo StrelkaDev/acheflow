@@ -1,3 +1,4 @@
+pub mod arcade;
 mod filters;
 pub mod gpu;
 mod gpu_profile;

@@ -181,6 +181,7 @@ pub enum SharedSourceKind {
     AudioIndicator {
         appearance: crate::visual::AudioIndicatorSource,
     },
+    Arcade {},
     StaticImage {
         appearance: crate::visual::StaticImageSource,
     },
@@ -278,6 +279,7 @@ pub enum ProjectSourceType {
     Microphone,
     ApplicationAudio,
     AudioIndicator,
+    Arcade,
     StaticImage,
     Chat,
     Extension,

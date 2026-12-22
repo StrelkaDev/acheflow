@@ -27,6 +27,7 @@ pub enum SourceKind {
     ApplicationAudio {
         bundle_id: String,
     },
+    Arcade,
     StaticImage(StaticImageSource),
     AudioIndicator(AudioIndicatorSource),
     Chat(ChatSource),
@@ -96,12 +97,16 @@ impl SourceKind {
     pub fn has_audio_input(&self) -> bool {
         matches!(
             self,
-            Self::Rtmp | Self::Srt { .. } | Self::Microphone { .. } | Self::ApplicationAudio { .. }
+            Self::Arcade
+                | Self::Rtmp
+                | Self::Srt { .. }
+                | Self::Microphone { .. }
+                | Self::ApplicationAudio { .. }
         )
     }
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Rtmp => Ok(()),
+            Self::Arcade | Self::Rtmp => Ok(()),
             Self::Srt { port } if *port >= 1024 => Ok(()),
             Self::Srt { .. } => Err("SRT port must be between 1024 and 65535".into()),
             Self::Camera {
@@ -361,6 +366,7 @@ pub fn source_documents(
                 SourceKind::Rtmp
                 | SourceKind::Srt { .. }
                 | SourceKind::Camera { .. }
+                | SourceKind::Arcade
                 | SourceKind::StaticImage(_)
                 | SourceKind::AudioIndicator(_)
                 | SourceKind::ApplicationAudio { .. }

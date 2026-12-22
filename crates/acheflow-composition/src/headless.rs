@@ -351,6 +351,43 @@ mod tests {
 
     #[test]
     #[ignore = "requires an actual GPU adapter"]
+    fn arcade_changes_palette_in_program_output() {
+        let size = Resolution {
+            width: 1280,
+            height: 720,
+        };
+        let mut workspace = Workspace::default();
+        workspace.horizontal.base = size.clone();
+        workspace.add_source();
+        workspace.sources[0].kind = acheflow_media_api::visual::SourceKind::Arcade;
+        workspace.sources[0].resolution = size.clone();
+        let scene = workspace.add_scene(Orientation::Horizontal);
+        workspace.add_layer(scene, 1);
+        let mut frame = SceneFrame {
+            source_documents: Default::default(),
+            epoch_ms: 0,
+            scene: workspace.scenes[0].clone(),
+            size: size.clone(),
+            inputs: HashMap::new(),
+            time: 0.,
+        };
+        let mut renderer = crate::visual_inputs::VisualInputRenderer::default();
+        let mut gpu = Headless::new(size).unwrap();
+        for (time, color) in [(0., [42, 240, 222]), (17., [255, 72, 152])] {
+            frame.time = time;
+            renderer.update_arcade(
+                &workspace.sources,
+                frame.scene.layers.iter().map(|l| l.source_id),
+                &mut frame.inputs,
+                time,
+            );
+            let result = gpu.render(&frame).unwrap();
+            assert_eq!(result.get_pixel(164, 142).0, color);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an actual GPU adapter"]
     fn static_image_indicator_reaches_program_pixels_and_preserves_transparency() {
         use acheflow_media_api::visual::{AudioIndicatorSource, SourceKind, StaticImageSource};
         use base64::Engine;

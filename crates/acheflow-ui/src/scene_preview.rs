@@ -304,11 +304,13 @@ pub fn ScenePreview(
                         ids.contains(&source.id)
                             && matches!(
                                 source.kind,
-                                acheflow_media_api::visual::SourceKind::AudioIndicator(_)
+                                acheflow_media_api::visual::SourceKind::Arcade
+                                    | acheflow_media_api::visual::SourceKind::AudioIndicator(_)
                             )
                     });
                     let downloaded = futures_util::future::join_all(
-                        ids.into_iter()
+                        ids.iter()
+                            .copied()
                             .filter(|id| {
                                 workspace
                                     .sources
@@ -357,6 +359,12 @@ pub fn ScenePreview(
                             .as_ref()
                             .map_or(0., |f| f.time + state.anchor.elapsed().as_secs_f64());
                         let mut inputs = downloaded.into_iter().flatten().collect();
+                        state.visual_inputs.update_arcade(
+                            &workspace.sources,
+                            ids.into_iter(),
+                            &mut inputs,
+                            time,
+                        );
                         state.visual_inputs.update(
                             &workspace.sources,
                             &mut inputs,

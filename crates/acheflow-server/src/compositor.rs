@@ -397,6 +397,12 @@ pub async fn start(
                     started.elapsed().as_secs_f64(),
                     &mut history,
                 );
+                visual_inputs.update_arcade(
+                    &workspace.sources,
+                    frame.scene.layers.iter().map(|layer| layer.source_id),
+                    &mut frame.inputs,
+                    frame.time,
+                );
                 visual_inputs.update(
                     &workspace.sources,
                     &mut frame.inputs,
@@ -572,6 +578,7 @@ pub async fn start(
         return Err(error);
     }
     running.tasks.push(tokio::spawn(crate::audio_mixer::run(
+        started,
         runtime,
         orientation,
         destinations,

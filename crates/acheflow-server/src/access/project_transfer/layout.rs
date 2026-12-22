@@ -32,6 +32,7 @@ pub(super) fn export(workspace: &Workspace) -> SharedProject {
                 name: source.name.clone(),
                 resolution: source.resolution.clone(),
                 kind: match &source.kind {
+                    SourceKind::Arcade => Kind::Arcade {},
                     SourceKind::Rtmp => Kind::Rtmp {},
                     SourceKind::Srt { .. } => Kind::Srt {},
                     SourceKind::Camera { .. } => Kind::Camera {},
@@ -70,6 +71,7 @@ fn compatible(shared: &Kind, local: &SourceKind) -> bool {
         | (Kind::Microphone {}, SourceKind::Microphone { .. })
         | (Kind::ApplicationAudio {}, SourceKind::ApplicationAudio { .. })
         | (Kind::AudioIndicator { .. }, SourceKind::AudioIndicator(_))
+        | (Kind::Arcade {}, SourceKind::Arcade)
         | (Kind::StaticImage { .. }, SourceKind::StaticImage(_))
         | (Kind::Chat { .. }, SourceKind::Chat(_)) => true,
         (
@@ -121,6 +123,7 @@ pub(super) fn binding_plan(
                     Kind::Microphone {} => ProjectSourceType::Microphone,
                     Kind::ApplicationAudio {} => ProjectSourceType::ApplicationAudio,
                     Kind::AudioIndicator { .. } => ProjectSourceType::AudioIndicator,
+                    Kind::Arcade {} => ProjectSourceType::Arcade,
                     Kind::StaticImage { .. } => ProjectSourceType::StaticImage,
                     Kind::Chat { .. } => ProjectSourceType::Chat,
                     Kind::Extension { .. } => ProjectSourceType::Extension,
@@ -131,7 +134,10 @@ pub(super) fn binding_plan(
                 },
                 required: !matches!(
                     source.kind,
-                    Kind::Chat { .. } | Kind::StaticImage { .. } | Kind::AudioIndicator { .. }
+                    Kind::Arcade {}
+                        | Kind::Chat { .. }
+                        | Kind::StaticImage { .. }
+                        | Kind::AudioIndicator { .. }
                 ),
                 selected,
                 choices,
@@ -194,6 +200,11 @@ fn materialize(
             match &source.kind {
                 Kind::AudioIndicator { appearance } => {
                     target.kind = SourceKind::AudioIndicator(appearance.clone());
+                    target.key.clear();
+                    target.url.clear();
+                }
+                Kind::Arcade {} => {
+                    target.kind = SourceKind::Arcade;
                     target.key.clear();
                     target.url.clear();
                 }
