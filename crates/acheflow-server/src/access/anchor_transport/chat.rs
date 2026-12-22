@@ -16,6 +16,7 @@ pub(in crate::access) enum Request {
         exchange: Exchange,
     },
     Verify {
+        project_id: acheflow_media_api::server_workspace::ProjectId,
         revision: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         interaction: bool,
@@ -215,12 +216,14 @@ async fn apply(
             }
         }
         Request::Verify {
+            project_id,
             revision,
             interaction,
         } => Response::Verified {
             current: super::super::remote_chat::current_assignment(
                 access,
                 workspace,
+                &project_id,
                 actor,
                 revision,
                 interaction,

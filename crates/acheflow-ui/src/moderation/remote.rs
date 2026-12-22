@@ -5,8 +5,11 @@ use crate::{
     server_settings::ActionButton,
 };
 use acheflow_media_api::{
-    access::Permission as P, control::ControlSnapshot, live::LiveStatus,
-    server_workspace::WorkspaceSummary, workspace::normalize_server_url,
+    access::Permission as P,
+    control::ControlSnapshot,
+    live::LiveStatus,
+    server_workspace::{ProjectId, ProjectTarget, WorkspaceSummary},
+    workspace::normalize_server_url,
 };
 use dioxus_native::prelude::*;
 use serde::Deserialize;
@@ -89,16 +92,16 @@ pub(super) fn ServerPicker(
 #[component]
 pub(super) fn RemoteMonitor(
     endpoint: String,
-    workspace_id: String,
+    target: ProjectTarget,
     section: &'static str,
 ) -> Element {
     server_access::provide_monitor_session(format!("{endpoint}/api/access/session"));
     use_context_provider(|| server_access::HostedInterface(true));
-    rsx! {MonitorAccess {endpoint, workspace_id, section}}
+    rsx! {MonitorAccess {endpoint, target, section}}
 }
 
 #[component]
-fn MonitorAccess(endpoint: String, workspace_id: String, section: &'static str) -> Element {
+fn MonitorAccess(endpoint: String, target: ProjectTarget, section: &'static str) -> Element {
     let access = use_context::<AccessState>();
     let session = access.session.read();
     let Some(session) = session.as_ref() else {
@@ -124,7 +127,7 @@ fn MonitorAccess(endpoint: String, workspace_id: String, section: &'static str) 
     let identity = server_access::identity().unwrap_or_default();
     rsx! {
         ConnectedMonitor {
-            key:"{identity}", endpoint, workspace_id, section,
+            key:"{identity}", endpoint, workspace_id:target.workspace_id, project_id:target.project_id, section,
             server_id:session.server_id.clone(), media, interactive,
         }
     }
@@ -188,6 +191,8 @@ struct ReportedWorkspace {
 
 #[derive(Deserialize)]
 struct PreviewWorkspace {
+    id: String,
+    project_id: ProjectId,
     sources: Vec<PreviewSource>,
 }
 
@@ -200,18 +205,25 @@ struct PreviewSource {
 }
 
 impl ReportedWorkspace {
-    fn verify(&self, server: &str, workspace: &str) -> Result<(), String> {
+    fn verify(&self, server: &str, workspace: &str) -> Result<ProjectTarget, String> {
         if self.server_id != server {
             return Err("The monitor server identity changed.".into());
         }
-        if self
+        let target = self
             .summary
             .as_ref()
-            .is_none_or(|summary| summary.id != workspace)
+            .filter(|summary| summary.id == workspace)
+            .map(WorkspaceSummary::target)
+            .ok_or("The selected server has a different active workspace.")?;
+        if self
+            .view
+            .iter()
+            .chain(&self.workspace)
+            .any(|w| w.id != target.workspace_id || w.project_id != target.project_id)
         {
-            return Err("The selected server has a different active workspace.".into());
+            return Err("The selected server has a different active project.".into());
         }
-        Ok(())
+        Ok(target)
     }
 }
 
@@ -224,13 +236,15 @@ struct RemoteStatus {
 async fn monitor_status(
     endpoint: &str,
     server_id: &str,
-    workspace_id: &str,
+    target: &ProjectTarget,
     media: bool,
     interactive: bool,
 ) -> Result<RemoteStatus, String> {
     let workspace: ReportedWorkspace =
         server_access::get(&format!("{endpoint}/api/workspace")).await?;
-    workspace.verify(server_id, workspace_id)?;
+    if workspace.verify(server_id, &target.workspace_id)? != *target {
+        return Err("The selected server has a different active project.".into());
+    }
     let (live, control) = futures_util::join!(
         async {
             if media {
@@ -254,17 +268,19 @@ async fn monitor_status(
         },
     );
     let live = live?;
+    let matches_target = |id: &Option<String>, project: &Option<ProjectId>| {
+        id.as_ref() == Some(&target.workspace_id) && project.as_ref() == Some(&target.project_id)
+    };
     if live
         .as_ref()
-        .and_then(|state| state.workspace_id.as_deref())
-        .is_some_and(|id| id != workspace_id)
+        .is_some_and(|state| !matches_target(&state.workspace_id, &state.project_id))
     {
-        return Err("The selected server has a different active workspace.".into());
+        return Err("The selected server has a different active project.".into());
     }
     let control = control.and_then(|state| match state {
-        Some(state) if state.workspace_id.as_deref() == Some(workspace_id) => Ok(Some(state)),
-        Some(state) if state.workspace_id.is_some() => {
-            Err("The selected server has a different active workspace.".into())
+        Some(state) if matches_target(&state.workspace_id, &state.project_id) => Ok(Some(state)),
+        Some(state) if state.workspace_id.is_some() || state.project_id.is_some() => {
+            Err("The selected server has a different active project.".into())
         }
         _ => Ok(None),
     });
@@ -289,14 +305,60 @@ pub(super) fn ConnectedMonitor(
     media: bool,
     interactive: bool,
     #[props(default)] network: bool,
+    project_id: Option<ProjectId>,
 ) -> Element {
+    // Network discovery advertises workspaces. Pin the verified project before
+    // opening any local account configuration or issuing control requests.
+    let selection = use_resource(move || {
+        let endpoint = endpoint.clone();
+        let server_id = server_id.clone();
+        let workspace_id = workspace_id.clone();
+        let project_id = project_id.clone();
+        async move {
+            if let Some(project_id) = project_id {
+                return Ok((
+                    endpoint,
+                    server_id,
+                    ProjectTarget {
+                        workspace_id,
+                        project_id,
+                    },
+                ));
+            }
+            let state: ReportedWorkspace =
+                server_access::get(&format!("{endpoint}/api/workspace")).await?;
+            let target = state.verify(&server_id, &workspace_id)?;
+            Ok::<_, String>((endpoint, server_id, target))
+        }
+    });
+    let selected = selection.read();
+    let (endpoint, server_id, target) = match &*selected {
+        Some(Ok(selection)) => selection,
+        Some(Err(message)) => return rsx! {p {role:"status",{tr_text(message)}}},
+        None => return rsx! {p {role:"status",{tr("Checking the selected server…")}}},
+    };
+    rsx! {ProjectMonitor {endpoint:endpoint.clone(),server_id:server_id.clone(),target:target.clone(),section,media,interactive,network}}
+}
+
+#[component]
+fn ProjectMonitor(
+    endpoint: String,
+    server_id: String,
+    target: ProjectTarget,
+    section: &'static str,
+    media: bool,
+    interactive: bool,
+    network: bool,
+) -> Element {
+    let workspace_id = target.workspace_id.clone();
     let catalog = try_consume_context::<Signal<crate::workspaces::Catalog>>();
     let project = use_signal(|| {
         let saved = catalog
             .filter(|_| network)
-            .and_then(|catalog| catalog.peek().moderation_project(&workspace_id, &endpoint));
+            .and_then(|catalog| catalog.peek().moderation_project(&target, &endpoint));
         Workspace {
             id: workspace_id.clone(),
+            project_id: target.project_id.clone(),
             server_url: endpoint.clone(),
             ..saved.unwrap_or_default()
         }
@@ -306,20 +368,14 @@ pub(super) fn ConnectedMonitor(
     let mut control = crate::control_client::use_control_state(project);
     let mut result = use_signal(|| None);
     let remote = endpoint.clone();
-    let requested_workspace = workspace_id.clone();
     let fetch_control =
         interactive || (network && server_access::section_allowed(&[P::ChatRead, P::ChatSend]));
     use_future(move || {
-        let (endpoint, server_id, workspace_id) = (
-            remote.clone(),
-            server_id.clone(),
-            requested_workspace.clone(),
-        );
+        let (endpoint, server_id, target) = (remote.clone(), server_id.clone(), target.clone());
         async move {
             loop {
                 let status =
-                    monitor_status(&endpoint, &server_id, &workspace_id, media, fetch_control)
-                        .await;
+                    monitor_status(&endpoint, &server_id, &target, media, fetch_control).await;
                 let status = status.map(
                     |RemoteStatus {
                          live,
@@ -466,6 +522,7 @@ mod tests {
         let mut remote = ReportedWorkspace {
             server_id: "peer".into(),
             summary: Some(WorkspaceSummary {
+                project_id: Default::default(),
                 id: "project-a".into(),
                 name: String::new(),
             }),
@@ -475,6 +532,12 @@ mod tests {
         assert!(remote.verify("peer", "project-a").is_ok());
         assert!(remote.verify("another-peer", "project-a").is_err());
         assert!(remote.verify("peer", "project-b").is_err());
+        remote.view = Some(PreviewWorkspace {
+            id: "project-a".into(),
+            project_id: ProjectId::new(),
+            sources: Vec::new(),
+        });
+        assert!(remote.verify("peer", "project-a").is_err());
         remote.summary = None;
         assert!(remote.verify("peer", "project-a").is_err());
     }

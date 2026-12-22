@@ -6,7 +6,7 @@ use acheflow_media_api::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     routing::{get, post},
 };
@@ -24,6 +24,7 @@ pub(crate) fn routes(host: Arc<ControlHost>) -> Router {
 fn view(host: &ControlHost, principal: &Principal) -> WorkspaceState {
     let (revision, workspace) = host.runtime.saved_state();
     let summary = workspace.as_ref().map(|w| WorkspaceSummary {
+        project_id: w.project_id.clone(),
         id: w.id.clone(),
         name: w.name.clone(),
     });
@@ -42,11 +43,31 @@ fn view(host: &ControlHost, principal: &Principal) -> WorkspaceState {
         workspace: if editable { workspace } else { None },
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    workspace_id: Option<String>,
+    project_id: Option<acheflow_media_api::server_workspace::ProjectId>,
+}
+
 async fn snapshot(
     State(host): State<Arc<ControlHost>>,
     Extension(principal): Extension<Principal>,
-) -> Json<WorkspaceState> {
-    Json(view(&host, &principal))
+    Query(selection): Query<Selection>,
+) -> Result<Json<WorkspaceState>, Error> {
+    let state = view(&host, &principal);
+    if selection.workspace_id.is_some() || selection.project_id.is_some() {
+        let matches = state.summary.as_ref().is_some_and(|summary| {
+            selection.workspace_id.as_ref() == Some(&summary.id)
+                && selection.project_id.as_ref() == Some(&summary.project_id)
+        });
+        if !matches {
+            return Err(error(
+                "conflict: Selected project is no longer active.".into(),
+            ));
+        }
+    }
+    Ok(Json(state))
 }
 type Error = (StatusCode, Json<ApiError>);
 fn error(error: String) -> Error {
@@ -81,17 +102,24 @@ pub(crate) async fn install_saved_project(
     }
     crate::workspace_extensions::validate_public_settings(&host, &request.workspace)
         .map_err(error)?;
+    request.workspace.edit_revision = request.expected_revision;
+    let _control = host.runtime.control.lock().await;
     let previous = host
         .runtime
         .workspace
         .read()
         .unwrap()
         .as_ref()
-        .map(|w| w.id.clone());
-    request.workspace.edit_revision = request.expected_revision;
-    let _control = host.runtime.control.lock().await;
+        .map(|w| w.target());
+    if request.expected_project != previous {
+        return Err(error(
+            "conflict: Active project changed. Refresh before importing.".into(),
+        ));
+    }
     if from_project_copy && host.runtime.relay.active().await {
-        return Err(error("conflict: Stop Relay before importing a workspace.".into()));
+        return Err(error(
+            "conflict: Stop Relay before importing a workspace.".into(),
+        ));
     }
     let principal = grant
         .current()
@@ -112,7 +140,7 @@ pub(crate) async fn install_saved_project(
         host.client_execution
             .lock()
             .unwrap()
-            .withdraw_workspace(&previous, crate::control::now_ms());
+            .withdraw_workspace(&previous.workspace_id, crate::control::now_ms());
     }
     Ok(Json(view(&host, &principal)))
 }

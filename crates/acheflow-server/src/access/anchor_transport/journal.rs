@@ -13,10 +13,21 @@ const SEND_BATCH: usize = 4;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Delivery {
-    TeamChat { input: EventInput },
-    TeamChatReceipt { user_id: String, message_id: String },
-    ProjectObservation { id: String, input: EventInput },
-    ProjectObservationReceipt { id: String },
+    TeamChat {
+        input: EventInput,
+    },
+    TeamChatReceipt {
+        user_id: String,
+        message_id: String,
+    },
+    ProjectObservation {
+        id: String,
+        input: EventInput,
+    },
+    ProjectObservationReceipt {
+        id: String,
+        project_id: acheflow_media_api::server_workspace::ProjectId,
+    },
 }
 
 pub(in crate::access) fn enabled(access: &Access) -> bool {
@@ -73,6 +84,9 @@ pub(in crate::access) async fn queue_observations(
         let mut recipients_by_topic = BTreeMap::new();
         let mut deliveries = Vec::with_capacity(observations.len());
         for (id, input) in observations {
+            if input.project_id.as_ref() != active.as_ref().map(|w| &w.project_id) {
+                return Err(Error(409, "Project is not active on this server."));
+            }
             let topics = if super::super::project_events::requires_explicit_topic(&input.event) {
                 vec![ANCHOR_PROJECT_EVENTS, project_topic(&input.event)]
             } else {
@@ -182,7 +196,11 @@ fn apply(
             Ok(None)
         }
         Delivery::ProjectObservation { id, input } => {
-            if input.event.kind() == EventKind::TeamChat || !valid_observation_id(&id) {
+            let project_id = input.project_id.clone().ok_or_else(invalid)?;
+            if input.project_id.as_ref() != active.as_ref().map(|w| &w.project_id)
+                || input.event.kind() == EventKind::TeamChat
+                || !valid_observation_id(&id)
+            {
                 return Err(invalid());
             }
             access.registry.record_anchored_event(
@@ -191,9 +209,9 @@ fn apply(
                 &header.sender_id,
                 input,
             )?;
-            Ok(Some(Delivery::ProjectObservationReceipt { id }))
+            Ok(Some(Delivery::ProjectObservationReceipt { id, project_id }))
         }
-        Delivery::ProjectObservationReceipt { id } => {
+        Delivery::ProjectObservationReceipt { id, project_id } => {
             if !valid_observation_id(&id) {
                 return Err(invalid());
             }
@@ -201,7 +219,7 @@ fn apply(
                 &header.workspace_id,
                 &header.network_id,
                 &header.sender_id,
-                DeliveryReceipt::Observation(&id),
+                DeliveryReceipt::Observation(&project_id, &id),
             )?;
             Ok(None)
         }
@@ -229,14 +247,29 @@ pub(super) async fn flush(access: &Arc<Access>) {
         let access = access.clone();
         let network = trust.roster.network_id().to_owned();
         tokio::task::spawn_blocking(move || {
-            access.registry.pending_deliveries(&workspace, &network)
+            let project = access.host.active_project_id(&workspace);
+            access
+                .registry
+                .pending_deliveries(&workspace, &network, project.as_ref())
         })
         .await
     };
     let Ok(Ok(pending)) = pending else { return };
     let time = now();
+    let active_project = access
+        .host
+        .runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .filter(|workspace| Some(&workspace.id) == local.claims.workspace_id.as_ref())
+        .map(|workspace| workspace.project_id.clone());
     let candidates = pending
         .iter()
+        .filter(|entry| {
+            entry.input.project_id.is_none() || entry.input.project_id == active_project
+        })
         .flat_map(|entry| {
             let trust = &trust;
             let workspace = &local.claims.workspace_id;

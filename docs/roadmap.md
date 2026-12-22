@@ -423,19 +423,17 @@ coordinator remains free of extension and media work.
 
 #### Delivery order and acceptance
 
-Keep the existing protocol operational through DIST-07. Ship the first
+Replace each old format when its replacement is ready. Coordinate protocol
+changes across clients and servers. Ship the first
 cross-host interaction through DIST-01 to DIST-05 before generalizing media
 placement. Each step includes regression coverage for single-server operation.
 
-- [ ] **DIST-01 — Separate identities and migrate storage.** Introduce distinct
-  workspace and project IDs in storage, APIs, editors, journals, grants and
-  assignments. Keep endpoint selection in the connection profile. Map each
-  standalone legacy record to one workspace with one initial project. Preserve
-  existing group identities and vault references through an explicit mapping.
-  Require owner review for conflicting copies or unrelated records with equal
-  names. Never merge by name or broadcast secrets. Back up before conversion,
-  support dry run and rollback before new writes, and verify idempotent restart,
-  stale revisions, old invitations and isolation between two projects.
+- [x] **DIST-01 — Separate identities and migrate storage.** The server stores
+  one active project in v2, with separate host, workspace and project data.
+  Clients select the endpoint locally. Project edits, journals, execution rules
+  and assignments use both IDs. Device access, voting and team chat stay with
+  the workspace. Older server files are rejected without overwriting them.
+  See [storage and import](settings-persistence.md) and [access](server-access.md).
 - [ ] **DIST-02 — Open one project through any authorized member.** Add a
   versioned catalog and authoritative project revisions using existing leader
   and quorum mechanisms. Forward authenticated reads and edits with the
@@ -487,15 +485,13 @@ placement. Each step includes regression coverage for single-server operation.
   with that host's management permission. Clear samples on switch or revocation.
   Verify desktop and browser clients in different views, including a moderator
   without metrics access. Switching views must leave job IDs and uptime intact.
-- [ ] **DIST-08 — Qualify rollout and retire legacy coupling.** Negotiate peer
-  versions and reject unsupported writes explicitly. Rehearse upgrade, recovery
-  and rollback on a standalone installation and a mixed-version network with
+- [ ] **DIST-08 — Qualify rollout.** Reject incompatible peers explicitly.
+  Rehearse a clean installation and recovery on a standalone host and a network with
   a public integration server, local production server, desktop executor and
   optional relay. Disconnect the coordinator and confirm existing local media
   continues while changes requiring unavailable authority fail safely. Rejoin
   without duplicate effects. Include NET-12, remote moderation and the quorum
-  checks below. Update guides and remove legacy writes only after migration,
-  access isolation and recovery pass.
+  checks below. Update guides with setup and recovery steps for the current format.
 
 ### Network roles and workspace selection
 

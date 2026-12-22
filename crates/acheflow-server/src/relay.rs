@@ -53,6 +53,7 @@ struct Session {
 struct RouteHistory {
     access: Weak<crate::access::Access>,
     workspace_id: String,
+    project_id: acheflow_media_api::server_workspace::ProjectId,
     run_id: String,
     input: RelayInput,
     port: u16,
@@ -64,6 +65,7 @@ impl RouteHistory {
             access.queue_project_event(
                 &self.workspace_id,
                 EventInput {
+                    project_id: Some(self.project_id.clone()),
                     source: "relay".into(),
                     occurred_at_ms: crate::control::now_ms(),
                     event: ProjectEvent::RelayRoute {
@@ -362,18 +364,20 @@ async fn start(
         )
     })?;
     let route = settings.status();
-    let workspace_id = runtime
+    let target = runtime
         .workspace
         .read()
         .unwrap()
         .as_ref()
-        .map(|workspace| workspace.id.clone());
-    let history = workspace_id
+        .map(|workspace| workspace.target());
+    let workspace_id = target.as_ref().map(|target| target.workspace_id.clone());
+    let history = target
         .as_ref()
         .zip(runtime.access())
-        .map(|(workspace_id, access)| RouteHistory {
+        .map(|(target, access)| RouteHistory {
             access: Arc::downgrade(&access),
-            workspace_id: workspace_id.clone(),
+            workspace_id: target.workspace_id.clone(),
+            project_id: target.project_id.clone(),
             run_id: acheflow_media_api::workspace::new_token(),
             input: route.input,
             port: route.port,

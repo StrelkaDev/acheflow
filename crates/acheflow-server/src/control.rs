@@ -38,6 +38,7 @@ pub struct Services {
     pub initialized: bool,
     pub panels: std::collections::BTreeMap<String, acheflow_extension_api::ExtensionPanel>,
     pub owner: Option<String>,
+    pub project_id: Option<acheflow_media_api::server_workspace::ProjectId>,
     pub analytics: Analytics,
     pub interaction: Interaction,
     pub extensions: Vec<ExtensionStatus>,
@@ -80,14 +81,36 @@ impl ControlHost {
         )
     }
 
-    pub(crate) fn record_project_event(&self, workspace: &str, source: &str, event: ProjectEvent) {
-        let access = self.access();
-        if let Some(access) = access {
-            access.queue_project_event(workspace, EventInput {
-                source: source.into(),
-                occurred_at_ms: now_ms(),
-                event,
-            });
+    pub(crate) fn active_project_id(
+        &self,
+        workspace: &str,
+    ) -> Option<acheflow_media_api::server_workspace::ProjectId> {
+        self.runtime
+            .workspace
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(|active| active.id == workspace)
+            .map(|active| active.project_id.clone())
+    }
+
+    pub(crate) fn record_project_event(
+        &self,
+        workspace: &str,
+        project_id: &acheflow_media_api::server_workspace::ProjectId,
+        source: &str,
+        event: ProjectEvent,
+    ) {
+        if let Some(access) = self.access() {
+            access.queue_project_event(
+                workspace,
+                EventInput {
+                    project_id: Some(project_id.clone()),
+                    source: source.into(),
+                    occurred_at_ms: now_ms(),
+                    event,
+                },
+            );
         }
     }
 
@@ -220,7 +243,8 @@ impl ControlHost {
         let workspace = self.runtime.workspace.read().unwrap();
         let owner = workspace.as_ref().map(|w| w.id.clone());
         let mut state = self.services.lock().unwrap();
-        if state.owner != owner || !state.initialized {
+        let project_id = workspace.as_ref().map(|w| w.project_id.clone());
+        if state.owner != owner || state.project_id != project_id || !state.initialized {
             if let Some(previous) = &state.owner {
                 self.client_execution
                     .lock()
@@ -230,6 +254,7 @@ impl ControlHost {
             *state = Services {
                 initialized: true,
                 owner: owner.clone(),
+                project_id: project_id.clone(),
                 extensions: self
                     .installed
                     .read()
@@ -252,19 +277,23 @@ impl ControlHost {
                     .collect(),
                 ..Default::default()
             };
-            if let Some(workspace) = &owner
+            if let Some(workspace) = workspace.as_ref()
                 && let Some(access) = self.access()
             {
-                access.restore_remote_chat(workspace, &mut state.interaction);
+                access.restore_remote_chat(
+                    &workspace.id,
+                    &workspace.project_id,
+                    &mut state.interaction,
+                );
             }
         }
         let executors =
             crate::client_bridge::refresh(self, workspace.as_ref(), &mut state, now_ms());
         let mut chat_senders = crate::client_bridge::chat_senders(&executors);
-        if let Some(workspace) = &owner
+        if let Some(workspace) = workspace.as_ref()
             && let Some(access) = self.access()
         {
-            chat_senders.extend(access.remote_chat_senders(workspace));
+            chat_senders.extend(access.remote_chat_senders(&workspace.id, &workspace.project_id));
         }
         ControlSnapshot {
             server_providers: self
@@ -299,9 +328,14 @@ impl ControlHost {
                 .unwrap_or_default(),
             client_executors: executors,
             chat_senders,
-            interaction_executors: owner.as_deref().and_then(|workspace| {
-                self.access().map(|access| access.remote_interaction_executors(workspace))
-            }).unwrap_or_default(),
+            interaction_executors: workspace
+                .as_ref()
+                .and_then(|workspace| {
+                    self.access().map(|access| {
+                        access.remote_interaction_executors(&workspace.id, &workspace.project_id)
+                    })
+                })
+                .unwrap_or_default(),
             workspace_command_routing: owner.as_deref().is_some_and(|workspace| {
                 self.access().is_some_and(|access| access.workspace_command_routing(workspace))
             }),
@@ -312,6 +346,7 @@ impl ControlHost {
             panels: state.panels.values().cloned().collect(),
             edit_revision: workspace.as_ref().map(|w| w.edit_revision).unwrap_or(0),
             workspace_id: owner,
+            project_id: workspace.as_ref().map(|w| w.project_id.clone()),
             revision: self
                 .runtime
                 .control_revision
@@ -427,9 +462,7 @@ impl ControlHost {
         if depth > 4 {
             return Err("extension event chain limit reached".into());
         }
-        if !self.owns(owner) {
-            return Err("workspace changed".into());
-        }
+        let project_id = self.active_project_id(owner).ok_or("workspace changed")?;
         let mut effect = effect;
         if let Some(key) = match effect["type"].as_str() {
             Some("channel") => Some("channel"),
@@ -611,7 +644,7 @@ impl ControlHost {
                 let event = crate::integration_host::poll_history(&mut state, origin, update, now_ms())?;
                 drop(state);
                 if let Some(event) = event {
-                    self.record_project_event(owner, origin, event);
+                    self.record_project_event(owner, &project_id, origin, event);
                 }
             }
             Some("donation") if effect.get("source_revision").is_some() => {
@@ -623,12 +656,21 @@ impl ControlHost {
                 let donation = serde_json::from_value(effect["donation"].clone())
                     .map_err(|_| "invalid donation")?;
                 drop(state);
-                return self.access().ok_or("unavailable: project event journal")?
-                    .stage_project_event(owner, EventInput {
-                        source: origin.into(),
-                        occurred_at_ms: now_ms(),
-                        event: ProjectEvent::DonationCorrection { donation, source_revision },
-                    });
+                return self
+                    .access()
+                    .ok_or("unavailable: project event journal")?
+                    .stage_project_event(
+                        owner,
+                        EventInput {
+                            project_id: Some(project_id.clone()),
+                            source: origin.into(),
+                            occurred_at_ms: now_ms(),
+                            event: ProjectEvent::DonationCorrection {
+                                donation,
+                                source_revision,
+                            },
+                        },
+                    );
             }
             Some("channel" | "donation" | "interaction" | "delivery") => {
                 let (action, changed) =
@@ -637,7 +679,12 @@ impl ControlHost {
                 if effect["type"] == "donation" {
                     let donation = serde_json::from_value(effect["donation"].clone())
                         .map_err(|_| "invalid donation")?;
-                    self.record_project_event(owner, origin, ProjectEvent::Donation { donation });
+                    self.record_project_event(
+                        owner,
+                        &project_id,
+                        origin,
+                        ProjectEvent::Donation { donation },
+                    );
                 }
                 if !changed {
                     return Ok(());
@@ -650,18 +697,32 @@ impl ControlHost {
                     None
                 };
                 if let Some((event_id, interaction_id)) = &interaction {
-                    self.record_project_event(owner, origin, ProjectEvent::InteractionRequested {
-                        event_id: event_id.clone(),
-                        interaction_id: interaction_id.clone(),
-                    });
+                    self.record_project_event(
+                        owner,
+                        &project_id,
+                        origin,
+                        ProjectEvent::InteractionRequested {
+                            event_id: event_id.clone(),
+                            interaction_id: interaction_id.clone(),
+                        },
+                    );
                 }
                 let result = action.as_ref().map_or(Ok(()), |action| self.apply_rotation(owner, action));
                 if let Some((event_id, interaction_id)) = interaction {
-                    self.record_project_event(owner, origin, ProjectEvent::Interaction {
-                        event_id,
-                        interaction_id,
-                        outcome: if result.is_ok() { InteractionOutcome::Completed } else { InteractionOutcome::Failed },
-                    });
+                    self.record_project_event(
+                        owner,
+                        &project_id,
+                        origin,
+                        ProjectEvent::Interaction {
+                            event_id,
+                            interaction_id,
+                            outcome: if result.is_ok() {
+                                InteractionOutcome::Completed
+                            } else {
+                                InteractionOutcome::Failed
+                            },
+                        },
+                    );
                 }
                 result?;
             }
@@ -875,6 +936,7 @@ pub(crate) mod tests {
     async fn loaded_guest_panel_actions_and_stop_complete_through_host_services() {
         let (host, workspace) = host();
         let request = |action, revision, suffix| ControlRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             request_id: format!("{}:{suffix}", now_ms()),
             expected_revision: revision,
@@ -959,6 +1021,7 @@ pub(crate) mod tests {
     async fn repeated_scene_intents_do_not_repeat_or_allow_changed_payloads() {
         let (host, workspace) = host();
         let mut request = ControlRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id,
             request_id: format!("{}:test", now_ms()),
             expected_revision: 0,
@@ -978,6 +1041,7 @@ pub(crate) mod tests {
         let mut remote = SpatialScene::from_canvas(&workspace.horizontal.base);
         remote.objects[0].transform.rotation[1] = 45.;
         host.execute(ControlRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             request_id: format!("{}:remote", now_ms()),
             expected_revision: 0,
@@ -1005,6 +1069,7 @@ pub(crate) mod tests {
     async fn wrong_workspace_stale_edits_and_unavailable_poll_targets_are_explicit() {
         let (host, workspace) = host();
         let mut request = ControlRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: "other".into(),
             request_id: format!("{}:test", now_ms()),
             expected_revision: 0,
@@ -1016,6 +1081,15 @@ pub(crate) mod tests {
         };
         assert!(host.execute(request.clone()).await.is_err());
         request.workspace_id = workspace.id;
+        request.project_id = Default::default();
+        request.expected_revision = host.snapshot(0, 0).revision;
+        assert!(
+            host.execute(request.clone())
+                .await
+                .unwrap_err()
+                .starts_with("conflict")
+        );
+        request.project_id = workspace.project_id;
         request.expected_revision = 10;
         assert!(host.execute(request.clone()).await.is_err());
         request.expected_revision = 0;

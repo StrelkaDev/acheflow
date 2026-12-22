@@ -194,6 +194,7 @@ mod tests {
         };
         let key = workspace.sources[0].key.clone();
         let id = workspace.id.clone();
+        let project_id = workspace.project_id.clone();
         let runtime = Runtime::new(
             Arc::new(tokio::sync::Mutex::new(caps)),
             "127.0.0.1:1935".into(),
@@ -259,7 +260,10 @@ mod tests {
         .unwrap_or_else(|_| panic!("SRT media missing: {:?}", input.status()));
         let Json(status) = live::deactivate(
             State(runtime.clone()),
-            Json(ControlRequest { workspace_id: id }),
+            Json(ControlRequest {
+                project_id: project_id.clone(),
+                workspace_id: id,
+            }),
         )
         .await
         .unwrap();

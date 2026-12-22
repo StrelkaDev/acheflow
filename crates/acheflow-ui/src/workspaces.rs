@@ -119,7 +119,7 @@ impl Catalog {
     }
     pub(crate) fn moderation_project(
         &self,
-        workspace_id: &str,
+        target: &acheflow_media_api::server_workspace::ProjectTarget,
         endpoint: &str,
     ) -> Option<Workspace> {
         use acheflow_media_api::workspace::normalize_server_url;
@@ -127,7 +127,7 @@ impl Catalog {
         self.workspaces
             .iter()
             .find(|record| {
-                record.config.id == workspace_id
+                target.matches(&record.config)
                     && normalize_server_url(&record.config.server_url)
                         .ok()
                         .as_ref()
@@ -317,7 +317,7 @@ pub fn Workspaces(
                     button {disabled:busy(),onclick:move |_| {busy.set(true);let client_catalog=client_catalog.clone();spawn(async move {
                         if let Some(file)=rfd::AsyncFileDialog::new().add_filter("JSON",&["json"]).pick_file().await {
                             match Workspace::from_json(&file.read().await) {
-                                Ok(mut config)=>{config.migrate_client_extensions(client_catalog.installed.keys().map(String::as_str));config.id=crate::project::new_token();if let Some(sync)=sync {sync.local();}let mut next=catalog.peek().clone();next.update(project.peek().clone());next.add(config.clone());project.set(config);catalog.set(next);flush.call(());notice.set("Workspace added from file".into());},
+                                Ok(mut config)=>{config.migrate_client_extensions(client_catalog.installed.keys().map(String::as_str));config.id=crate::project::new_token();config.project_id=Default::default();if let Some(sync)=sync {sync.local();}let mut next=catalog.peek().clone();next.update(project.peek().clone());next.add(config.clone());project.set(config);catalog.set(next);flush.call(());notice.set("Workspace added from file".into());},
                                 Err(e)=>notice.set(trf("File rejected: {0}", &[&e])),
                             }
                         }busy.set(false);

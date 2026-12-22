@@ -14,6 +14,7 @@ pub const MAX_MIXER_EDITS: usize = 64;
 #[serde(deny_unknown_fields)]
 pub struct MixerRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub expected_revision: u64,
     pub edits: Vec<MixerEdit>,
 }

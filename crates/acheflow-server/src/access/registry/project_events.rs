@@ -1,3 +1,4 @@
+use acheflow_media_api::{server_workspace::ProjectId, workspace::Workspace};
 use super::*;
 use crate::access::denied;
 use acheflow_extension_api::{client_execution::Capability, integration::valid_id};
@@ -103,7 +104,7 @@ pub(in crate::access) enum DeliveryReceipt<'a> {
         user_id: &'a str,
         message_id: &'a str,
     },
-    Observation(&'a str),
+    Observation(&'a ProjectId, &'a str),
 }
 
 impl DeliveryReceipt<'_> {
@@ -116,7 +117,7 @@ impl DeliveryReceipt<'_> {
                 matches!(&entry.input.event, ProjectEvent::TeamChat { message }
                     if message.user_id == user_id && message.id == message_id)
             }
-            Self::Observation(id) => entry.observation_id.as_deref() == Some(id),
+            Self::Observation(_, id) => entry.observation_id.as_deref() == Some(id),
         }
     }
 }
@@ -124,6 +125,7 @@ impl DeliveryReceipt<'_> {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Book {
+    project_id: Option<ProjectId>,
     version: u8,
     workspace: String,
     cursor: u64,
@@ -150,7 +152,7 @@ impl Store {
         }
     }
 
-    fn path(&self, workspace: &str) -> Result<PathBuf> {
+    fn path(&self, workspace: &str, project: Option<&ProjectId>) -> Result<PathBuf> {
         if workspace.is_empty()
             || workspace.len() > 128
             || !workspace
@@ -159,16 +161,17 @@ impl Store {
         {
             return Err(Error(400, "Invalid project identity."));
         }
-        Ok(self.directory.join(format!("{workspace}.json")))
+        let scope = project.map_or("team", ProjectId::as_str);
+        Ok(self.directory.join(format!("{workspace}.{scope}.json")))
     }
 
-    fn book(&mut self, workspace: &str) -> Result<&Book> {
+    fn book(&mut self, workspace: &str, project: Option<&ProjectId>) -> Result<&Book> {
         if !self
             .book
             .as_ref()
-            .is_some_and(|book| book.workspace == workspace)
+            .is_some_and(|book| book.workspace == workspace && book.project_id.as_ref() == project)
         {
-            let path = self.path(workspace)?;
+            let path = self.path(workspace, project)?;
             let book = match fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.is_file() && metadata.len() <= FILE_BYTES as u64 => {
                     #[cfg(unix)]
@@ -181,7 +184,20 @@ impl Store {
                     let mut book: Book =
                         serde_json::from_slice(&fs::read(path).map_err(|_| storage_error())?)
                             .map_err(|_| storage_error())?;
-                    if book.version != 1
+                    if book.version != 3
+                        || book.project_id.as_ref() != project
+                        || book
+                            .records
+                            .iter()
+                            .any(|r| r.input.project_id.as_ref() != project)
+                        || book
+                            .outbox
+                            .iter()
+                            .any(|r| r.input.project_id.as_ref() != project)
+                        || book
+                            .staged
+                            .iter()
+                            .any(|r| r.input.project_id.as_ref() != project)
                         || book.workspace != workspace
                         || book.records.len() > RECORD_LIMIT
                         || book.keys.len() > KEY_LIMIT
@@ -205,7 +221,8 @@ impl Store {
                     book
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Book {
-                    version: 1,
+                    version: 3,
+                    project_id: project.cloned(),
                     workspace: workspace.into(),
                     cursor: 0,
                     records: VecDeque::new(),
@@ -235,9 +252,16 @@ impl Store {
         workspace: &str,
         events: impl IntoIterator<Item = (EventInput, Option<PendingDelivery>)>,
     ) -> Result<()> {
-        let current = self.book(workspace)?;
+        let mut events = events.into_iter().peekable();
+        let Some((first, _)) = events.peek() else {
+            return Ok(());
+        };
+        let current = self.book(workspace, first.project_id.as_ref())?;
         let mut next = current.clone();
         for (mut input, delivery) in events {
+            if input.project_id != next.project_id {
+                return Err(Error(409, "An event batch cannot span projects."));
+            }
             validate_input(&input)?;
             let key = Key::for_input(server, &input);
             if next.keys.contains(&key) {
@@ -297,16 +321,23 @@ impl Store {
         directory
             .create(&self.directory)
             .map_err(|_| storage_error())?;
-        persist_bytes(&self.path(&next.workspace)?, &bytes).map_err(|_| storage_error())?;
+        persist_bytes(
+            &self.path(&next.workspace, next.project_id.as_ref())?,
+            &bytes,
+        )
+        .map_err(|_| storage_error())?;
         self.book = Some(next);
         Ok(())
     }
 
     fn stage(&mut self, workspace: &str, network: &str, input: EventInput) -> Result<()> {
-        let current = self.book(workspace)?;
+        validate_input(&input)?;
+        let current = self.book(workspace, input.project_id.as_ref())?;
         let key = Key::for_input("", &input);
         if current.staged.iter().any(|entry| {
-            entry.network == network && Key::for_input("", &entry.input) == key
+            entry.network == network
+                && entry.input.project_id == input.project_id
+                && Key::for_input("", &entry.input) == key
         }) {
             return Ok(());
         }
@@ -325,8 +356,13 @@ impl Store {
         self.save(next)
     }
 
-    fn finish_staged(&mut self, workspace: &str, tickets: &[String]) -> Result<()> {
-        let current = self.book(workspace)?;
+    fn finish_staged(
+        &mut self,
+        workspace: &str,
+        project: &ProjectId,
+        tickets: &[String],
+    ) -> Result<()> {
+        let current = self.book(workspace, Some(project))?;
         let mut next = current.clone();
         next.staged.retain(|entry| !tickets.contains(&entry.ticket));
         if next.staged.len() != current.staged.len() {
@@ -342,7 +378,11 @@ impl Store {
         recipient: &str,
         receipt: DeliveryReceipt<'_>,
     ) -> Result<()> {
-        let current = self.book(workspace)?;
+        let project = match receipt {
+            DeliveryReceipt::TeamChat { .. } => None,
+            DeliveryReceipt::Observation(project, _) => Some(project),
+        };
+        let current = self.book(workspace, project)?;
         let Some(index) = current.outbox.iter().position(|entry| {
             entry.network == network
                 && receipt.matches(entry)
@@ -363,8 +403,9 @@ impl Store {
         &mut self,
         workspace: &str,
         roster: &ServerRoster,
+        project: Option<&ProjectId>,
     ) -> Result<Vec<PendingDelivery>> {
-        let current = self.book(workspace)?;
+        let current = self.book(workspace, project)?;
         let network = roster.network_id();
         let contains = |id: &str| {
             id == roster.coordinator_id || roster.members.iter().any(|member| member.id == id)
@@ -383,7 +424,7 @@ impl Store {
             self.save(next)?;
         }
         Ok(self
-            .book(workspace)?
+            .book(workspace, project)?
             .outbox
             .iter()
             .filter(|entry| entry.network == network)
@@ -399,7 +440,13 @@ impl Store {
         if query.after.is_some() && query.before.is_some() {
             return Err(Error(400, "Choose one project event cursor."));
         }
-        let book = self.book(&query.workspace_id)?;
+        if (query.kind == Some(EventKind::TeamChat)) != query.project_id.is_none() {
+            return Err(Error(
+                400,
+                "Project events require an explicit project identity.",
+            ));
+        }
+        let book = self.book(&query.workspace_id, query.project_id.as_ref())?;
         let gap = query.after.is_some_and(|cursor| {
             cursor > book.cursor
                 || book
@@ -409,6 +456,9 @@ impl Store {
         });
         let selected = |record: &&EventRecord| {
             let kind = record.input.event.kind();
+            if kind != EventKind::TeamChat && record.input.project_id != query.project_id {
+                return false;
+            }
             query.kind.map_or(
                 include_team_chat || kind != EventKind::TeamChat,
                 |selected| kind == selected,
@@ -484,7 +534,9 @@ pub(in crate::access) fn normalize_input(input: &mut EventInput) {
 
 pub(in crate::access) fn validate_input(input: &EventInput) -> Result<()> {
     let invalid = || Error(400, "Invalid project event.");
-    if !valid_id(&input.source, 64) {
+    if (input.event.kind() == EventKind::TeamChat) != input.project_id.is_none()
+        || !valid_id(&input.source, 64)
+    {
         return Err(invalid());
     }
     match &input.event {
@@ -580,14 +632,17 @@ impl Registry {
     pub(in crate::access) fn staged_project_events(
         &self,
         workspace: &str,
+        project_id: &ProjectId,
         network: &str,
     ) -> Result<Vec<QueuedObservation>> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
-        let book = inner.project_events.book(workspace)?;
+        let book = inner.project_events.book(workspace, Some(project_id))?;
         Ok(book
             .staged
             .iter()
-            .filter(|entry| entry.network == network)
+            .filter(|entry| {
+                entry.network == network && entry.input.project_id.as_ref() == Some(project_id)
+            })
             .take(BATCH_LIMIT)
             .cloned()
             .collect())
@@ -596,10 +651,13 @@ impl Registry {
     pub(in crate::access) fn finish_staged_project_events(
         &self,
         workspace: &str,
+        project: &ProjectId,
         tickets: &[String],
     ) -> Result<()> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
-        inner.project_events.finish_staged(workspace, tickets)
+        inner
+            .project_events
+            .finish_staged(workspace, project, tickets)
     }
 
     pub(in crate::access) fn queue_anchored_events(
@@ -671,6 +729,7 @@ impl Registry {
         &self,
         workspace: &str,
         network: &str,
+        project: Option<&ProjectId>,
     ) -> Result<Vec<PendingDelivery>> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
         let roster = inner
@@ -679,7 +738,17 @@ impl Registry {
             .anchor_roster(&inner.disk.server_id)
             .filter(|roster| roster.network_id() == network)
             .ok_or_else(unavailable)?;
-        inner.project_events.pending_deliveries(workspace, &roster)
+        let mut pending = inner
+            .project_events
+            .pending_deliveries(workspace, &roster, None)?;
+        if let Some(id) = project {
+            pending.extend(inner.project_events.pending_deliveries(
+                workspace,
+                &roster,
+                Some(id),
+            )?);
+        }
+        Ok(pending)
     }
 
     pub(in crate::access) fn acknowledge_delivery(
@@ -698,7 +767,7 @@ impl Registry {
     pub(in crate::access) fn append_project_events(
         &self,
         token: Option<&str>,
-        workspace: Option<&str>,
+        workspace: Option<&Workspace>,
         batch: EventBatch,
     ) -> Result<()> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
@@ -717,7 +786,13 @@ impl Registry {
             }
             None => inner.disk.server_id.clone(),
         };
-        if workspace != Some(batch.workspace_id.as_str()) {
+        if !workspace.is_some_and(|active| {
+            active.id == batch.workspace_id
+                && batch.events.iter().all(|input| {
+                    input.event.kind() == EventKind::TeamChat
+                        || input.project_id.as_ref() == Some(&active.project_id)
+                })
+        }) {
             return Err(Error(409, "Project is not active on the coordinator."));
         }
         if batch.events.is_empty() || batch.events.len() > BATCH_LIMIT {
@@ -729,7 +804,7 @@ impl Registry {
     pub(in crate::access) fn project_events(
         &self,
         token: Option<&str>,
-        workspace: Option<&str>,
+        workspace: Option<&Workspace>,
         query: EventQuery,
     ) -> Result<EventPage> {
         self.select_project_events(token, workspace, query, false)
@@ -738,7 +813,7 @@ impl Registry {
     pub(in crate::access) fn peer_project_events(
         &self,
         token: &str,
-        workspace: Option<&str>,
+        workspace: Option<&Workspace>,
         query: EventQuery,
         include_team_chat: bool,
     ) -> Result<EventPage> {
@@ -748,7 +823,7 @@ impl Registry {
     fn select_project_events(
         &self,
         token: Option<&str>,
-        workspace: Option<&str>,
+        workspace: Option<&Workspace>,
         query: EventQuery,
         include_team_chat: bool,
     ) -> Result<EventPage> {
@@ -757,7 +832,7 @@ impl Registry {
             inner.disk.server_membership.allow_coordination()?;
             inner.workspace_peer(token, &query.workspace_id)?;
         }
-        if workspace != Some(query.workspace_id.as_str()) {
+        if !workspace.is_some_and(|active| query.matches(active)) {
             return Err(Error(409, "Project is not active on the coordinator."));
         }
         if include_team_chat {
@@ -775,6 +850,7 @@ mod tests {
 
     fn query(workspace_id: &str) -> EventQuery {
         EventQuery {
+            project_id: Some("a".repeat(64).try_into().unwrap()),
             workspace_id: workspace_id.into(),
             kind: Some(EventKind::Interaction),
             after: None,
@@ -788,6 +864,7 @@ mod tests {
         let path = directory.path().with_extension("events");
         let mut store = Store::new(path.clone());
         let event = |id: u64| EventInput {
+            project_id: query("alpha").project_id,
             source: "fixture".into(),
             occurred_at_ms: id,
             event: ProjectEvent::Interaction {
@@ -851,5 +928,55 @@ mod tests {
             .unwrap();
         assert_eq!(store.page(query("alpha")).unwrap().cursor, 30);
         assert_eq!(store.page(query("beta")).unwrap().cursor, 1);
+
+        // Equal source/event IDs must survive in another project of the same workspace.
+        let second = ProjectId::new();
+        let mut other = event(0);
+        other.project_id = Some(second.clone());
+        store.stage("alpha", "network", event(0)).unwrap();
+        store.stage("alpha", "network", other.clone()).unwrap();
+        assert_eq!(
+            store
+                .book("alpha", query("alpha").project_id.as_ref())
+                .unwrap()
+                .staged
+                .len(),
+            1
+        );
+        assert_eq!(store.book("alpha", Some(&second)).unwrap().staged.len(), 1);
+        store
+            .append(
+                "source",
+                EventBatch {
+                    workspace_id: "alpha".into(),
+                    events: vec![other.clone(), other.clone()],
+                },
+            )
+            .unwrap();
+        let latest = store.page(query("alpha")).unwrap();
+        assert!(
+            latest
+                .records
+                .iter()
+                .all(|row| row.input.project_id == query("alpha").project_id)
+        );
+        let other_page = store
+            .page(EventQuery {
+                project_id: Some(second),
+                ..query("alpha")
+            })
+            .unwrap();
+        assert_eq!(other_page.cursor, 1);
+        assert_eq!(latest.cursor, 30);
+        assert_eq!(other_page.records.len(), 1);
+        assert_eq!(other_page.records[0].input, other);
+        assert!(
+            store
+                .page(EventQuery {
+                    project_id: None,
+                    ..query("alpha")
+                })
+                .is_err()
+        );
     }
 }

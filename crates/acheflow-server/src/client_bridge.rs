@@ -26,6 +26,7 @@ pub async fn studio(
             &host,
             &ExecutorCredential {
                 id: actor,
+                project_id: request.project_id,
                 workspace_id: request.workspace_id,
                 token: String::new(),
             },
@@ -79,6 +80,7 @@ fn restore_client_id(value: &mut Value, requested: &str) {
 pub struct ExecutorCredential {
     pub id: String,
     pub workspace_id: String,
+    pub project_id: acheflow_media_api::server_workspace::ProjectId,
     // This is Acheflow transport authentication, never a platform credential.
     pub token: String,
 }
@@ -185,7 +187,7 @@ async fn call_inner(
             "unavailable: activate the saved workspace before running client integrations".into(),
         );
     }
-    if !host.owns(&actor.workspace_id) {
+    if host.active_project_id(&actor.workspace_id).as_ref() != Some(&actor.project_id) {
         return Err("conflict: executor workspace is not active".into());
     }
     host.snapshot(0, 1);
@@ -259,6 +261,7 @@ async fn call_inner(
             } else {
                 None
             };
+            let project_id = &actor.project_id;
             let mut registry = host.client_execution.lock().unwrap();
             if device.is_some() && registry.instruction(workspace, &receipt.instruction_id, now)
                 .is_some_and(|instruction| !allows(instruction.action.capability()))
@@ -268,15 +271,19 @@ async fn call_inner(
             registry
                 .report_with(workspace, &actor.id, generation, receipt, now, |instruction, receipt| {
                     if let Some(access) = &access {
-                        access.stage_project_event(workspace, EventInput {
-                            source: instruction.connection.provider.clone(),
-                            occurred_at_ms: now,
-                            event: ProjectEvent::ClientExecution {
-                                event_id: instruction.id.clone(),
-                                action: instruction.action.capability(),
-                                outcome: receipt.outcome,
+                        access.stage_project_event(
+                            workspace,
+                            EventInput {
+                                project_id: Some(project_id.clone()),
+                                source: instruction.connection.provider.clone(),
+                                occurred_at_ms: now,
+                                event: ProjectEvent::ClientExecution {
+                                    event_id: instruction.id.clone(),
+                                    action: instruction.action.capability(),
+                                    outcome: receipt.outcome,
+                                },
                             },
-                        })?;
+                        )?;
                     }
                     Ok(())
                 })?;
@@ -577,6 +584,7 @@ mod tests {
             });
             let actor = ExecutorCredential {
                 id: format!("{prefix}-{n}"),
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id.clone(),
                 token: format!("test-distinct-executor-credential-{n:04}"),
             };
@@ -631,7 +639,10 @@ mod tests {
         for (actor, runtime) in &mut clients {
             let bridge = ExecutorConnection::studio(
                 format!("http://{address}/api/control/executor"),
-                actor.workspace_id.clone(),
+                acheflow_media_api::server_workspace::ProjectTarget {
+                    workspace_id: actor.workspace_id.clone(),
+                    project_id: actor.project_id.clone(),
+                },
                 actor.id.clone(),
             )
             .unwrap();
@@ -695,6 +706,7 @@ mod tests {
         assert_eq!(snapshot.channels.len(), 2);
         assert!(host.guests.lock().await.is_empty());
         let command = ControlRequest {
+            project_id: snapshot.project_id.unwrap(),
             workspace_id: snapshot.workspace_id.unwrap(),
             request_id: format!("{}:fanout", now_ms()),
             expected_revision: snapshot.revision,
@@ -832,6 +844,7 @@ mod tests {
             .is_ok()
         );
         let wrong = ExecutorCredential {
+            project_id: actor.project_id.clone(),
             workspace_id: "another-workspace".into(),
             id: actor.id.clone(),
             token: String::new(),

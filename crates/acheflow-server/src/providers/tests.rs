@@ -118,6 +118,7 @@ async fn two_real_wasm_providers_collect_once_and_send_from_server_without_a_cli
             .collect::<Vec<_>>()
     );
     host.execute(ControlRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id,
         request_id: format!("{}:server-send", crate::control::now_ms()),
         expected_revision: host.snapshot(0, 1).revision,
@@ -175,6 +176,7 @@ async fn primary_channels_are_reserved_and_replaced_instances_cannot_publish_lat
         .clone();
     let external = ExecutorCredential {
         id: "external".into(),
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         token: String::new(),
     };
@@ -201,6 +203,7 @@ async fn primary_channels_are_reserved_and_replaced_instances_cannot_publish_lat
     host.providers.reconcile(&host).await;
     let old = ExecutorCredential {
         id: actor,
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         token: String::new(),
     };
@@ -244,6 +247,7 @@ async fn capability_revocation_and_workspace_switch_retire_provider_authority() 
     host.providers.reconcile(&host).await;
     ready(&host).await;
     host.execute(ControlRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         request_id: format!("{}:revoke", crate::control::now_ms()),
         expected_revision: host.snapshot(0, 1).revision,
@@ -282,6 +286,7 @@ async fn replacement_never_requeues_an_uncertain_send_and_request_replay_is_idem
     host.providers.reconcile(&host).await;
     ready(&host).await;
     let request = ControlRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         request_id: format!("{}:uncertain", crate::control::now_ms()),
         expected_revision: host.snapshot(0, 1).revision,
@@ -461,6 +466,7 @@ async fn lease_maintenance_does_not_depend_on_provider_turn_completion() {
         provider: "alpha".into(),
         actor: ExecutorCredential {
             id: actor.clone(),
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             token: String::new(),
         },

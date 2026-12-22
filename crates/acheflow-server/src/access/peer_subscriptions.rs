@@ -64,17 +64,20 @@ fn page(
         Some(cursor)
             if cursor.coordinator_id == coordinator_id
                 && cursor.workspace_id == subscription.workspace_id
+                && cursor.project_id == subscription.project_id
                 && cursor.topics == subscription.topics =>
         {
             cursor
         }
         Some(_) => return Err(Error(409, "Cursor belongs to another subscription.")),
         None => PeerCursor {
+            project_id: subscription.project_id,
             coordinator_id,
             workspace_id: subscription.workspace_id,
             topics: subscription.topics,
             chat: SharedChatCursor::default(),
             project_after: 0,
+            team_after: 0,
         },
     };
     let mut result = PeerSubscriptionPage {
@@ -84,6 +87,7 @@ fn page(
         more: false,
         chat_gap: false,
         project_gap: false,
+        team_gap: false,
     };
     let mut chat = false;
     let mut project = false;
@@ -98,7 +102,20 @@ fn page(
         read_chat(access, token, active, &mut result)?;
     }
     if project {
-        read_project(access, token, active, &mut result)?;
+        let scoped =
+            result.cursor.topics.iter().any(|topic| {
+                topic != TEAM_CHAT && matches!(handler(topic), Some(Handler::Project))
+            });
+        if scoped && result.cursor.project_id.as_ref() != workspace.as_ref().map(|w| &w.project_id)
+        {
+            return Err(Error(409, "Project is not active on the coordinator."));
+        }
+        if scoped {
+            read_project(access, token, workspace.as_ref(), true, &mut result)?;
+        }
+        if selected(&result, TEAM_CHAT) {
+            read_project(access, token, workspace.as_ref(), false, &mut result)?;
+        }
     }
     Ok(result)
 }
@@ -162,28 +179,44 @@ fn read_chat(
 fn read_project(
     access: &Access,
     token: &str,
-    active: Option<&str>,
+    active: Option<&acheflow_media_api::workspace::Workspace>,
+    scoped: bool,
     result: &mut PeerSubscriptionPage,
 ) -> Result<(), Error> {
     let page = access.registry.peer_project_events(
         token,
         active,
         EventQuery {
+            project_id: scoped.then(|| result.cursor.project_id.clone()).flatten(),
             workspace_id: result.cursor.workspace_id.clone(),
-            kind: None,
-            after: Some(result.cursor.project_after),
+            kind: (!scoped).then_some(acheflow_media_api::project_events::EventKind::TeamChat),
+            after: Some(if scoped {
+                result.cursor.project_after
+            } else {
+                result.cursor.team_after
+            }),
             before: None,
         },
         selected(result, TEAM_CHAT),
     )?;
-    result.project_gap = page.gap;
+    if scoped {
+        result.project_gap = page.gap;
+        result.cursor.project_after = page.cursor;
+    } else {
+        result.team_gap = page.gap;
+        result.cursor.team_after = page.cursor;
+    }
     result.more |= page.records.len() == registry::project_events::PAGE_LIMIT;
-    result.cursor.project_after = page.cursor;
     for record in page.records {
         if !selected(result, project_topic(&record.input.event)) {
             continue;
         }
-        let id = format!("project:{}:{}", result.cursor.coordinator_id, record.cursor);
+        let scope = record
+            .input
+            .project_id
+            .as_ref()
+            .map_or("team", |id| id.as_str());
+        let id = format!("{scope}:{}:{}", result.cursor.coordinator_id, record.cursor);
         let message = PeerMessage::project(id, &record.input)
             .map_err(|_| Error(503, "Cannot encode project event."))?;
         result.deliveries.push(PeerDelivery {

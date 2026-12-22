@@ -3,13 +3,14 @@ use crate::control::{ChatSender, ChatSenderRef, RemoteChatRoute};
 use acheflow_extension_api::client_execution::Connection;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exchange {
     pub version: u16,
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub node_epoch: String,
     pub senders: Vec<ChatSender>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -101,6 +102,7 @@ impl From<SendRequest> for WorkspaceCommand {
 #[serde(deny_unknown_fields)]
 pub struct ExchangePage {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub senders: Vec<ChatSender>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interaction_executors: Vec<InteractionExecutor>,
@@ -112,6 +114,7 @@ pub struct ExchangePage {
 #[serde(deny_unknown_fields)]
 pub struct AssignedSend {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment_revision: Option<u64>,
     pub id: String,

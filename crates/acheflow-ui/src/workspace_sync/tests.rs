@@ -38,10 +38,15 @@ fn session() -> Session {
         },
     }
 }
+fn fixture_project() -> acheflow_media_api::server_workspace::ProjectId {
+    "a".repeat(64).try_into().unwrap()
+}
+
 fn app() -> Element {
     let harness = use_context::<Rc<Harness>>();
     let project = use_signal(|| Workspace {
         id: "fixture-local".into(),
+        project_id: fixture_project(),
         server_url: harness.endpoint.clone(),
         ..Default::default()
     });
@@ -127,6 +132,7 @@ async fn until(doc: &mut DioxusDocument, mut condition: impl FnMut() -> bool) {
 fn state(revision: u64) -> WorkspaceState {
     let project = Workspace {
         id: "fixture-local".into(),
+        project_id: fixture_project(),
         edit_revision: revision,
         ..Default::default()
     };
@@ -136,6 +142,7 @@ fn state(revision: u64) -> WorkspaceState {
         revision,
         summary: Some(WorkspaceSummary {
             id: project.id.clone(),
+            project_id: project.project_id.clone(),
             name: project.name.clone(),
         }),
         workspace: Some(project),
@@ -194,6 +201,7 @@ async fn camera_document_with_source_reply(
             axum::routing::get(|| async {
                 axum::Json(LiveStatus {
                     workspace_id: Some("fixture-local".into()),
+                    project_id: Some(fixture_project()),
                     ..Default::default()
                 })
             }),
@@ -396,6 +404,7 @@ async fn a_delayed_control_get_cannot_replace_a_newer_command_response() {
             }
             axum::Json(ControlSnapshot {
                 workspace_id: Some("fixture-local".into()),
+                project_id: Some(fixture_project()),
                 revision,
                 edit_revision: revision,
                 ..Default::default()
@@ -415,6 +424,7 @@ async fn a_delayed_control_get_cannot_replace_a_newer_command_response() {
                 async {
                     axum::Json(ControlSnapshot {
                         workspace_id: Some("fixture-local".into()),
+                        project_id: Some(fixture_project()),
                         revision: 2,
                         edit_revision: 2,
                         ..Default::default()
@@ -573,6 +583,7 @@ async fn live_status_survives_an_interruption_and_refreshes_after_reconnect() {
                     5 => Err(axum::http::StatusCode::UNAUTHORIZED),
                     phase => Ok(axum::Json(LiveStatus {
                         workspace_id: Some("fixture-local".into()),
+                        project_id: Some(fixture_project()),
                         formats: (phase != 4)
                             .then(|| FormatStatus {
                                 orientation: Orientation::Horizontal,
@@ -695,6 +706,7 @@ async fn integration_status_recovers_without_erasing_command_errors() {
                 }
                 Ok(axum::Json(ControlSnapshot {
                     workspace_id: Some("fixture-local".into()),
+                    project_id: Some(fixture_project()),
                     revision,
                     channels: vec![acheflow_extension_api::integration::Channel {
                         id: "fixture-channel".into(),
@@ -788,6 +800,7 @@ async fn a_timed_out_command_releases_busy_state_and_allows_the_next_command() {
             axum::routing::get(|| async {
                 axum::Json(ControlSnapshot {
                     workspace_id: Some("fixture-local".into()),
+                    project_id: Some(fixture_project()),
                     revision: 1,
                     ..Default::default()
                 })
@@ -803,6 +816,7 @@ async fn a_timed_out_command_releases_busy_state_and_allows_the_next_command() {
                     }
                     axum::Json(ControlSnapshot {
                         workspace_id: Some("fixture-local".into()),
+                        project_id: Some(fixture_project()),
                         revision: 2,
                         ..Default::default()
                     })
@@ -865,6 +879,7 @@ async fn a_late_command_response_cannot_replace_state_from_a_new_server() {
             axum::routing::get(|| async {
                 axum::Json(ControlSnapshot {
                     workspace_id: Some("fixture-local".into()),
+                    project_id: Some(fixture_project()),
                     revision: 1,
                     ..Default::default()
                 })
@@ -879,6 +894,7 @@ async fn a_late_command_response_cannot_replace_state_from_a_new_server() {
                     go.notified().await;
                     axum::Json(ControlSnapshot {
                         workspace_id: Some("fixture-local".into()),
+                        project_id: Some(fixture_project()),
                         revision: 2,
                         ..Default::default()
                     })
@@ -895,6 +911,7 @@ async fn a_late_command_response_cannot_replace_state_from_a_new_server() {
             axum::routing::get(|| async {
                 axum::Json(ControlSnapshot {
                     workspace_id: Some("fixture-local".into()),
+                    project_id: Some(fixture_project()),
                     revision: 5,
                     ..Default::default()
                 })

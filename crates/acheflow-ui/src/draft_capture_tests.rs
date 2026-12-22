@@ -128,7 +128,7 @@ async fn studio_switches_draft_capture_to_the_selected_scene() {
     for (scene, source) in [(first, 1), (first, 2), (second, 1), (second, 3)] {
         workspace.add_layer(scene, source);
     }
-    let owner = workspace.id.clone();
+    let owner = workspace.target();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let log = requests.clone();
     let router = axum::Router::new()
@@ -138,7 +138,8 @@ async fn studio_switches_draft_capture_to_the_selected_scene() {
                 let owner = owner.clone();
                 async move {
                     axum::Json(LiveStatus {
-                        workspace_id: Some(owner),
+                        workspace_id: Some(owner.workspace_id),
+                        project_id: Some(owner.project_id),
                         ..Default::default()
                     })
                 }
@@ -243,7 +244,7 @@ async fn studio_source_preview_switches_between_camera_and_microphone_and_stops_
     };
     let camera = workspace.sources[0].id;
     let microphone = workspace.sources[1].id;
-    let owner = workspace.id.clone();
+    let owner = workspace.target();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let leases = requests.clone();
     let snapshots = requests.clone();
@@ -275,7 +276,8 @@ async fn studio_source_preview_switches_between_camera_and_microphone_and_stops_
                             error: None,
                         };
                     axum::Json(LiveStatus {
-                        workspace_id: Some(owner),
+                        workspace_id: Some(owner.workspace_id),
+                        project_id: Some(owner.project_id),
                         sources: vec![
                             status(camera, Some(16), Some(9), vec![]),
                             status(

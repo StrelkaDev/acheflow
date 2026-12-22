@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StudioExecutorRequest {
+    pub project_id: crate::server_workspace::ProjectId,
     pub workspace_id: String,
     pub client_id: String,
     pub operation: acheflow_extension_api::client_execution::ExecutorRequest,
@@ -53,6 +54,7 @@ pub struct ControlSnapshot {
     pub panels: Vec<acheflow_extension_api::ExtensionPanel>,
     pub edit_revision: u64,
     pub workspace_id: Option<String>,
+    pub project_id: Option<crate::server_workspace::ProjectId>,
     pub revision: u64,
     pub chat: ChatPage,
     pub audience: AudienceSnapshot,
@@ -160,6 +162,7 @@ pub enum ControlAction {
 #[serde(deny_unknown_fields)]
 pub struct ControlRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub request_id: String,
     pub expected_revision: u64,
     pub action: ControlAction,

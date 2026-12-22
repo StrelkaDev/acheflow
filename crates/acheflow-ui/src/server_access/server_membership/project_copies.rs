@@ -110,20 +110,21 @@ pub(super) fn ProjectCopies(
                 }
                 for copy in saved {
                     {
-                        let same_project = local_project.summary.as_ref().is_none_or(|active| active.id == copy.project.id);
+                        let same_project = local_project.summary.as_ref().is_none_or(|active| active.target() == copy.project.target());
                         let target = ProjectCopyRequest {
                             workspace_id: copy.project.id.clone(),
+                            project_id: copy.project.project_id.clone(),
                             copy_revision: copy.revision,
                             target_revision: local_revision,
                         };
                         let restore = serde_json::json!(&target);
-                        let id = copy.project.id.clone();
+                        let id = format!("{}/{}", copy.project.id, copy.project.project_id);
                         let open = editing.read().as_deref() == Some(id.as_str());
                         let restore_url = format!("{endpoint}/project-copies/restore");
                         let apply_url = format!("{endpoint}/project-copies/apply");
                         let apply_target = target.clone();
                         rsx! {
-                            div {key:"{copy.project.id}", class:"access-device-row",
+                            div {key:"{copy.project.id}/{copy.project.project_id}", class:"access-device-row",
                                 div {class:"access-device-copy",
                                     strong {"{copy.project.name}"}
                                     p {{trf("Saved copy {0} · source revision {1}", &[&copy.revision, &copy.source_revision])}}
@@ -151,6 +152,7 @@ pub(super) fn ProjectCopies(
                                                 apply_url.clone(),
                                                 serde_json::json!(ApplyProjectCopy {
                                                     workspace_id:apply_target.workspace_id.clone(),
+                                                    project_id:apply_target.project_id.clone(),
                                                     copy_revision:apply_target.copy_revision,
                                                     target_revision:apply_target.target_revision,
                                                     bindings,

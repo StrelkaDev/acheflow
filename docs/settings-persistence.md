@@ -31,7 +31,7 @@ server workspace automatically while retaining their local catalogs and drafts.
 | Browser account credentials and runtime opaque handles | Local process/session memory | Browser reload/disposal loses credentials. A native execution runtime must explicitly receive a matching local account. Only explicit trusted-server connection copies committed credentials to its vault. Values never enter workspace JSON or public MCP DTOs. |
 | Desktop server startup/exit policy, ports and FFmpeg executable override | Catalog `preferences.server` | Shared across this catalog; excluded from workspace-only exports. The owned server configuration lives in sibling `server/`. |
 
-A workspace import through **Add from file** creates a new workspace identity.
+A workspace import through **Add from file** creates new workspace and project identities.
 Update any executor endpoint's pinned `workspace_id` before using that imported copy.
 RTMP keys are intentionally included in workspace files; platform/AI credentials
 are not workspace settings. Removing obsolete manual token fields from an older
@@ -66,10 +66,21 @@ deactivate sources/extensions before replacing the server project. Connecting a
 client alone never imports or switches a workspace.
 
 `GET /api/workspace` returns server identity, saved revision, workspace summary
-and a permission-filtered display projection.
+and a permission-filtered display projection. The summary and full configuration
+use `id` for the workspace and `project_id` for its active project. To check a
+specific selection, send both `workspace_id` and `project_id` as query parameters.
+A different active project returns HTTP 409. Each server stores one active project.
 The full configuration (including ingest/output keys) is available only with all
 five Apply grants: workspace, scenes, media, extension configuration and execution.
-`POST /api/workspace/import` requires the same grants and an `expected_revision`.
+`POST /api/workspace/import` requires the same grants, `expected_revision` and
+`expected_project`. Set the latter to the current pair of `workspace_id` and
+`project_id`, or explicitly to `null` for an empty server. The incoming workspace
+carries the identities of the replacement. Read the current state again after a
+conflict before confirming a replacement.
+
+The server requires v2 storage and a client that sends project IDs. Older
+server files prevent startup. To start fresh, stop the server and move its
+workspace file aside. Keep the access file and credential vault in place.
 Malformed, stale or failed writes do not publish a replacement. A corrupt or
 foreign-server file stops startup instead of silently resetting it. Keep the access
 identity file alongside the workspace file when restoring the same server.

@@ -32,6 +32,7 @@ struct Harness {
 fn snapshot() -> ControlSnapshot {
     let providers = ["youtube", "twitch", "vklive"];
     ControlSnapshot {
+        project_id: Some("c".repeat(64).try_into().unwrap()),
         workspace_id: Some("workspace".into()),
         revision: 1,
         client_capabilities: providers
@@ -78,6 +79,7 @@ fn app() -> Element {
     let harness = use_context::<Rc<Harness>>();
     let endpoint = harness.endpoint.clone();
     let project = use_signal(move || crate::project::Workspace {
+        project_id: "c".repeat(64).try_into().unwrap(),
         id: "workspace".into(),
         server_url: endpoint,
         client_capabilities: snapshot().client_capabilities,
@@ -313,6 +315,7 @@ async fn permission_buttons_send_policy_and_revocation_survives_reconnection() {
                 async move {
                     let mut state = state.lock().unwrap();
                     assert_eq!(request.workspace_id, "workspace");
+                    assert_eq!(request.project_id.as_str(), "c".repeat(64));
                     assert_eq!(request.expected_revision, state.revision);
                     let ControlAction::SetClientCapabilities { grants } = &request.action else {
                         panic!("permission control sent an unrelated action");

@@ -48,7 +48,9 @@ pub async fn start_saved(
     let (revision, workspace) = runtime.saved_state();
     let mut workspace = workspace
         .filter(|workspace| {
-            workspace.id == request.workspace_id && revision == request.expected_revision
+            workspace.id == request.workspace_id
+                && workspace.project_id == request.project_id
+                && revision == request.expected_revision
         })
         .ok_or_else(|| {
             invalid("conflict: Workspace changed on the server. Refresh before starting.".into())
@@ -186,18 +188,22 @@ async fn launch_formats(
     Ok(Json(runtime.status().await))
 }
 
-pub(super) fn check_owner(runtime: &RuntimeState, id: &str) -> Result<(), (StatusCode, Json<ApiError>)> {
+pub(super) fn check_owner(
+    runtime: &RuntimeState,
+    id: &str,
+    project: &acheflow_media_api::server_workspace::ProjectId,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
     if runtime
         .workspace
         .read()
         .unwrap()
         .as_ref()
-        .is_some_and(|w| w.id != id)
+        .is_none_or(|w| w.id != id || &w.project_id != project)
     {
         return Err((
             StatusCode::CONFLICT,
             Json(ApiError {
-                error: "Another workspace owns the active session".into(),
+                error: "The requested project is not active".into(),
             }),
         ));
     }
@@ -208,7 +214,7 @@ pub async fn stop_format(
     Json(request): Json<StopFormatRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
-    check_owner(&runtime, &request.workspace_id)?;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     let stopped = {
         let mut formats = runtime.formats.lock().await;
         formats
@@ -229,7 +235,7 @@ pub async fn stop(
     Json(request): Json<ControlRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
-    check_owner(&runtime, &request.workspace_id)?;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     runtime.stop().await;
     Ok(Json(runtime.status().await))
 }
@@ -251,7 +257,7 @@ pub async fn restart_output(
     Json(request): Json<RestartOutputRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
-    check_owner(&runtime, &request.workspace_id)?;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     let capabilities = runtime.capabilities.lock().await.clone();
     {
         let mut formats = runtime.formats.lock().await;
@@ -275,7 +281,7 @@ pub async fn manage_outputs(
     Json(request): Json<ManageOutputsRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
-    check_owner(&runtime, &request.workspace_id)?;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     if matches!(request.action, OutputAction::Stop) {
         let target = request
             .output
@@ -335,7 +341,7 @@ pub async fn deactivate(
     Json(request): Json<ControlRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
-    check_owner(&runtime, &request.workspace_id)?;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     runtime.stop().await;
     for worker in runtime.clear_inputs() {
         let _ = worker.await;

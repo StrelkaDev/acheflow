@@ -1,7 +1,8 @@
+mod record;
 #[cfg(test)]
 mod tests;
 use acheflow_media_api::workspace::Workspace;
-use serde::{Deserialize, Serialize};
+use record::Record;
 use std::{
     fs::OpenOptions,
     io::Write,
@@ -12,14 +13,8 @@ pub(crate) struct Store {
     path: PathBuf,
     server_id: String,
 }
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Record {
-    version: u32,
-    server_id: String,
-    revision: u64,
-    workspace: Option<Workspace>,
-}
+const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+
 impl Store {
     pub fn open(path: PathBuf, server_id: &str) -> Result<Self, String> {
         std::fs::create_dir_all(
@@ -37,12 +32,19 @@ impl Store {
     }
 
     pub fn load(&self) -> Result<(u64, Option<Workspace>), String> {
-        let metadata = match std::fs::symlink_metadata(&self.path) {
+        let Some(bytes) = Self::read_bytes(&self.path)? else {
+            return Ok((0, None));
+        };
+        Record::decode(&bytes, &self.server_id)
+    }
+
+    fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+        let metadata = match std::fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, None)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("Cannot read saved workspace.".into()),
         };
-        if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 {
+        if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES as u64 {
             return Err("Invalid saved workspace file.".into());
         }
         #[cfg(unix)]
@@ -52,43 +54,35 @@ impl Store {
                 return Err("Saved workspace must have private permissions (0600).".into());
             }
         }
-        let bytes = std::fs::read(&self.path).map_err(|_| "Cannot read saved workspace.")?;
-        let mut record: Record =
-            serde_json::from_slice(&bytes).map_err(|_| "Invalid saved workspace record.")?;
-        if record.version != 1 || record.server_id != self.server_id {
-            return Err("Saved workspace belongs to a different server or version.".into());
-        }
-        if let Some(workspace) = &mut record.workspace {
-            workspace.migrate_spatial();
-            Self::validate(record.revision, workspace)?;
-        }
-        Ok((record.revision, record.workspace))
+        std::fs::read(path)
+            .map(Some)
+            .map_err(|_| "Cannot read saved workspace.".into())
     }
-    fn validate(revision: u64, workspace: &Workspace) -> Result<(), String> {
-        if workspace.version != 1
-            || workspace.id.is_empty()
-            || workspace.id.len() > 128
-            || workspace.edit_revision != revision
-            || !workspace.client_extensions.is_empty()
-            || !workspace.client_callback_proxy_url.is_empty()
-        {
-            return Err("Invalid saved workspace configuration.".into());
-        }
-        crate::live::validate(workspace)
-    }
-    pub fn save(&self, revision: u64, workspace: Option<&Workspace>) -> Result<(), String> {
-        if let Some(workspace) = workspace {
-            Self::validate(revision, workspace)?;
-        }
-        let bytes = serde_json::to_vec(&Record {
-            version: 1,
-            server_id: self.server_id.clone(),
-            revision,
-            workspace: workspace.cloned(),
-        })
-        .map_err(|_| "Cannot encode workspace.")?;
-        if bytes.len() > 2 * 1024 * 1024 {
+
+    pub fn save(
+        &self,
+        revision: u64,
+        workspace: Option<&Workspace>,
+        expected: Option<&Workspace>,
+    ) -> Result<(), String> {
+        let record = Record::new(&self.server_id, revision, workspace)?;
+        let bytes = serde_json::to_vec(&record).map_err(|_| "Cannot encode workspace.")?;
+        if bytes.len() > MAX_RECORD_BYTES {
             return Err("Saved workspace exceeds 2 MiB.".into());
+        }
+        // Runtime::commit serializes writes. Refuse stale saves and never replace
+        // a file this server cannot open, even if it changed after startup.
+        if let Some(current) = Self::read_bytes(&self.path)
+            .map_err(|error| format!("Could not save workspace. {error}"))?
+        {
+            let (previous, saved) = Record::decode(&current, &self.server_id)?;
+            if previous.checked_add(1) != Some(revision)
+                || saved.as_ref().map(Workspace::target) != expected.map(Workspace::target)
+            {
+                return Err("conflict: saved workspace revision changed.".into());
+            }
+        } else if expected.is_some() {
+            return Err("conflict: saved project disappeared.".into());
         }
         atomic_write(&self.path, &bytes)
     }

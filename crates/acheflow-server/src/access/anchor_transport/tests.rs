@@ -30,10 +30,15 @@ fn open(dir: &Directory, workspace: &str) -> (Arc<Access>, Router) {
     open_catalog(&dir.path(), workspace)
 }
 
+fn test_project() -> acheflow_media_api::server_workspace::ProjectId {
+    "a".repeat(64).try_into().unwrap()
+}
+
 fn open_catalog(path: &std::path::Path, workspace: &str) -> (Arc<Access>, Router) {
     let (host, _) = crate::control::tests::host();
     *host.runtime.workspace.write().unwrap() = Some(acheflow_media_api::workspace::Workspace {
         id: workspace.into(),
+        project_id: test_project(),
         ..Default::default()
     });
     let access = Access::open(path.to_path_buf(), host).unwrap();
@@ -491,7 +496,7 @@ async fn team_chat_uses_anchors_across_restarts_and_keeps_coordinator_history_re
     assert_eq!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .len(),
         1
@@ -558,7 +563,7 @@ async fn team_chat_uses_anchors_across_restarts_and_keeps_coordinator_history_re
     assert_eq!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .len(),
         1
@@ -573,7 +578,7 @@ async fn team_chat_uses_anchors_across_restarts_and_keeps_coordinator_history_re
     assert!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .is_empty()
     );
@@ -593,7 +598,7 @@ async fn team_chat_uses_anchors_across_restarts_and_keeps_coordinator_history_re
     assert!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .is_empty()
     );
@@ -632,7 +637,7 @@ async fn team_chat_uses_anchors_across_restarts_and_keeps_coordinator_history_re
     assert_eq!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .len(),
         1
@@ -849,8 +854,8 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     };
 
     const WORKSPACE: &str = "stream-workspace";
-    const CURRENT: &str = "/api/project-events?workspace_id=stream-workspace";
-    const ARCHIVE: &str = "/api/project-events/coordinator-history?workspace_id=stream-workspace";
+    const CURRENT: &str = "/api/project-events?workspace_id=stream-workspace&project_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ARCHIVE: &str = "/api/project-events/coordinator-history?workspace_id=stream-workspace&project_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let (coordinator_dir, coordinator, coordinator_app) = node(WORKSPACE);
     let (anchor_dir, anchor, anchor_app) = node("anchor-workspace");
     let (sender_dir, sender, _) = node(WORKSPACE);
@@ -863,6 +868,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     let (anchor_url, anchor_task) = serve(anchor_app).await;
     let network = coordinator.server_id();
     let origin = sender.server_id();
+    let project_id = sender.host.runtime.saved_state().1.unwrap().project_id;
     let recipient_token = recipient_dir.owner();
     let interaction = |id: &str| {
         json!({
@@ -871,7 +877,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     };
     let event = |event: Value| {
         serde_json::from_value::<EventInput>(json!({
-            "source":"fixture-provider", "occurred_at_ms":1, "event":event
+            "project_id":project_id,"source":"fixture-provider", "occurred_at_ms":1, "event":event
         }))
         .unwrap()
     };
@@ -949,7 +955,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     }
     let staged = sender
         .registry
-        .staged_project_events(WORKSPACE, &network)
+        .staged_project_events(WORKSPACE, &project_id, &network)
         .unwrap();
     assert_eq!(staged.len(), inputs.len());
     drop(sender);
@@ -958,13 +964,13 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     assert!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .is_empty()
     );
     let restored = sender
         .registry
-        .staged_project_events(WORKSPACE, &network)
+        .staged_project_events(WORKSPACE, &project_id, &network)
         .unwrap();
     assert!(
         staged
@@ -982,13 +988,13 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     assert!(
         sender
             .registry
-            .staged_project_events(WORKSPACE, &network)
+            .staged_project_events(WORKSPACE, &project_id, &network)
             .unwrap()
             .is_empty()
     );
     let pending = sender
         .registry
-        .pending_deliveries(WORKSPACE, &network)
+        .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
         .unwrap();
     assert_eq!(pending.len(), inputs.len());
     assert!(
@@ -1049,7 +1055,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     assert_eq!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .len(),
         inputs.len()
@@ -1060,7 +1066,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     assert!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .is_empty()
     );
@@ -1071,6 +1077,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
         "type":"client_execution", "event_id":"client-receipt", "action":"chat.send", "outcome":"unknown"
     }));
     let live_start = EventInput {
+        project_id: Some(project_id.clone()),
         source: "live".into(),
         occurred_at_ms: 2,
         event: ProjectEvent::LiveFormat {
@@ -1080,6 +1087,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
         },
     };
     let relay_start = EventInput {
+        project_id: Some(project_id.clone()),
         source: "relay".into(),
         occurred_at_ms: 3,
         event: ProjectEvent::RelayRoute {
@@ -1118,7 +1126,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     assert_eq!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .len(),
         1
@@ -1131,7 +1139,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     assert!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .is_empty()
     );
@@ -1140,7 +1148,7 @@ async fn project_observations_follow_the_workspace_and_retry_without_duplicate_r
     assert!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .is_empty()
     );
@@ -1260,7 +1268,7 @@ async fn planned_handoff_fences_the_old_coordinator_and_preserves_chat_delivery(
     assert_eq!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .len(),
         1
@@ -1361,7 +1369,7 @@ async fn planned_handoff_fences_the_old_coordinator_and_preserves_chat_delivery(
     assert!(
         sender
             .registry
-            .pending_deliveries(WORKSPACE, &network)
+            .pending_deliveries(WORKSPACE, &network, Some(&test_project()))
             .unwrap()
             .is_empty()
     );
@@ -3138,6 +3146,7 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
                         && let Ok(assignment) = workspace_quorum::save_assignments(
                             peer,
                             workspace_quorum::Assignments {
+                                project_id: test_project(),
                                 workspace_id: "live".into(),
                                 revision: 0,
                                 executors: BTreeMap::from([(
@@ -3175,6 +3184,7 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     workspace_quorum::save_rules(
         &leader,
         SavedExecutorRules {
+            project_id: test_project(),
             workspace_id: "live".into(),
             revision: 0,
             rules: rules.clone(),
@@ -3184,7 +3194,11 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     .unwrap();
     let group = worker.registry.workspace_group("live").unwrap();
     tokio::time::timeout(Duration::from_secs(8), async {
-        while worker.workspace_authority.cached_rules(&group) != rules {
+        while worker
+            .workspace_authority
+            .cached_rules(&group, &test_project())
+            != rules
+        {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -3266,13 +3280,13 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     if first_candidate[0].server_id() != leader_id {
         exchange(&origin, &leader).await;
     }
-    let sender = remote_chat::directory(&origin, "live")
+    let sender = remote_chat::directory(&origin, "live", &test_project())
         .pop()
         .expect("assigned worker advertised");
     let route = sender.sender.route.as_ref().unwrap();
     assert_eq!(route.coordinator_id, leader_id);
     assert_eq!(route.server_id, worker_id);
-    assert!(remote_chat::directory(&anchor, "other").is_empty());
+    assert!(remote_chat::directory(&anchor, "other", &test_project()).is_empty());
 
     for stale in [false, true] {
         let command = SendRequest {
@@ -3281,7 +3295,7 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
             sender: sender.sender.clone(),
             text: "send through workspace leader".into(),
         };
-        assert!(remote_chat::queue(&origin, "live", command).unwrap());
+        assert!(remote_chat::queue(&origin, "live", &test_project(), command).unwrap());
         exchange(&origin, &leader).await;
         let worker_poll = tokio::spawn({
             let worker = worker.clone();
@@ -3365,14 +3379,26 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
         let request_id = format!("{}:{}", now(), if native { "client-interaction" } else { "server-interaction" });
         if let Some(target) = destination.client.as_mut() {
             target.generation += 1;
-            assert!(origin.host.execute(ControlRequest {
-                workspace_id: "live".into(), expected_revision: state.revision,
-                request_id: format!("{}:stale-generation", now()),
-                action: ControlAction::TriggerInteractionOn { id: id.into(), executor: destination.clone() },
-            }).await.is_err());
+            assert!(
+                origin
+                    .host
+                    .execute(ControlRequest {
+                        project_id: state.project_id.clone().unwrap(),
+                        workspace_id: "live".into(),
+                        expected_revision: state.revision,
+                        request_id: format!("{}:stale-generation", now()),
+                        action: ControlAction::TriggerInteractionOn {
+                            id: id.into(),
+                            executor: destination.clone()
+                        },
+                    })
+                    .await
+                    .is_err()
+            );
             destination.client.as_mut().unwrap().generation -= 1;
         }
         let request = ControlRequest {
+            project_id: state.project_id.clone().unwrap(),
             workspace_id: "live".into(), expected_revision: origin.host.snapshot(0, 0).revision,
             request_id, action: ControlAction::TriggerInteractionOn { id: id.into(), executor: destination },
         };
@@ -3510,9 +3536,8 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     let rules_path = project_transfer::RULES;
     let target = second.server_id();
     let other_target = other.server_id();
-    let initial = json!({"workspace_id":"live","revision":0,"executors":{"chat.send":target}});
-    let independent =
-        json!({"workspace_id":"other","revision":0,"executors":{"chat.send":other_target}});
+    let initial = json!({"workspace_id":"live","project_id":test_project(),"revision":0,"executors":{"chat.send":target}});
+    let independent = json!({"workspace_id":"other","project_id":test_project(),"revision":0,"executors":{"chat.send":other_target}});
     let other_saved = tokio::time::timeout(Duration::from_secs(22), async {
         loop {
             let response = request(
@@ -3572,7 +3597,7 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     assert!(workspace_quorum::chat_dispatch(&other, "live").await.is_err());
     let token = dir.owner();
     let rules_request = json!({
-        "workspace_id":"live","revision":0,
+        "workspace_id":"live","project_id":test_project(),"revision":0,
         "rules":{"mode":"restricted","grants":[{
             "provider":"fixture","account_id":"test-account","channel_id":"test-channel",
             "capabilities":["chat.send"]
@@ -3589,6 +3614,84 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     assert_eq!(response.status(), StatusCode::OK);
     let initial_rules = read(response).await;
     assert_eq!(initial_rules["rules"], rules_request["rules"]);
+    // A project switch preserves quorum membership, but not execution authority.
+    let second_project = acheflow_media_api::server_workspace::ProjectId::new();
+    let switch = |id| {
+        leader
+            .host
+            .runtime
+            .workspace
+            .write()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .project_id = id;
+    };
+    switch(second_project.clone());
+    let isolated = workspace_quorum::chat_dispatch(leader, "live")
+        .await
+        .unwrap();
+    assert_eq!(isolated.project_id, second_project);
+    assert_eq!(isolated.revision, 0);
+    assert!(isolated.assigned_server.is_none());
+    assert!(isolated.rules.grants().unwrap().is_empty());
+    assert_eq!(
+        request(
+            app,
+            Method::PUT,
+            assignment_path,
+            initial.clone(),
+            Some(&token)
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(
+            app,
+            Method::PUT,
+            rules_path,
+            rules_request.clone(),
+            Some(&token)
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let mut second_assignment = initial.clone();
+    second_assignment["project_id"] = json!(second_project);
+    second_assignment["executors"] = json!({"interaction.trigger":target});
+    let changed = request(
+        app,
+        Method::PUT,
+        assignment_path,
+        second_assignment,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    let mut second_rules = rules_request.clone();
+    second_rules["project_id"] = json!(second_project);
+    second_rules["rules"] = json!({"mode":"local"});
+    assert_eq!(
+        request(app, Method::PUT, rules_path, second_rules, Some(&token))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let isolated = workspace_quorum::chat_dispatch(leader, "live")
+        .await
+        .unwrap();
+    assert!(isolated.rules.is_local());
+    assert_eq!(isolated.interaction_server.as_ref(), Some(&target));
+    switch(test_project());
+    let restored = workspace_quorum::chat_dispatch(leader, "live")
+        .await
+        .unwrap();
+    assert_eq!(restored.assigned_server.as_ref(), Some(&target));
+    assert!(restored.interaction_server.is_none());
+    assert_eq!(json!(restored.rules), initial_rules["rules"]);
     assert_eq!(
         request(
             app,
@@ -3602,7 +3705,7 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
         StatusCode::CONFLICT
     );
     assert_eq!(request(app, Method::PUT, assignment_path, json!({
-        "workspace_id":"live","revision":assignments["revision"],"executors":{"chat.send":other_target}
+        "workspace_id":"live","project_id":test_project(),"revision":assignments["revision"],"executors":{"chat.send":other_target}
     }), Some(&token)).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         request(app, Method::PUT, assignment_path, initial, None)
@@ -3651,6 +3754,7 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     };
     let packet = |senders, outgoing, reports, lookup| Exchange {
         version: VERSION,
+        project_id: test_project(),
         workspace_id: "live".into(),
         node_epoch: "fixture-epoch".into(),
         senders,
@@ -3764,7 +3868,7 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
         .1
         .server_id();
     let (successor, changed) = write(json!({
-        "workspace_id":"live","revision":assignments["revision"],"executors":{"chat.send":replacement}
+        "workspace_id":"live","project_id":test_project(),"revision":assignments["revision"],"executors":{"chat.send":replacement}
     }), Some(first_leader)).await;
     assert_ne!(successor, first_leader);
     assert_eq!(changed["executors"]["chat.send"], replacement);
@@ -3854,7 +3958,7 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
         Method::PUT,
         rules_path,
         json!({
-            "workspace_id":"live","revision":initial_rules["revision"],
+            "workspace_id":"live","project_id":test_project(),"revision":initial_rules["revision"],
             "rules":{"mode":"restricted","grants":[]}
         }),
         Some(&dir.owner()),
@@ -3897,7 +4001,7 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
         Method::PUT,
         assignment_path,
         json!({
-            "workspace_id":"live",
+            "workspace_id":"live","project_id":test_project(),
             "revision":changed["revision"],
             "executors":{"chat.send":replacement, "moderate-chat":former_id}
         }),
@@ -4274,7 +4378,7 @@ async fn workspace_recovers_when_transfer_target_disconnects_with_a_competing_re
         .collect();
     let rules_path = project_transfer::RULES;
     let assignment_path = project_transfer::ASSIGNMENTS;
-    let initial_rules = json!({"workspace_id":"live","revision":0,"rules":{"mode":"local"}});
+    let initial_rules = json!({"workspace_id":"live","project_id":test_project(),"revision":0,"rules":{"mode":"local"}});
     let (leader, rules) = tokio::time::timeout(Duration::from_secs(25), async {
         loop {
             for (index, (dir, _, app)) in voters.iter().enumerate() {
@@ -4307,7 +4411,7 @@ async fn workspace_recovers_when_transfer_target_disconnects_with_a_competing_re
         Method::PUT,
         assignment_path,
         json!({
-            "workspace_id":"live","revision":0,"executors":{"send-chat": target_id}
+            "workspace_id":"live","project_id":test_project(),"revision":0,"executors":{"send-chat": target_id}
         }),
         Some(&leader_token),
     )
@@ -4315,26 +4419,24 @@ async fn workspace_recovers_when_transfer_target_disconnects_with_a_competing_re
     assert_eq!(response.status(), StatusCode::OK);
     let assignments = read(response).await;
 
-    let (target_dir, _, target_app) = &voters[target];
-    let target_token = target_dir.owner();
-    tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let response = request(
-                target_app,
-                Method::GET,
-                assignment_path,
-                json!(null),
-                Some(&target_token),
-            )
-            .await;
-            if response.status() == StatusCode::OK && read(response).await == assignments {
-                break;
+    // The test checks both survivors immediately after disconnecting the
+    // successor. A majority commit alone need not include the third voter.
+    for index in [target, other] {
+        let (dir, _, app) = &voters[index];
+        let token = dir.owner();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let response =
+                    request(app, Method::GET, assignment_path, json!(null), Some(&token)).await;
+                if response.status() == StatusCode::OK && read(response).await == assignments {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("the chosen successor has caught up");
+        })
+        .await
+        .expect("both followers applied the assignment before the handoff");
+    }
 
     let transfer = "/api/server-membership/workspaces/live/leadership-transfer";
     *blocked_target.lock().unwrap() = Some(target_id.clone());
@@ -4400,7 +4502,7 @@ async fn workspace_recovers_when_transfer_target_disconnects_with_a_competing_re
             for index in [leader, other] {
                 let (dir, _, app) = &voters[index];
                 let response = request(app, Method::PUT, rules_path, json!({
-                    "workspace_id":"live","revision":rules["revision"],"rules":{"mode":"restricted","grants":[]}
+                    "workspace_id":"live","project_id":test_project(),"revision":rules["revision"],"rules":{"mode":"restricted","grants":[]}
                 }), Some(&dir.owner())).await;
                 if response.status() == StatusCode::OK {
                     return (index, read(response).await);
@@ -4414,7 +4516,7 @@ async fn workspace_recovers_when_transfer_target_disconnects_with_a_competing_re
 
     let (dir, _, app) = &voters[recovered];
     let updated = request(app, Method::PUT, assignment_path, json!({
-        "workspace_id":"live","revision":assignments["revision"],"executors":{"send-chat":other_id}
+        "workspace_id":"live","project_id":test_project(),"revision":assignments["revision"],"executors":{"send-chat":other_id}
     }), Some(&dir.owner())).await;
     assert_eq!(updated.status(), StatusCode::OK);
     let updated = read(updated).await;
@@ -4549,7 +4651,7 @@ async fn workspace_automatically_replaces_a_voter_only_after_catch_up_and_curren
     let rules_path = project_transfer::RULES;
     let assignments_path = project_transfer::ASSIGNMENTS;
     let policy_path = "/api/server-membership/workspaces/live/voter-replacement";
-    let rules = json!({"workspace_id":"live","revision":0,"rules":{"mode":"local"}});
+    let rules = json!({"workspace_id":"live","project_id":test_project(),"revision":0,"rules":{"mode":"local"}});
     let (leader, rules) = tokio::time::timeout(Duration::from_secs(25), async {
         loop {
             for (index, (dir, _, app)) in voters.iter().enumerate() {
@@ -4581,7 +4683,7 @@ async fn workspace_automatically_replaces_a_voter_only_after_catch_up_and_curren
         Method::PUT,
         assignments_path,
         json!({
-            "workspace_id":"live","revision":0,"executors":{"send-chat":missing_id}
+            "workspace_id":"live","project_id":test_project(),"revision":0,"executors":{"send-chat":missing_id}
         }),
         Some(&leader_token),
     )
@@ -4642,7 +4744,7 @@ async fn workspace_automatically_replaces_a_voter_only_after_catch_up_and_curren
     let current = workspace_quorum::current_voters(&standby).unwrap().1;
     assert_eq!(current, bootstrap);
     assert_eq!(request(leader_app, Method::PUT, rules_path, json!({
-        "workspace_id":"live","revision":rules["revision"],"rules":{"mode":"restricted","grants":[]}
+        "workspace_id":"live","project_id":test_project(),"revision":rules["revision"],"rules":{"mode":"restricted","grants":[]}
     }), Some(&leader_token)).await.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     isolated.store(true, Ordering::Release);
@@ -4653,7 +4755,7 @@ async fn workspace_automatically_replaces_a_voter_only_after_catch_up_and_curren
                 for index in [leader, returns] {
                     let (dir, _, app) = &voters[index];
                     let response = request(app, Method::PUT, assignments_path, json!({
-                    "workspace_id":"live","revision":initial_assignments["revision"],
+                    "workspace_id":"live","project_id":test_project(),"revision":initial_assignments["revision"],
                     "executors":{"send-chat":missing_id,"moderate-chat":leader_node.server_id()}
                 }), Some(&dir.owner())).await;
                     if response.status() == StatusCode::OK {

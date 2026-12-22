@@ -39,6 +39,7 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
         !server_managed()
             && client.state.read().as_ref().is_some_and(|s| {
                 s.workspace_id.as_deref() == Some(client.project.read().id.as_str())
+                    && s.project_id.as_ref() == Some(&client.project.read().project_id)
                     && !s
                         .server_providers
                         .iter()
@@ -76,6 +77,7 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
             let permitted = permitted();
             let managed = server_managed();
             let owner = owner();
+            let project_id = client.project.read().project_id.clone();
             let id = id.clone();
             let catalog = catalog.clone();
             let actor = actor.clone();
@@ -96,6 +98,9 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
                 }
                 let mut failures = 0u8;
                 loop {
+                    if client.project.peek().project_id != project_id {
+                        return;
+                    }
                     let prepared = (|| {
                         let sessions = sessions.peek();
                         let Some(local) = sessions.get(&session_key(&owner, &id)) else {
@@ -208,7 +213,7 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
 
 struct Registration {
     endpoint: String,
-    workspace: String,
+    workspace: acheflow_media_api::server_workspace::ProjectTarget,
     actor: String,
     generation: Option<u64>,
 }
@@ -270,7 +275,7 @@ pub(super) async fn run(
     let endpoint = crate::media::server_url(&workspace, "/api/control/executor")?;
     let mut registration = Registration {
         endpoint,
-        workspace: owner.0.clone(),
+        workspace: workspace.target(),
         actor: runtime.identity().client_id.clone(),
         generation: None,
     };
@@ -415,7 +420,9 @@ async fn authorize(
     mut permissions: Signal<std::collections::BTreeSet<String>>,
 ) -> Result<(), String> {
     let snapshot = crate::control_client::fetch(workspace, None).await?;
-    if snapshot.workspace_id.as_deref() != Some(workspace.id.as_str()) {
+    if snapshot.workspace_id.as_deref() != Some(workspace.id.as_str())
+        || snapshot.project_id.as_ref() != Some(&workspace.project_id)
+    {
         return Err("Apply this workspace to its server to connect live chat.".into());
     }
     let key = serde_json::to_string(&(
@@ -443,6 +450,7 @@ async fn authorize(
             capabilities: connection.capabilities.clone(),
         });
         let request = ControlRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             request_id: format!("{}:{}", now(), crate::project::new_token()),
             expected_revision: snapshot.revision,

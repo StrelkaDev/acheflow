@@ -8,7 +8,7 @@ use acheflow_media_api::{
     server_membership::{
         SetWorkspaceVoters, TransferWorkspaceLeadership, WorkspaceVoterReplacement, WorkspaceVoters,
     },
-    server_workspace::{SavedExecutorRules, SharedExecutorRules},
+    server_workspace::{ProjectId, SavedExecutorRules, SharedExecutorRules},
 };
 use futures_util::StreamExt;
 use openraft::async_runtime::watch::WatchReceiver;
@@ -39,6 +39,7 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Assignments {
+    pub project_id: ProjectId,
     pub workspace_id: String,
     pub revision: u64,
     pub executors: BTreeMap<String, String>,
@@ -46,9 +47,37 @@ pub(super) struct Assignments {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WorkspaceState {
+struct ProjectExecution {
     rules: SavedExecutorRules,
     assignments: Assignments,
+    chat: Ledger,
+}
+
+impl ProjectExecution {
+    fn new(workspace: &str, id: &ProjectId) -> Self {
+        Self {
+            rules: SavedExecutorRules {
+                project_id: id.clone(),
+                workspace_id: workspace.into(),
+                revision: 0,
+                rules: restricted(),
+            },
+            assignments: Assignments {
+                workspace_id: workspace.into(),
+                project_id: id.clone(),
+                revision: 0,
+                executors: BTreeMap::new(),
+            },
+            chat: Ledger::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceState {
+    workspace_id: String,
+    projects: BTreeMap<ProjectId, ProjectExecution>,
     voters: Vec<String>,
     #[serde(default = "initial_voters_revision")]
     voters_revision: u64,
@@ -56,12 +85,11 @@ struct WorkspaceState {
     pending_voters: Option<WorkspaceVoters>,
     #[serde(default)]
     replacement: WorkspaceVoterReplacement,
-    #[serde(default)]
-    chat: Ledger,
 }
 
 #[derive(Serialize, Deserialize)]
 struct ChatUpdate {
+    project_id: ProjectId,
     workspace_id: String,
     network_id: String,
     term: u64,
@@ -123,21 +151,25 @@ fn restricted() -> SharedExecutorRules {
 impl WorkspaceState {
     fn new(workspace: String, voters: Vec<String>) -> Self {
         Self {
-            rules: SavedExecutorRules {
-                workspace_id: workspace.clone(),
-                revision: 0,
-                rules: restricted(),
-            },
-            assignments: Assignments {
-                workspace_id: workspace,
-                ..Default::default()
-            },
+            workspace_id: workspace,
+            projects: BTreeMap::new(),
             voters,
             voters_revision: initial_voters_revision(),
             pending_voters: None,
             replacement: Default::default(),
-            chat: Ledger::default(),
         }
+    }
+
+    fn project_mut(&mut self, id: &ProjectId) -> &mut ProjectExecution {
+        self.projects
+            .entry(id.clone())
+            .or_insert_with(|| ProjectExecution::new(&self.workspace_id, id))
+    }
+
+    fn into_project(mut self, id: &ProjectId) -> ProjectExecution {
+        self.projects
+            .remove(id)
+            .unwrap_or_else(|| ProjectExecution::new(&self.workspace_id, id))
     }
 
     fn voters(&self) -> WorkspaceVoters {
@@ -165,21 +197,38 @@ impl WorkspaceState {
     }
 
     fn validate(&self, command: &Command) -> Result<()> {
+        let initial;
+        let scope = match command {
+            Command::Chat(update) => Some(&update.project_id),
+            Command::Rules(request) => Some(&request.project_id),
+            Command::Assignments(request) => Some(&request.project_id),
+            _ => None,
+        };
+        let project = match scope {
+            Some(id) => match self.projects.get(id) {
+                Some(project) => project,
+                None => {
+                    initial = ProjectExecution::new(&self.workspace_id, id);
+                    &initial
+                }
+            },
+            None => return self.validate_membership(command),
+        };
         match command {
             Command::Chat(update) => {
-                if update.workspace_id != self.assignments.workspace_id
-                    || update.ledger_revision != self.chat.revision
-                    || update.assignment_revision != self.assignments.revision
-                    || update.rules_revision != self.rules.revision
-                    || !self.chat.validates(&update.changes)
+                if update.workspace_id != self.workspace_id
+                    || update.ledger_revision != project.chat.revision
+                    || update.assignment_revision != project.assignments.revision
+                    || update.rules_revision != project.rules.revision
+                    || !project.chat.validates(&update.changes)
                 {
                     return Err(conflict());
                 }
                 Ok(())
             }
             Command::Rules(request) => {
-                if request.workspace_id != self.rules.workspace_id
-                    || request.revision != self.rules.revision
+                if request.workspace_id != self.workspace_id
+                    || request.revision != project.rules.revision
                 {
                     return Err(conflict());
                 }
@@ -189,8 +238,8 @@ impl WorkspaceState {
                     .map_err(|_| Error(422, "Invalid workspace executor rules."))
             }
             Command::Assignments(request) => {
-                if request.workspace_id != self.assignments.workspace_id
-                    || request.revision != self.assignments.revision
+                if request.workspace_id != self.workspace_id
+                    || request.revision != project.assignments.revision
                 {
                     return Err(conflict());
                 }
@@ -198,7 +247,7 @@ impl WorkspaceState {
                     || request.executors.iter().any(|(command, server)| {
                         !acheflow_extension_api::integration::valid_id(command, 128)
                             || (!self.voters.contains(server)
-                                && self.assignments.executors.get(command) != Some(server))
+                                && project.assignments.executors.get(command) != Some(server))
                     })
                 {
                     return Err(Error(
@@ -208,12 +257,19 @@ impl WorkspaceState {
                 }
                 Ok(())
             }
+            _ => unreachable!("membership checked separately"),
+        }
+    }
+
+    fn validate_membership(&self, command: &Command) -> Result<()> {
+        match command {
+            Command::Chat(_) | Command::Rules(_) | Command::Assignments(_) => Err(conflict()),
             Command::Voters {
                 workspace_id,
                 expected_revision,
                 target,
             } => {
-                if workspace_id != &self.rules.workspace_id
+                if workspace_id != &self.workspace_id
                     || *expected_revision != self.voters_revision
                     || self.voters_revision.checked_add(1) != Some(target.revision)
                     || self
@@ -232,7 +288,7 @@ impl WorkspaceState {
                 workspace_id,
                 policy,
             } => {
-                if workspace_id != &self.rules.workspace_id
+                if workspace_id != &self.workspace_id
                     || policy.revision != self.replacement.revision
                 {
                     return Err(conflict());
@@ -265,7 +321,7 @@ impl WorkspaceState {
                 standby,
                 ..
             } => {
-                if workspace_id != &self.rules.workspace_id
+                if workspace_id != &self.workspace_id
                     || *voters_revision != self.voters_revision
                     || *policy_revision != self.replacement.revision
                     || self.pending_voters.is_some()
@@ -314,16 +370,23 @@ impl ReplicatedState<VoteConfig> for WorkspaceState {
         }
         let revision = entry.log_id().index();
         match command {
-            Command::Chat(update) => self.chat.apply(update.changes, revision),
-            Command::Rules(mut request) if self.rules.rules != request.rules => {
-                request.revision = revision;
-                self.rules = request;
+            Command::Chat(update) => self
+                .project_mut(&update.project_id)
+                .chat
+                .apply(update.changes, revision),
+            Command::Rules(mut request) => {
+                let project = self.project_mut(&request.project_id);
+                if project.rules.rules != request.rules {
+                    request.revision = revision;
+                    project.rules = request;
+                }
             }
-            Command::Assignments(mut request)
-                if self.assignments.executors != request.executors =>
-            {
-                request.revision = revision;
-                self.assignments = request;
+            Command::Assignments(mut request) => {
+                let project = self.project_mut(&request.project_id);
+                if project.assignments.executors != request.executors {
+                    request.revision = revision;
+                    project.assignments = request;
+                }
             }
             Command::Voters { target, .. } if target.server_ids != self.voters => {
                 self.pending_voters = Some(target);
@@ -355,18 +418,22 @@ pub(super) struct Authority {
 struct Running {
     group: QuorumGroup,
     raft: WorkspaceRaft,
-    cached: Option<SavedExecutorRules>,
+    cached: BTreeMap<ProjectId, SavedExecutorRules>,
     voters: Option<WorkspaceVoters>,
 }
 
 impl Authority {
-    pub(super) fn cached_rules(&self, group: &QuorumGroup) -> SharedExecutorRules {
+    pub(super) fn cached_rules(
+        &self,
+        group: &QuorumGroup,
+        project: &ProjectId,
+    ) -> SharedExecutorRules {
         self.running
             .lock()
             .unwrap()
             .as_ref()
             .filter(|running| &running.group == group)
-            .and_then(|running| running.cached.as_ref().map(|state| state.rules.clone()))
+            .and_then(|running| running.cached.get(project).map(|state| state.rules.clone()))
             .unwrap_or_else(restricted)
     }
 
@@ -383,12 +450,14 @@ impl Authority {
     fn update(&self, group: &QuorumGroup, state: &WorkspaceState) {
         let mut running = self.running.lock().unwrap();
         if let Some(running) = running.as_mut().filter(|running| &running.group == group) {
-            if running
-                .cached
-                .as_ref()
-                .is_none_or(|old| old.revision <= state.rules.revision)
-            {
-                running.cached = Some(state.rules.clone());
+            for (id, project) in &state.projects {
+                if running
+                    .cached
+                    .get(id)
+                    .is_none_or(|old| old.revision < project.rules.revision)
+                {
+                    running.cached.insert(id.clone(), project.rules.clone());
+                }
             }
             if running
                 .voters
@@ -399,6 +468,19 @@ impl Authority {
             }
         }
     }
+}
+
+fn active_project(access: &Access, workspace: &str) -> Result<ProjectId> {
+    access
+        .host
+        .runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .filter(|w| w.id == workspace)
+        .map(|w| w.project_id.clone())
+        .ok_or_else(conflict)
 }
 
 fn active_workspace(access: &Access) -> Option<String> {
@@ -456,8 +538,12 @@ async fn applied(raft: &WorkspaceRaft) -> Result<WorkspaceState> {
 pub(super) async fn rules(access: &Access, workspace: &str) -> Result<SavedExecutorRules> {
     let group = group_for(access, workspace)?;
     let raft = access.workspace_authority.raft(&group)?;
-    let rules = applied(&raft).await?.rules;
-    if rules.workspace_id != workspace || group_for(access, workspace)? != group {
+    let id = active_project(access, workspace)?;
+    let rules = applied(&raft).await?.into_project(&id).rules;
+    if active_project(access, workspace)? != id
+        || rules.workspace_id != workspace
+        || group_for(access, workspace)? != group
+    {
         return Err(conflict());
     }
     Ok(rules)
@@ -466,8 +552,12 @@ pub(super) async fn rules(access: &Access, workspace: &str) -> Result<SavedExecu
 pub(super) async fn assignments(access: &Access, workspace: &str) -> Result<Assignments> {
     let group = group_for(access, workspace)?;
     let raft = access.workspace_authority.raft(&group)?;
-    let assignments = applied(&raft).await?.assignments;
-    if assignments.workspace_id != workspace || group_for(access, workspace)? != group {
+    let id = active_project(access, workspace)?;
+    let assignments = applied(&raft).await?.into_project(&id).assignments;
+    if active_project(access, workspace)? != id
+        || assignments.workspace_id != workspace
+        || group_for(access, workspace)? != group
+    {
         return Err(conflict());
     }
     Ok(assignments)
@@ -507,6 +597,7 @@ pub(super) fn chat_leader_hint(access: &Access, workspace: &str) -> Option<Strin
 }
 
 pub(super) struct ChatDispatch {
+    pub project_id: ProjectId,
     pub revision: u64,
     pub assigned_server: Option<String>,
     pub interaction_server: Option<String>,
@@ -519,6 +610,7 @@ pub(super) struct ChatDispatch {
 pub(super) async fn chat_dispatch(access: &Access, workspace: &str) -> Result<ChatDispatch> {
     let group = group_for(access, workspace)?;
     let raft = access.workspace_authority.raft(&group)?;
+    let id = active_project(access, workspace)?;
     let (state, term) = tokio::time::timeout(Duration::from_secs(2), async {
         let read = raft
             .ensure_linearizable(ReadPolicy::ReadIndex)
@@ -528,10 +620,15 @@ pub(super) async fn chat_dispatch(access: &Access, workspace: &str) -> Result<Ch
     })
     .await
     .map_err(|_| unavailable())??;
-    if state.assignments.workspace_id != workspace || group_for(access, workspace)? != group {
+    if active_project(access, workspace)? != id
+        || state.workspace_id != workspace
+        || group_for(access, workspace)? != group
+    {
         return Err(conflict());
     }
+    let state = state.into_project(&id);
     Ok(ChatDispatch {
+        project_id: id,
         revision: state.assignments.revision,
         assigned_server: state.assignments.executors.get("chat.send").cloned(),
         interaction_server: state.assignments.executors.get("interaction.trigger").cloned(),
@@ -558,6 +655,7 @@ pub(super) async fn commit_chat(
         access,
         workspace,
         Command::Chat(ChatUpdate {
+            project_id: dispatch.project_id.clone(),
             workspace_id: workspace.into(),
             network_id: dispatch.scope.0.clone(),
             term: dispatch.scope.1,
@@ -576,15 +674,19 @@ pub(super) async fn save_rules(
     request: SavedExecutorRules,
 ) -> Result<SavedExecutorRules> {
     let workspace = request.workspace_id.clone();
+    let id = request.project_id.clone();
     Ok(submit(access, &workspace, Command::Rules(request))
         .await?
+        .into_project(&id)
         .rules)
 }
 
 pub(super) async fn save_assignments(access: &Access, request: Assignments) -> Result<Assignments> {
     let workspace = request.workspace_id.clone();
+    let id = request.project_id.clone();
     Ok(submit(access, &workspace, Command::Assignments(request))
         .await?
+        .into_project(&id)
         .assignments)
 }
 
@@ -819,6 +921,17 @@ async fn submit(access: &Access, workspace: &str, command: Command) -> Result<Wo
         {
             return Err(conflict());
         }
+        let project = match &command {
+            Command::Chat(update) => Some(&update.project_id),
+            Command::Rules(request) => Some(&request.project_id),
+            Command::Assignments(request) => Some(&request.project_id),
+            _ => None,
+        };
+        if let Some(id) = project
+            && active_project(access, workspace)? != *id
+        {
+            return Err(conflict());
+        }
         state.validate(&command)?;
         let payload = serde_json::to_string(&command).map_err(|_| unavailable())?;
         let mut results = raft
@@ -839,11 +952,17 @@ async fn submit(access: &Access, workspace: &str, command: Command) -> Result<Wo
         }
         let state = applied(&raft).await?;
         let applied = match &command {
-            Command::Rules(request) => request.rules == state.rules.rules,
-            Command::Assignments(request) => request.executors == state.assignments.executors,
-            Command::Chat(update) => {
-                state.chat.revision > update.ledger_revision && state.chat.contains(&update.changes)
-            }
+            Command::Rules(request) => state
+                .projects
+                .get(&request.project_id)
+                .is_some_and(|p| request.rules == p.rules.rules),
+            Command::Assignments(request) => state
+                .projects
+                .get(&request.project_id)
+                .is_some_and(|p| request.executors == p.assignments.executors),
+            Command::Chat(update) => state.projects.get(&update.project_id).is_some_and(|p| {
+                p.chat.revision > update.ledger_revision && p.chat.contains(&update.changes)
+            }),
             Command::Voters { target, .. } => {
                 state.pending_voters.as_ref() == Some(target)
                     || (target.revision == state.voters_revision
@@ -989,7 +1108,7 @@ async fn serve(
     *access.workspace_authority.running.lock().unwrap() = Some(Running {
         group: group.clone(),
         raft: raft.clone(),
-        cached: None,
+        cached: BTreeMap::new(),
         voters: None,
     });
     let track = async {
@@ -1002,8 +1121,12 @@ async fn serve(
                 .await
                 .map_err(|error| io::Error::other(error.1))?;
             access.workspace_authority.update(group, &state);
-            if Some(state.rules.revision) != published {
-                published = Some(state.rules.revision);
+            let active = active_project(access, &state.workspace_id).ok().map(|id| {
+                let revision = state.projects.get(&id).map_or(0, |p| p.rules.revision);
+                (id, revision)
+            });
+            if active != published {
+                published = active;
                 access.host.snapshot(0, 0);
                 access.host.providers.reconcile(&access.host).await;
             }
@@ -1070,7 +1193,7 @@ async fn maintain_standbys(
         !state.voters.contains(id) && recently_seen(metrics, id) && caught_up(metrics, id)
     });
     if let Some((outgoing, standby)) = outgoing.zip(standby) {
-        let workspace_id = state.rules.workspace_id.clone();
+        let workspace_id = state.workspace_id.clone();
         // This ordinary entry must commit under the current electorate before
         // the membership worker can submit a joint or final configuration.
         let _ = submit(

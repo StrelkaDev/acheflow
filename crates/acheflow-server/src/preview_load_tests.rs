@@ -194,6 +194,7 @@ async fn probe(
         let restart = live::restart_output(
             State(runtime.clone()),
             Json(RestartOutputRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id.clone(),
                 orientation: Orientation::Horizontal,
                 index: 0,

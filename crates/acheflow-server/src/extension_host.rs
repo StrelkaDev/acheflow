@@ -213,10 +213,13 @@ async fn run(
             if !manifest.source_types.is_empty() {
                 input["sources"] = json!(host.runtime.workspace.read().unwrap().as_ref().map(|w|w.sources.iter().filter(|s|matches!(&s.kind,acheflow_media_api::visual::SourceKind::Extension(config) if config.extension_id==id)).cloned().collect::<Vec<_>>()).unwrap_or_default());
             }
-            if manifest.capabilities.iter().any(|c| c == "scene") {
+            let scene_project = if manifest.capabilities.iter().any(|c| c == "scene") {
                 let state = host.snapshot(0, 1);
-                input["state"] = json!({"workspace_id":state.workspace_id,"revision":state.revision,"scenes":state.scenes});
-            }
+                input["state"] = json!({"workspace_id":state.workspace_id,"project_id":state.project_id,"revision":state.revision,"scenes":state.scenes});
+                state.project_id
+            } else {
+                None
+            };
             let depth = input["depth"].as_u64().unwrap_or(0).min(255) as u8;
             for effect in invoke(&guest, input).await? {
                 if !host.extension_is_live(owner, id, instance) {
@@ -245,6 +248,7 @@ async fn run(
                     }
                     Some("scene") => {
                         let request = ControlRequest {
+                            project_id: scene_project.clone().ok_or("no active project")?,
                             workspace_id: owner.into(),
                             request_id: effect["request_id"]
                                 .as_str()

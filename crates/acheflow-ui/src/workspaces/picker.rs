@@ -21,12 +21,14 @@ const DENIED: &str = "Check your device access under Network → Devices.";
 impl Project {
     fn verify(&self, state: &WorkspaceState) -> Result<(), String> {
         if state.server_id != self.server
-            || state.summary.as_ref().map(|s| &s.id) != Some(&self.summary.id)
+            || state.summary.as_ref().map(|s| s.target()) != Some(self.summary.target())
             || state
                 .workspace
                 .as_ref()
                 .or(state.view.as_ref())
-                .is_none_or(|w| w.id != self.summary.id || w.edit_revision != state.revision)
+                .is_none_or(|w| {
+                    !self.summary.target().matches(w) || w.edit_revision != state.revision
+                })
         {
             return Err(CHANGED.into());
         }
@@ -34,13 +36,17 @@ impl Project {
     }
 
     async fn load(&self) -> Result<WorkspaceState, String> {
-        let state = snapshot(&self.endpoint, &self.server).await?;
+        let state = snapshot(&self.endpoint, &self.server, Some(&self.summary)).await?;
         self.verify(&state)?;
         Ok(state)
     }
 }
 
-async fn snapshot(endpoint: &str, server: &str) -> Result<WorkspaceState, String> {
+async fn snapshot(
+    endpoint: &str,
+    server: &str,
+    selection: Option<&WorkspaceSummary>,
+) -> Result<WorkspaceState, String> {
     server_access::validate_pairing_transport(endpoint)?;
     let session_url = format!("{endpoint}/api/access/session");
     let session = server_access::get_session(&session_url)
@@ -50,7 +56,14 @@ async fn snapshot(endpoint: &str, server: &str) -> Result<WorkspaceState, String
     if session.server_id != server {
         return Err(CHANGED.into());
     }
-    let state: WorkspaceState = server_access::get(&format!("{endpoint}/api/workspace")).await?;
+    let mut url = reqwest::Url::parse(&format!("{endpoint}/api/workspace")).map_err(|_| CHANGED)?;
+    if let Some(selected) = selection {
+        url.query_pairs_mut()
+            .append_pair("workspace_id", &selected.id)
+            .append_pair("project_id", selected.project_id.as_str());
+    }
+    let state: WorkspaceState = server_access::get(url.as_str()).await?;
+    state.validate_identity().map_err(|_| CHANGED)?;
     if state.server_id != server {
         return Err(CHANGED.into());
     }
@@ -105,7 +118,7 @@ async fn discover(
     }
     let snapshots = stream::iter(nodes)
         .map(|(url, server)| async move {
-            let result = snapshot(&url, &server).await;
+            let result = snapshot(&url, &server, None).await;
             (url, server, result)
         })
         .buffered(4);
@@ -194,7 +207,7 @@ pub(super) fn Choices(
     let locked = busy()
         || try_consume_context::<crate::live_client::LiveClient>()
             .is_some_and(|live| (live.busy)() || (live.scoped_pending)());
-    let active = project.read().id.clone();
+    let active = project.read().target();
     let records = if local {
         catalog
             .read()
@@ -238,10 +251,10 @@ pub(super) fn Choices(
                 }
                 for entry in list.projects {
                     {
-                        let chosen=following && target().is_none() && active==entry.summary.id && endpoint().as_ref()==Some(&entry.endpoint);
+                        let chosen=following && target().is_none() && active==entry.summary.target() && endpoint().as_ref()==Some(&entry.endpoint);
                         let choice=entry.clone();
                         rsx! {
-                            button {key:"{entry.endpoint}/{entry.summary.id}",class:if chosen {"network-choice selected"} else {"network-choice"},
+                            button {key:"{entry.endpoint}/{entry.summary.id}/{entry.summary.project_id}",class:if chosen {"network-choice selected"} else {"network-choice"},
                                 disabled:locked,
                                 onclick:move |_| {
                                     if *busy.peek() {return;}

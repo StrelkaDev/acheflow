@@ -155,6 +155,11 @@ impl WorkspaceSync {
         request: &SceneSettingsRequest,
         ack: SceneSettingsAck,
     ) -> bool {
+        if self.project.peek().id != request.workspace_id
+            || self.project.peek().project_id != request.project_id
+        {
+            return false;
+        }
         let Some(session) = try_consume_context::<crate::server_access::AccessState>()
             .and_then(|state| state.session.peek().clone())
         else {
@@ -210,6 +215,11 @@ impl WorkspaceSync {
         request: &SourceSettingsRequest,
         ack: SourceSettingsAck,
     ) -> bool {
+        if self.project.peek().id != request.workspace_id
+            || self.project.peek().project_id != request.project_id
+        {
+            return false;
+        }
         let Some(session) = try_consume_context::<crate::server_access::AccessState>()
             .and_then(|state| state.session.peek().clone())
         else {
@@ -359,7 +369,9 @@ impl WorkspaceSync {
         }
     }
     pub fn applied(mut self, sent: &Workspace, revision: u64) {
-        if self.project.peek().id != sent.id || self.project.peek().server_url != sent.server_url {
+        if !self.project.peek().same_project(sent)
+            || self.project.peek().server_url != sent.server_url
+        {
             return;
         }
         let Some(session) = try_consume_context::<crate::server_access::AccessState>()
@@ -430,6 +442,9 @@ pub(crate) fn provide(
                     return;
                 }
                 if *live.scoped_pending.peek() || *live.busy.peek() {
+                    continue;
+                }
+                if !requested.same_project(&project.peek()) {
                     continue;
                 }
                 match result {

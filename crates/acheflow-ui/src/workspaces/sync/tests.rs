@@ -6,6 +6,7 @@ fn state(project: Workspace, editable: bool) -> WorkspaceState {
         revision: project.edit_revision,
         summary: Some(acheflow_media_api::server_workspace::WorkspaceSummary {
             id: project.id.clone(),
+            project_id: project.project_id.clone(),
             name: project.name.clone(),
         }),
         workspace: editable.then(|| project.clone()),
@@ -15,6 +16,7 @@ fn state(project: Workspace, editable: bool) -> WorkspaceState {
 fn remote(revision: u64) -> Workspace {
     Workspace {
         id: "shared-fixture".into(),
+        project_id: "c".repeat(64).try_into().unwrap(),
         edit_revision: revision,
         ..Default::default()
     }
@@ -48,6 +50,7 @@ fn mixer_ack_keeps_scene_selection_and_newer_fader_edits_local() {
     edit.apply(&mut server).unwrap();
     server.edit_revision = 2;
     let request = MixerRequest {
+        project_id: local.project_id.clone(),
         workspace_id: local.id.clone(),
         expected_revision: 1,
         edits: vec![edit],
@@ -91,6 +94,7 @@ fn take_ack_saves_only_that_formats_scene_selection() {
         .name = "Local scene edits".into();
     assert!(!catalog.can_take_scene(&local, Orientation::Horizontal, second));
     let request = TakeSceneRequest {
+        project_id: local.project_id.clone(),
         workspace_id: local.id.clone(),
         expected_revision: 1,
         orientation: Orientation::Horizontal,
@@ -430,4 +434,47 @@ fn network_selection_keeps_drafts_bound_to_their_servers() {
     assert_ne!(catalog.active, network_id);
     assert_ne!(other.name, selected.name);
     assert_eq!(catalog.workspaces[1].config, selected);
+}
+
+#[test]
+fn equal_revision_projects_keep_separate_drafts_and_reject_mismatched_metadata() {
+    let mut catalog = Catalog::default();
+    let original = catalog.current().clone();
+    let mut first = catalog
+        .sync_server(&original, &state(remote(3), true))
+        .unwrap()
+        .unwrap()
+        .project;
+    first.name = "Draft".into();
+    let mut other = remote(3);
+    other.project_id = Default::default();
+    let mut inconsistent = state(other.clone(), true);
+    inconsistent.summary.as_mut().unwrap().project_id = first.project_id.clone();
+    assert!(catalog.sync_server(&first, &inconsistent).is_err());
+    let selected = catalog
+        .sync_server(&first, &state(other.clone(), true))
+        .unwrap()
+        .unwrap()
+        .project;
+    assert_eq!(selected.project_id, other.project_id);
+    assert_ne!(selected.name, first.name);
+    let mut first_saved = first.clone();
+    first_saved.server_url = "https://studio.example".into();
+    let mut second_saved = selected.clone();
+    second_saved.server_url = first_saved.server_url.clone();
+    let mut monitor = Catalog::default();
+    monitor.add(first_saved.clone());
+    monitor.add(second_saved.clone());
+    assert_eq!(
+        monitor.moderation_project(&second_saved.target(), &second_saved.server_url),
+        Some(second_saved)
+    );
+    assert!(!catalog.applied_delta(&first, 3, 4, "fixture", |_| Ok(())));
+    let restored = catalog
+        .sync_server(&selected, &state(remote(3), true))
+        .unwrap()
+        .unwrap()
+        .project;
+    assert!(first.same_project(&restored));
+    assert_eq!(restored.name, first.name);
 }

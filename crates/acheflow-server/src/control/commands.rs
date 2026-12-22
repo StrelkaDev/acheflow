@@ -1,6 +1,15 @@
 use super::*;
 
 impl ControlHost {
+    fn targets_active_project(&self, request: &ControlRequest) -> bool {
+        self.runtime
+            .workspace
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|w| w.id == request.workspace_id && w.project_id == request.project_id)
+    }
+
     /// Reserve each intent before any asynchronous side effect. Repeated ids never
     /// resend to a provider, including when the prior result is unknown.
     fn reserve(&self, request: &ControlRequest) -> Result<bool, String> {
@@ -91,7 +100,7 @@ impl ControlHost {
         if !is_live() {
             return Err("unavailable: request expired".into());
         }
-        if !self.owns(&request.workspace_id) {
+        if !self.targets_active_project(&request) {
             return Err("conflict: workspace is not active".into());
         }
         self.snapshot(0, 1);
@@ -111,6 +120,7 @@ impl ControlHost {
                     .collect::<String>();
                 self.record_project_event(
                     &request.workspace_id,
+                    &request.project_id,
                     "ui",
                     ProjectEvent::InteractionRequested {
                         event_id: event_id.clone(),
@@ -126,6 +136,7 @@ impl ControlHost {
         if let Some((event_id, interaction_id)) = interaction {
             self.record_project_event(
                 &request.workspace_id,
+                &request.project_id,
                 "ui",
                 ProjectEvent::Interaction {
                     event_id,
@@ -175,7 +186,7 @@ impl ControlHost {
             .command_lock
             .try_lock()
             .map_err(|_| "conflict: application command in progress")?;
-        if !self.owns(&request.workspace_id) {
+        if !self.targets_active_project(&request) {
             return Err("conflict: workspace changed".into());
         }
         self.snapshot(0, 1);
@@ -183,6 +194,9 @@ impl ControlHost {
             return Ok(());
         }
         let result = match self.runtime.control.try_lock() {
+            Ok(_control) if !self.targets_active_project(&request) => {
+                Err("conflict: project changed".into())
+            }
             Ok(_control) => match &request.action {
                 ControlAction::SetScene { scene_id, spatial } => {
                     self.set_scene(&request.workspace_id, *scene_id, spatial)
@@ -219,6 +233,9 @@ impl ControlHost {
         conflict: &'static str,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
         let guard = self.runtime.control.lock().await;
+        if !self.targets_active_project(request) {
+            return Err(conflict.into());
+        }
         if !is_live() {
             return Err("unavailable: request expired".into());
         }

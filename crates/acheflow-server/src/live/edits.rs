@@ -8,6 +8,7 @@ pub async fn edit_mixer(
         return Err(invalid("Invalid number of mixer edits".into()));
     }
     let _guard = runtime.control.lock().await;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     let revision = runtime
         .update_workspace_checked(
             &request.workspace_id,
@@ -28,6 +29,7 @@ pub async fn save_source(
     Json(request): Json<SourceSettingsRequest>,
 ) -> Result<Json<SourceSettingsAck>, (StatusCode, Json<ApiError>)> {
     let _guard = runtime.control.lock().await;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     let mut changed = false;
     let revision = runtime
         .update_workspace_checked(
@@ -50,6 +52,7 @@ pub async fn save_scene(
     Json(request): Json<SceneSettingsRequest>,
 ) -> Result<Json<SceneSettingsAck>, (StatusCode, Json<ApiError>)> {
     let _guard = runtime.control.lock().await;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     let running = runtime
         .formats
         .lock()
@@ -75,6 +78,7 @@ pub async fn save_output_profile(
     Json(request): Json<OutputProfileRequest>,
 ) -> Result<Json<OutputProfileAck>, (StatusCode, Json<ApiError>)> {
     let _guard = runtime.control.lock().await;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     let capabilities = runtime.capabilities.lock().await.clone();
     let mut formats = runtime.formats.lock().await;
     let target = request.target;
@@ -120,7 +124,7 @@ pub async fn save_format_settings(
     Json(request): Json<FormatSettingsRequest>,
 ) -> Result<Json<FormatSettingsAck>, (StatusCode, Json<ApiError>)> {
     let _guard = runtime.control.lock().await;
-    check_owner(&runtime, &request.workspace_id)?;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     if runtime
         .formats
         .lock()
@@ -171,7 +175,7 @@ pub async fn take_scene(
     Json(request): Json<TakeSceneRequest>,
 ) -> Result<Json<TakeSceneAck>, (StatusCode, Json<ApiError>)> {
     let _guard = runtime.control.lock().await;
-    check_owner(&runtime, &request.workspace_id)?;
+    check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     if !runtime
         .formats
         .lock()

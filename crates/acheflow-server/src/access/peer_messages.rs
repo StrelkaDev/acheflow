@@ -108,7 +108,7 @@ fn dispatch(access: &Access, token: &str, batch: PeerBatch) -> Result<PeerReceip
             Delivery::Project(batch) => {
                 access
                     .registry
-                    .append_project_events(Some(token), active, batch)
+                    .append_project_events(Some(token), workspace.as_ref(), batch)
             }
             Delivery::Chat(batch) => {
                 access
@@ -144,13 +144,21 @@ fn decode(batch: PeerBatch) -> Result<(Vec<Delivery>, PeerReceipt), Error> {
                     return Err(invalid());
                 }
                 let event = EventInput {
+                    project_id: payload.project_id,
                     source: payload.source,
                     occurred_at_ms: message.occurred_at_ms,
                     event: payload.event,
                 };
                 registry::project_events::validate_input(&event)?;
                 match deliveries.last_mut() {
-                    Some(Delivery::Project(current)) => current.events.push(event),
+                    Some(Delivery::Project(current))
+                        if current
+                            .events
+                            .last()
+                            .is_some_and(|input| input.project_id == event.project_id) =>
+                    {
+                        current.events.push(event)
+                    }
                     _ => deliveries.push(Delivery::Project(EventBatch {
                         workspace_id: batch.workspace_id.clone(),
                         events: vec![event],

@@ -12,10 +12,12 @@ async fn decode(response: reqwest::Response) -> Result<WorkspaceState, String> {
             .unwrap_or("Could not access the saved server workspace.")
             .into());
     }
-    response
+    let state: WorkspaceState = response
         .json()
         .await
-        .map_err(|_| "Invalid server workspace response.".into())
+        .map_err(|_| "Invalid server workspace response.")?;
+    state.validate_identity()?;
+    Ok(state)
 }
 pub(crate) async fn fetch(workspace: &Workspace) -> Result<WorkspaceState, String> {
     let url = crate::media::server_url(workspace, "/api/workspace")?;
@@ -28,12 +30,14 @@ pub(crate) async fn fetch(workspace: &Workspace) -> Result<WorkspaceState, Strin
     )
     .await
 }
-async fn save(workspace: &Workspace, revision: u64) -> Result<WorkspaceState, String> {
+async fn save(pending: &Pending) -> Result<WorkspaceState, String> {
+    let workspace = &pending.workspace;
     let url = crate::media::server_url(workspace, "/api/workspace/import")?;
-    decode(
+    let saved = decode(
         crate::server_access::request(reqwest::Method::POST, &url)?
             .json(&ImportWorkspace {
-                expected_revision: revision,
+                expected_revision: pending.revision,
+                expected_project: pending.expected_project.clone(),
                 workspace: workspace.server_configuration(),
             })
             .timeout(std::time::Duration::from_secs(10))
@@ -41,7 +45,15 @@ async fn save(workspace: &Workspace, revision: u64) -> Result<WorkspaceState, St
             .await
             .map_err(|_| "Cannot save the workspace on this server.")?,
     )
-    .await
+    .await?;
+    if saved
+        .workspace
+        .as_ref()
+        .is_none_or(|w| !w.same_project(workspace))
+    {
+        return Err("The server returned a different project.".into());
+    }
+    Ok(saved)
 }
 fn same_configuration(local: &Workspace, saved: &Workspace) -> bool {
     use acheflow_media_api::server_workspace::fingerprint;
@@ -50,6 +62,7 @@ fn same_configuration(local: &Workspace, saved: &Workspace) -> bool {
 
 #[derive(Clone)]
 struct Pending {
+    expected_project: Option<acheflow_media_api::server_workspace::ProjectTarget>,
     workspace: Workspace,
     revision: u64,
 }
@@ -112,12 +125,12 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
                 div {class:"row",crate::server_settings::ActionButton {class:"primary",disabled:busy(),onclick:move |_|{
                     let Some(review)=pending.peek().clone()else{return;};let owner=target();busy.set(true);error.set(String::new());
                     spawn(async move {
-                        let result=save(&review.workspace,review.revision).await;
+                        let result=save(&review).await;
                         if owner!=crate::media::server_url(&project.peek(),"/api/workspace"){busy.set(false);return;}
                         match result {
                             Ok(saved)=>{
                                 if let Some(sync)=try_consume_context::<crate::workspace_sync::WorkspaceSync>() {sync.applied(&review.workspace,saved.revision);}
-                                if project.peek().id==review.workspace.id && same_configuration(&project.peek(), &review.workspace){project.write().edit_revision=saved.revision;}
+                                if project.peek().same_project(&review.workspace) && same_configuration(&project.peek(), &review.workspace){project.write().edit_revision=saved.revision;}
                                 state.set(Some(saved));notice.set("Workspace saved on the server. Activate workspace sources when ready.".into());
                             },
                             Err(e)=>{error.set(e);*refresh.write()+=1;}
@@ -132,7 +145,7 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
                         notice.set("No changes to save. This workspace matches the server copy.".into());
                         return;
                     }
-                    pending.set(Some(Pending {workspace:project.peek().clone(),revision:state.revision}));
+                    pending.set(Some(Pending {workspace:project.peek().clone(),revision:state.revision,expected_project:state.summary.as_ref().map(|s|s.target())}));
                     notice.set(String::new());
                 }},{tr("Save this workspace to server")}}}}
             if !error.read().is_empty(){p {role:"alert",class:"field-error",{tr_text(error())}}}

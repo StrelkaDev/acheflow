@@ -281,6 +281,7 @@ mod tests {
         wait_for_panel(&host).await;
         let revision = host.snapshot(0, 1).revision;
         host.execute(control::ControlRequest {
+            project_id: first.project_id.clone(),
             workspace_id: first.id.clone(),
             request_id: format!("{}:disable", crate::control::now_ms()),
             expected_revision: revision,
@@ -315,6 +316,7 @@ mod tests {
         let _ = deactivate(
             State(host.clone()),
             Json(ControlRequest {
+                project_id: first.project_id.clone(),
                 workspace_id: first.id,
             }),
         )
@@ -416,6 +418,7 @@ mod persistence_revision_tests {
             capabilities: [Capability::ChatRead].into(),
         }];
         host.execute(ControlRequest {
+            project_id: stale.project_id.clone(),
             workspace_id: stale.id.clone(),
             request_id: format!("{}:policy", crate::control::now_ms()),
             expected_revision: 0,
@@ -444,6 +447,7 @@ mod persistence_revision_tests {
         let stale = host.runtime.workspace.read().unwrap().clone().unwrap();
         let revision = host.snapshot(0, 1).revision;
         host.execute(ControlRequest {
+            project_id: stale.project_id.clone(),
             workspace_id: stale.id.clone(),
             request_id: format!("{}:settings", crate::control::now_ms()),
             expected_revision: revision,

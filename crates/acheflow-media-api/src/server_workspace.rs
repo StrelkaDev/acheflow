@@ -1,3 +1,6 @@
+mod identity;
+pub use identity::{ProjectId, WorkspaceId};
+
 use crate::{
     visual::ChatSource,
     workspace::{Resolution, Scene, Workspace},
@@ -10,10 +13,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectTarget {
+    pub workspace_id: String,
+    pub project_id: ProjectId,
+}
+
+impl ProjectTarget {
+    pub fn matches(&self, workspace: &Workspace) -> bool {
+        self.workspace_id == workspace.id && self.project_id == workspace.project_id
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSummary {
     pub id: String,
+    pub project_id: ProjectId,
     pub name: String,
 }
+impl WorkspaceSummary {
+    pub fn target(&self) -> ProjectTarget {
+        ProjectTarget {
+            workspace_id: self.id.clone(),
+            project_id: self.project_id.clone(),
+        }
+    }
+}
+
 /// Version of the saved project on one server, independent of membership revisions.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SavedProject {
@@ -35,9 +61,26 @@ pub struct WorkspaceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<Workspace>,
 }
+impl WorkspaceState {
+    pub fn validate_identity(&self) -> Result<(), &'static str> {
+        match (&self.summary, &self.workspace, &self.view) {
+            (None, None, None) => Ok(()),
+            (Some(summary), Some(w), None) | (Some(summary), None, Some(w))
+                if summary.target().matches(w) && w.edit_revision == self.revision =>
+            {
+                Ok(())
+            }
+            _ => Err("Invalid server workspace identity or revision."),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportWorkspace {
+    /// Explicit null means the server must have no active project.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub expected_project: Option<ProjectTarget>,
     pub expected_revision: u64,
     pub workspace: Workspace,
 }
@@ -46,6 +89,7 @@ pub struct ImportWorkspace {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedProject {
+    pub project_id: ProjectId,
     pub version: u32,
     pub id: String,
     pub name: String,
@@ -104,6 +148,7 @@ impl SharedExecutorRules {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedExecutorRules {
+    pub project_id: ProjectId,
     pub workspace_id: String,
     pub revision: u64,
     pub rules: SharedExecutorRules,
@@ -159,6 +204,7 @@ pub struct ProjectExport {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectTransfer {
+    pub project_id: ProjectId,
     pub coordinator_id: String,
     pub workspace_id: String,
     pub source_revision: u64,
@@ -190,6 +236,7 @@ pub struct ProjectCopySummary {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectCopyRequest {
+    pub project_id: ProjectId,
     pub workspace_id: String,
     pub copy_revision: u64,
     pub target_revision: u64,
@@ -198,6 +245,7 @@ pub struct ProjectCopyRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyProjectCopy {
+    pub project_id: ProjectId,
     pub workspace_id: String,
     pub copy_revision: u64,
     pub target_revision: u64,

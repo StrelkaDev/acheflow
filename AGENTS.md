@@ -17,6 +17,31 @@ work is a Git task; do not restart implementation or a full feature workflow.
 - Verify the final branch, commit and status together. Refresh Repowise once after
   the final Git operation when refreshed context is needed.
 
+## Token budget and delegation
+
+- For substantial work, estimate complexity and token use before starting.
+  Consider the components involved, contract changes, integration tests and
+  unknowns. Use these rough ranges per phase when choosing a model.
+
+  | Complexity | Preferred model and effort | Uncached input | Output |
+  | --- | --- | ---: | ---: |
+  | Low | Sol Medium | 10–25k | 2–5k |
+  | Medium | Sol High | 25–50k | 5–10k |
+  | High | Astra High | 50–100k | 10–20k |
+
+- Split architectural changes into independently testable phases. Include the
+  primary agent and any delegated work in the estimate. Reserve about 25% of
+  the budget for fixes and verification. Estimates cannot establish the remaining
+  subscription allowance.
+- Work directly when practical. When delegating, run at most one additional
+  agent at a time, including nested work. Give it only the relevant paths,
+  decisions, scope, budget and acceptance checks. Ask for concise results and
+  avoid repeating its investigation or successful checks without a reason.
+- Apply these rules and the context budget skill to every agent. Reassess
+  remaining work after 15–25 tool calls per agent and before starting another
+  phase. Leave each phase working and verified. For a new chat, hand off the
+  roadmap item, current changes, checks and unresolved issues concisely.
+
 ## Context and tools
 
 - Load only skills applicable to the current action. Read a skill once per chat
@@ -26,7 +51,7 @@ work is a Git task; do not restart implementation or a full feature workflow.
   a separate planning, specification or exploration skill only when a new
   outcome, design decision or unfamiliar code path requires it.
 - For sustained work, use the [context budget skill](.agents/skills/context-budget/SKILL.md).
-  Review the remaining scope around 30 tool calls and close the phase around 50.
+  Aim to close the phase by 50 tool calls.
   Use the [session token audit skill](.agents/skills/session-token-audit/SKILL.md)
   when asked to investigate token use.
 - Use Repowise for code understanding and impact analysis. Reuse a current review;

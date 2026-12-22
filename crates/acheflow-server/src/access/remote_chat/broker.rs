@@ -1,3 +1,4 @@
+use super::{ProjectId, storage_key};
 use super::*;
 use acheflow_media_api::{
     control::RemoteChatRoute, server_membership::ServerRoster,
@@ -17,6 +18,7 @@ const MAX_DIRECTORY: usize = 512;
 #[derive(Clone, Default)]
 pub(super) struct Broker {
     workspace: String,
+    project_id: ProjectId,
     epoch: String,
     ads: BTreeMap<String, Advertisement>,
     jobs: BTreeMap<(String, String), Arc<Job>>,
@@ -193,10 +195,20 @@ impl Broker {
         *self = Self::default();
     }
 
-    pub fn restore_ledger(&mut self, workspace: &str, scope: (String, u64), ledger: &Ledger) {
-        if self.workspace != workspace || self.raft_scope.as_ref() != Some(&scope) {
+    pub fn restore_ledger(
+        &mut self,
+        workspace: &str,
+        project: &ProjectId,
+        scope: (String, u64),
+        ledger: &Ledger,
+    ) {
+        if self.workspace != workspace
+            || self.project_id != *project
+            || self.raft_scope.as_ref() != Some(&scope)
+        {
             *self = Self {
                 workspace: workspace.into(),
+                project_id: project.clone(),
                 epoch: acheflow_media_api::workspace::new_token(),
                 raft_scope: Some(scope),
                 ..Self::default()
@@ -261,14 +273,19 @@ impl Broker {
         now: u64,
     ) -> Result<ExchangePage, Error> {
         if self.workspace != request.workspace_id
+            || self.project_id != request.project_id
             || self.epoch.is_empty()
             || self.raft_scope.is_some()
         {
-            let rows: Vec<(String, Job)> = store.load(&request.workspace_id, "broker")?;
+            let rows: Vec<(String, Job)> = store.load(
+                &storage_key(&request.workspace_id, &request.project_id),
+                "broker",
+            )?;
             if rows.len() > MAX_JOBS {
                 return Err(store::unavailable());
             }
             let mut loaded = Self {
+                project_id: request.project_id.clone(),
                 workspace: request.workspace_id.clone(),
                 epoch: acheflow_media_api::workspace::new_token(),
                 ..Self::default()
@@ -312,7 +329,11 @@ impl Broker {
             .iter()
             .map(|((source, _), job)| (source, job.as_ref()))
             .collect();
-        store.save(&self.workspace, "broker", &rows)
+        store.save(
+            &storage_key(&self.workspace, &self.project_id),
+            "broker",
+            &rows,
+        )
     }
 
     pub fn exchange(
@@ -323,8 +344,12 @@ impl Broker {
         policy: DispatchPolicy<'_>,
         now: u64,
     ) -> ExchangePage {
-        if self.workspace != request.workspace_id || self.epoch.is_empty() {
+        if self.workspace != request.workspace_id
+            || self.project_id != request.project_id
+            || self.epoch.is_empty()
+        {
             *self = Self {
+                project_id: request.project_id.clone(),
                 workspace: request.workspace_id,
                 epoch: acheflow_media_api::workspace::new_token(),
                 ..Self::default()
@@ -524,6 +549,7 @@ impl Broker {
                 {
                     take.push(AssignedSend {
                         workspace_id: self.workspace.clone(),
+                        project_id: self.project_id.clone(),
                         assignment_revision: policy.assignment_revision,
                         id: job.id.clone(),
                         send: send.clone(),
@@ -569,6 +595,7 @@ impl Broker {
             .collect();
         ExchangePage {
             workspace_id: self.workspace.clone(),
+            project_id: self.project_id.clone(),
             senders,
             interaction_executors: self
                 .ads
@@ -626,6 +653,7 @@ mod tests {
         Exchange {
             version: VERSION,
             workspace_id: "project".into(),
+            project_id: "a".repeat(64).try_into().unwrap(),
             node_epoch: "fixture-node-epoch".into(),
             senders,
             outgoing: outgoing.into_iter().map(Into::into).collect(),
@@ -753,7 +781,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(taken.take.len(), 2);
-        let stored = std::fs::read_to_string(path.join("project.broker.json")).unwrap();
+        let key = storage_key("project", &taken.project_id);
+        let stored = std::fs::read_to_string(path.join(format!("{key}.broker.json"))).unwrap();
+        let mut other = request(vec![], vec![], vec![]);
+        other.project_id = ProjectId::new();
+        other.lookup.push("1001:confirmed".into());
+        let isolated = Broker::default()
+            .exchange_durable(&store, "coordinator", &roster, other, policy, 1_003)
+            .unwrap();
+        assert!(
+            isolated.take.is_empty() && isolated.senders.is_empty() && isolated.results.is_empty()
+        );
         assert!(!stored.contains("persist this send"));
         let confirmed = taken
             .take
@@ -1082,7 +1120,12 @@ mod tests {
         };
         let mut original = Broker::default();
         let mut ledger = Ledger::default();
-        original.restore_ledger("project", ("network".into(), 1), &ledger);
+        original.restore_ledger(
+            "project",
+            &"a".repeat(64).try_into().unwrap(),
+            ("network".into(), 1),
+            &ledger,
+        );
         let roster = roster();
         original.exchange(
             "worker",
@@ -1132,7 +1175,12 @@ mod tests {
         ledger.apply(issued, 2);
 
         let mut successor = Broker::default();
-        successor.restore_ledger("project", ("network".into(), 2), &ledger);
+        successor.restore_ledger(
+            "project",
+            &"a".repeat(64).try_into().unwrap(),
+            ("network".into(), 2),
+            &ledger,
+        );
         let mut roster = roster;
         roster.coordinator_id = "successor".into();
         let report = Report {

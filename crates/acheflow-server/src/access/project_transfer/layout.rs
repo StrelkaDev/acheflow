@@ -17,6 +17,7 @@ pub(super) fn export(workspace: &Workspace) -> SharedProject {
         }
     };
     SharedProject {
+        project_id: workspace.project_id.clone(),
         version: 1,
         id: workspace.id.clone(),
         name: workspace.name.clone(),
@@ -85,7 +86,9 @@ fn compatible(shared: &Kind, local: &SourceKind) -> bool {
 
 fn local_sources<'a>(project: &SharedProject, local: Option<&'a Workspace>) -> &'a [Source] {
     local
-        .filter(|workspace| workspace.id == project.id)
+        .filter(|workspace| {
+            workspace.id == project.id && workspace.project_id == project.project_id
+        })
         .map_or(&[], |workspace| workspace.sources.as_slice())
 }
 
@@ -152,10 +155,13 @@ fn materialize(
     validate_only: bool,
 ) -> Workspace {
     let mut workspace = local
-        .filter(|workspace| workspace.id == project.id)
+        .filter(|workspace| {
+            workspace.id == project.id && workspace.project_id == project.project_id
+        })
         .cloned()
         .unwrap_or_default();
     workspace.id.clone_from(&project.id);
+    workspace.project_id.clone_from(&project.project_id);
     workspace.name.clone_from(&project.name);
     workspace.version = project.version;
     workspace
@@ -273,7 +279,9 @@ pub(super) fn merge(
     local: Option<&Workspace>,
     requested: &[ProjectSourceBinding],
 ) -> Result<Workspace, &'static str> {
-    if local.is_some_and(|workspace| workspace.id != project.id) {
+    if local.is_some_and(|workspace| {
+        workspace.id != project.id || workspace.project_id != project.project_id
+    }) {
         return Err("Select this project before applying the copy.");
     }
     let invalid = "Invalid or duplicate local source binding.";

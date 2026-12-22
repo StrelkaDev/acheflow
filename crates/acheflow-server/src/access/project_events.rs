@@ -67,11 +67,9 @@ fn workspace_matches(access: &Access, id: &str) -> Result<(), Error> {
 
 fn page(access: &Access, token: Option<&str>, query: EventQuery) -> Result<EventPage, Error> {
     let workspace = access.host.runtime.workspace.read().unwrap();
-    access.registry.project_events(
-        token,
-        workspace.as_ref().map(|workspace| workspace.id.as_str()),
-        query,
-    )
+    access
+        .registry
+        .project_events(token, workspace.as_ref(), query)
 }
 
 async fn load(
@@ -127,68 +125,83 @@ async fn read_device_page(
     if !grant.current().is_some_and(allowed) {
         return Err(denied());
     }
-    workspace_matches(&access, &query.workspace_id)?;
-    let result = if !coordinator_only && super::anchor_transport::journal::enabled(&access) {
-        let coordinator_history = access.registry.upstream().is_some_and(|upstream| {
-            access
-                .registry
-                .coordinator_matches_workspace(&upstream.token, &query.workspace_id)
-        });
-        let owner = access.clone();
-        let query = query.clone();
-        tokio::task::spawn_blocking(move || {
-            let workspace = owner.host.runtime.workspace.read().unwrap();
-            if !workspace
-                .as_ref()
-                .is_some_and(|workspace| workspace.id == query.workspace_id)
-            {
-                return Err(Error(409, "Project is not active on this server."));
-            }
-            let team_chat = query.kind == Some(EventKind::TeamChat);
-            let mut page = owner.registry.local_project_events(query)?;
-            if team_chat {
-                page.coordinator_team_history = coordinator_history;
-            } else {
-                page.coordinator_event_history = coordinator_history;
-            }
-            Ok(page)
-        })
-        .await
-        .map_err(|_| unavailable())??
-    } else {
-        match access.registry.upstream() {
-            Some(upstream)
-                if access
+    if !access
+        .host
+        .runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|active| query.matches(active))
+    {
+        return Err(Error(409, "Project is not active on this server."));
+    }
+    let result: EventPage =
+        if !coordinator_only && super::anchor_transport::journal::enabled(&access) {
+            let coordinator_history = access.registry.upstream().is_some_and(|upstream| {
+                access
                     .registry
-                    .coordinator_matches_workspace(&upstream.token, &query.workspace_id) =>
-            {
-                let response = access
-                    .membership_link
-                    .client
-                    .get(format!("{}{PEER_PATH}", upstream.endpoint))
-                    .timeout(TIMEOUT)
-                    .bearer_auth(&upstream.token)
-                    .query(&query)
-                    .send()
-                    .await
-                    .map_err(|_| unavailable())?;
-                if !response.status().is_success()
-                    || !access
-                        .registry
-                        .upstream()
-                        .is_some_and(|current| !current.revoked && current.token == upstream.token)
+                    .coordinator_matches_workspace(&upstream.token, &query.workspace_id)
+            });
+            let owner = access.clone();
+            let query = query.clone();
+            tokio::task::spawn_blocking(move || {
+                let workspace = owner.host.runtime.workspace.read().unwrap();
+                if !workspace
+                    .as_ref()
+                    .is_some_and(|workspace| query.matches(workspace))
                 {
-                    return Err(unavailable());
+                    return Err(Error(409, "Project is not active on this server."));
                 }
-                read_limited_reply(response, WIRE_BYTES).await?
+                let team_chat = query.kind == Some(EventKind::TeamChat);
+                let mut page = owner.registry.local_project_events(query)?;
+                if team_chat {
+                    page.coordinator_team_history = coordinator_history;
+                } else {
+                    page.coordinator_event_history = coordinator_history;
+                }
+                Ok(page)
+            })
+            .await
+            .map_err(|_| unavailable())??
+        } else {
+            match access.registry.upstream() {
+                Some(upstream)
+                    if access
+                        .registry
+                        .coordinator_matches_workspace(&upstream.token, &query.workspace_id) =>
+                {
+                    let response = access
+                        .membership_link
+                        .client
+                        .get(format!("{}{PEER_PATH}", upstream.endpoint))
+                        .timeout(TIMEOUT)
+                        .bearer_auth(&upstream.token)
+                        .query(&query)
+                        .send()
+                        .await
+                        .map_err(|_| unavailable())?;
+                    if !response.status().is_success()
+                        || !access.registry.upstream().is_some_and(|current| {
+                            !current.revoked && current.token == upstream.token
+                        })
+                    {
+                        return Err(unavailable());
+                    }
+                    read_limited_reply(response, WIRE_BYTES).await?
+                }
+                Some(_) => return Err(unavailable()),
+                None => load(access.clone(), None, query.clone()).await?,
             }
-            Some(_) => return Err(unavailable()),
-            None => load(access.clone(), None, query.clone()).await?,
-        }
     };
-    workspace_matches(&access, &query.workspace_id)?;
+    if !access.host.runtime.workspace.read().unwrap().as_ref().is_some_and(|active| query.matches(active)) {
+        return Err(Error(409, "Project is not active on this server."));
+    }
     if !grant.current().is_some_and(allowed) {
         return Err(denied());
+    }
+    if result.records.iter().any(|row| !query.accepts(&row.input)) {
+        return Err(unavailable());
     }
     Ok(result)
 }
@@ -205,6 +218,7 @@ async fn send_team_chat(
         .ok_or_else(denied)?;
     let id = request.id;
     let input = EventInput {
+        project_id: None,
         source: "team".into(),
         occurred_at_ms: now(),
         event: ProjectEvent::TeamChat {
@@ -293,11 +307,9 @@ async fn append(
 ) -> Result<(), Error> {
     tokio::task::spawn_blocking(move || {
         let workspace = access.host.runtime.workspace.read().unwrap();
-        access.registry.append_project_events(
-            token.as_deref(),
-            workspace.as_ref().map(|workspace| workspace.id.as_str()),
-            batch,
-        )
+        access
+            .registry
+            .append_project_events(token.as_deref(), workspace.as_ref(), batch)
     })
     .await
     .map_err(|_| unavailable())?
@@ -334,9 +346,18 @@ pub(super) fn queue(access: &Access, workspace: &str, mut input: EventInput) -> 
 }
 
 pub(super) async fn flush(access: &Arc<Access>) {
-    let Some(workspace) = active_workspace(access) else {
+    let Some(target) = access
+        .host
+        .runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|w| w.target())
+    else {
         return;
     };
+    let workspace = target.workspace_id.clone();
     let Some(roster) = access.registry.anchor_roster() else {
         return;
     };
@@ -345,13 +366,25 @@ pub(super) async fn flush(access: &Arc<Access>) {
         let access = access.clone();
         let workspace = workspace.clone();
         let network = network.clone();
+        let project_id = target.project_id.clone();
         tokio::task::spawn_blocking(move || {
-            access.registry.staged_project_events(&workspace, &network)
+            access
+                .registry
+                .staged_project_events(&workspace, &project_id, &network)
         })
         .await
     };
     let Ok(Ok(pending)) = pending else { return };
-    if pending.is_empty() || active_workspace(access).as_ref() != Some(&workspace) {
+    if pending.is_empty()
+        || !access
+            .host
+            .runtime
+            .workspace
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|active| target.matches(active))
+    {
         return;
     }
     let (tickets, events): (Vec<_>, Vec<_>) = pending
@@ -423,7 +456,9 @@ pub(super) async fn flush(access: &Arc<Access>) {
     if delivered {
         let access = access.clone();
         let result = tokio::task::spawn_blocking(move || {
-            access.registry.finish_staged_project_events(&workspace, &tickets)
+            access
+                .registry
+                .finish_staged_project_events(&workspace, &target.project_id, &tickets)
         })
         .await;
         if !matches!(result, Ok(Ok(()))) {

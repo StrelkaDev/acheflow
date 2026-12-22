@@ -89,7 +89,7 @@ fn ModerationPages(project: Signal<Workspace>) -> Element {
                 }
                 match selected {
                     "Analytics" | "Preview" | "Interactive" if !endpoint.read().is_empty() => rsx! {
-                        remote::RemoteMonitor {key:"{endpoint}",endpoint:endpoint(), workspace_id:project.read().id.clone(),section:selected}
+                        remote::RemoteMonitor {key:"{endpoint}/{project.read().id}/{project.read().project_id}",endpoint:endpoint(), target:project.read().target(),section:selected}
                     },
                     "Analytics" if relay => rsx! {crate::relay::RelayAnalytics {project}},
                     "Analytics" => rsx! {crate::live::Analytics {hide_notice:true}},

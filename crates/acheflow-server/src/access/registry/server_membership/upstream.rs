@@ -127,10 +127,9 @@ impl Upstream {
 
 fn rules_match(rules: &SavedExecutorRules, project: &SavedProject) -> bool {
     rules.revision == project.revision
-        && project
-            .summary
-            .as_ref()
-            .is_some_and(|summary| summary.id == rules.workspace_id)
+        && project.summary.as_ref().is_some_and(|summary| {
+            summary.id == rules.workspace_id && summary.project_id == rules.project_id
+        })
 }
 
 pub(super) fn valid_project(project: &SavedProject) -> bool {
@@ -426,6 +425,7 @@ impl Registry {
             rules.validate().map_err(|_| invalid())?;
             Some(SavedExecutorRules {
                 workspace_id: project.0.id.clone(),
+                project_id: project.0.project_id.clone(),
                 revision: project.1,
                 rules,
             })

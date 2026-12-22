@@ -41,12 +41,12 @@ impl LiveClient {
         self.error.set(None);
         let generation = *self.connection_generation.peek();
         let identity = crate::server_access::identity();
-        let owner = self.project.peek().id.clone();
+        let owner = self.project.peek().target();
         let endpoint = self.project.peek().server_url.clone();
         let same_workspace = move || {
             let workspace = self.project.peek();
             generation == *self.connection_generation.peek()
-                && workspace.id == owner
+                && owner.matches(&workspace)
                 && workspace.server_url == endpoint
                 && crate::server_access::identity() == identity
         };
@@ -80,6 +80,7 @@ impl LiveClient {
                 let error = match &edits[..] {
                     [ScopedEdit::Output(target, profile, revision)] => {
                         let request = OutputProfileRequest {
+                            project_id: workspace.project_id.clone(),
                             workspace_id: workspace.id.clone(),
                             expected_revision: *revision,
                             target: *target,
@@ -134,6 +135,7 @@ impl LiveClient {
                     }
                     [ScopedEdit::Scene(id, edit)] => {
                         let request = SceneSettingsRequest {
+                            project_id: workspace.project_id.clone(),
                             workspace_id: workspace.id.clone(),
                             expected_revision: workspace.edit_revision,
                             scene_id: *id,
@@ -151,6 +153,7 @@ impl LiveClient {
                     }
                     [ScopedEdit::Source(id, edit)] => {
                         let request = SourceSettingsRequest {
+                            project_id: workspace.project_id.clone(),
                             workspace_id: workspace.id.clone(),
                             expected_revision: workspace.edit_revision,
                             source_id: *id,
@@ -170,6 +173,7 @@ impl LiveClient {
                     }
                     _ => {
                         let request = MixerRequest {
+                            project_id: workspace.project_id.clone(),
                             workspace_id: workspace.id.clone(),
                             expected_revision: workspace.edit_revision,
                             edits: edits

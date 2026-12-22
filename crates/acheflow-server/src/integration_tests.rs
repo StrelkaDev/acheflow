@@ -28,6 +28,7 @@ pub(crate) fn host(ids: &[&str]) -> (Arc<ControlHost>, acheflow_media_api::works
 fn request(host: &ControlHost, action: ControlAction) -> ControlRequest {
     let snapshot = host.snapshot(0, 200);
     ControlRequest {
+        project_id: snapshot.project_id.unwrap(),
         workspace_id: snapshot.workspace_id.unwrap(),
         request_id: format!(
             "{}:{}",
@@ -378,6 +379,7 @@ async fn server_discovery_lists_only_logic_and_never_publishes_client_provider_m
         assert!(!snapshot.extensions.iter().any(|e| e.id == id));
         assert!(
             host.execute(ControlRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id.clone(),
                 request_id: format!("{}:enable-{id}", now_ms()),
                 expected_revision: snapshot.revision,

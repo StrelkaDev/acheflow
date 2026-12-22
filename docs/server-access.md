@@ -197,6 +197,9 @@ Relay, and deactivate connected inputs and running extensions before applying.
 **Restore previous copy** swaps the two saved revisions. Apply the restored
 revision explicitly if it should replace the saved workspace.
 
+Workspace voters and device permissions remain shared across projects.
+Each project has its own execution rules, assignments and delivery receipts.
+Switching projects withdraws the previous project's executor registrations.
 Open **Shared executor rules** on the active workspace leader when workspace
 voters are configured. For a workspace without configured voters, open the panel
 on the coordinator. Select the permitted provider, account and channel
@@ -260,7 +263,7 @@ In **Moderation → Event history**, users with interactive view or management
 access can browse donations, interaction requests and results, and platform
 polls for the active project. **Client execution** shows each accepted device
 receipt with the action, provider and result. The authenticated device must
-hold the current execution lease in the active workspace. Client execution
+hold the current execution lease in the active project. Client execution
 records omit message text, account details and provider receipt IDs. An interaction request
 appears separately from its result. Poll history shows state and vote-count changes per channel,
 including the final result when the provider reports it.
@@ -268,18 +271,18 @@ When a donation provider reports a correction, **Donations** retains the
 original and shows the correction with its source revision.
 **Live formats** shows when each horizontal or vertical format starts and stops,
 including preview runs. Each record identifies its originating server.
-**Relay routes** records the start and stop of a route in the workspace that
+**Relay routes** records the start and stop of a route in the project that
 started it. The history shows the input protocol and port and omits destinations
 and stream credentials.
 Without anchors, connected servers forward observations to the coordinator.
 The sender stages observations on disk before delivery. Pending observations
-resume after restart when the same workspace and network are active.
+resume after restart when the same network, workspace and project are active.
 With anchors, each server records its observations locally and queues encrypted
 delivery to servers that advertise event support in the same active workspace.
 A recipient acknowledges an observation after storing it. The sender retries
 pending deliveries after restarting. Earlier coordinator history remains
 available under **Coordinator project history** while the coordinator has the
-same active workspace. The journal keeps up to 1,000 records within 4 MiB per
+same active project. The journal keeps up to 1,000 records within 4 MiB per
 project and deduplicates recent events after retry and restart.
 
 In **Moderation**, use **Monitor server** to select the workspace server or
@@ -297,11 +300,11 @@ removed by moderation. Chat history uses the retention limits of the shared
 chat journal above.
 
 Select **Team chat** in the same panel to exchange messages with people on
-servers connected to the same coordinator and using the same active project.
+servers in the same workspace, including those running different projects.
 Grant **Read team chat** and **Send team chat** independently when inviting
 devices. The sending server takes the author from the device’s signed-in
 profile. The coordinator confirms the write and stores the message in the
-project journal. If confirmation is lost, retry the same draft to reuse its
+workspace team chat journal. If confirmation is lost, retry the same draft to reuse its
 message ID. Confirmed messages survive a coordinator restart within the journal
 retention limits. Drafts are held in the open chat panel.
 
@@ -369,7 +372,7 @@ the last returned `revision`, `offline_after_secs` between 10 and 3600, and
 
 Administrators can read or replace the assignment map through
 `GET /api/server-membership/command-assignments` and
-`PUT /api/server-membership/command-assignments`. Use the active `workspace_id`,
+`PUT /api/server-membership/command-assignments`. Use the active `workspace_id` and `project_id`,
 the last returned `revision`, and an `executors` map from command names to
 server IDs in the workspace voting set.
 
@@ -378,7 +381,7 @@ server. In a workspace with a quorum, participants exchange remote chat work
 with that workspace's leader through the anchor transport. The server receiving
 a command confirms its assignment revision with the leader before issuing a
 local send instruction. The leader, sender and receiving server must be active
-in the same workspace.
+in the same workspace and project.
 
 The workspace quorum records the command identity before handing off remote
 chat, then replicates executor acceptance and the delivery result. The
@@ -459,10 +462,14 @@ To view earlier messages still stored on the coordinator, choose
 Project observations have their own journal view and delivery capability.
 Execution commands continue to use the coordinator routes.
 
+For `GET /api/project-events`, supply `workspace_id` and `project_id`.
+For workspace team chat, use `kind=team_chat` and omit `project_id`.
+Each journal has its own cursor, retention limit and duplicate detection.
+
 A joined server can pull an active project and a selected set of topics through
 `POST /api/server-membership/subscriptions`. It submits the returned cursor on
 the next request, including after a reconnect. One cursor carries independent
-positions for chat and project events. Use a fresh subscription when changing
+positions for platform chat, team chat and project events. Use a fresh subscription when changing
 projects, coordinators or topics. Responses identify unsupported topics and
 history gaps so the recipient can distinguish an empty page from missing history.
 

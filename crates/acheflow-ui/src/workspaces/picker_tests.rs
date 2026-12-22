@@ -23,6 +23,7 @@ fn session() -> Session {
 fn saved() -> WorkspaceState {
     let mut project = Workspace {
         id: "project".into(),
+        project_id: "b".repeat(64).try_into().unwrap(),
         name: "Studio".into(),
         edit_revision: 4,
         ..Default::default()
@@ -35,6 +36,7 @@ fn saved() -> WorkspaceState {
         revision: 4,
         summary: Some(WorkspaceSummary {
             id: project.id.clone(),
+            project_id: project.project_id.clone(),
             name: project.name.clone(),
         }),
         workspace: Some(project),
@@ -84,8 +86,9 @@ async fn stale_network_choice_cannot_open_another_project_or_server() {
     assert!(item.load().await.is_ok());
     {
         let mut current = state.write().unwrap();
-        current.workspace.as_mut().unwrap().id = "other".into();
-        current.summary.as_mut().unwrap().id = "other".into();
+        let other = acheflow_media_api::server_workspace::ProjectId::new();
+        current.workspace.as_mut().unwrap().project_id = other.clone();
+        current.summary.as_mut().unwrap().project_id = other;
     }
     assert!(matches!(item.load().await, Err(message) if message==CHANGED));
     *state.write().unwrap() = WorkspaceState {

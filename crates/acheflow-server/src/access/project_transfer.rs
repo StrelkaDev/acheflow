@@ -159,6 +159,7 @@ fn expected(
     }
     Ok(ProjectTransfer {
         coordinator_id: snapshot.coordinator_id.clone(),
+        project_id: snapshot.export.project.project_id.clone(),
         workspace_id: snapshot.export.project.id.clone(),
         source_revision: snapshot.export.revision,
         fingerprint: fingerprint(&snapshot.export)?,
@@ -176,10 +177,13 @@ async fn review(
     check(&grant)?;
     let (revision, local) = access.host.runtime.saved_state();
     let project = &snapshot.export.project;
-    let copy_revision = store.load(&project.id)?.map_or(0, |copy| copy.revision);
+    let copy_revision = store
+        .load(&project.id, &project.project_id)?
+        .map_or(0, |copy| copy.revision);
     Ok(Json(ProjectTransferReview {
         transfer: expected(&access, &snapshot, &token, revision, copy_revision)?,
         project: WorkspaceSummary {
+            project_id: project.project_id.clone(),
             id: project.id.clone(),
             name: project.name.clone(),
         },
@@ -209,7 +213,10 @@ async fn save(
     let runtime = &access.host.runtime;
     let local = runtime.workspace.read().unwrap();
     check(&grant)?;
-    let old = store.load(&snapshot.export.project.id)?;
+    let old = store.load(
+        &snapshot.export.project.id,
+        &snapshot.export.project.project_id,
+    )?;
     let copy_revision = old.as_ref().map_or(0, |copy| copy.revision);
     let transfer = expected(
         &access,
@@ -229,7 +236,7 @@ async fn save(
     }
     let revision = copy_revision.checked_add(1).ok_or_else(conflict)?;
     Ok(Json(store.save(&CopyRecord {
-        version: 1,
+        version: 2,
         revision,
         current: snapshot,
         previous: old.map(|copy| copy.current),
@@ -254,7 +261,9 @@ async fn restore(
     let runtime = &access.host.runtime;
     let local = runtime.workspace.read().unwrap();
     check(&grant)?;
-    let mut copy = store.load(&request.workspace_id)?.ok_or_else(conflict)?;
+    let mut copy = store
+        .load(&request.workspace_id, &request.project_id)?
+        .ok_or_else(conflict)?;
     if copy.revision != request.copy_revision
         || runtime.revision_for(&local) != request.target_revision
     {
@@ -274,14 +283,15 @@ async fn bindings(
     let store = access.project_copies.0.lock().await;
     check(&grant)?;
     let (revision, local) = access.host.runtime.saved_state();
-    let copy = store.load(&request.workspace_id)?.ok_or_else(conflict)?;
+    let copy = store
+        .load(&request.workspace_id, &request.project_id)?
+        .ok_or_else(conflict)?;
     if copy.revision != request.copy_revision || revision != request.target_revision {
         return Err(conflict());
     }
-    if local
-        .as_ref()
-        .is_some_and(|workspace| workspace.id != request.workspace_id)
-    {
+    if local.as_ref().is_some_and(|workspace| {
+        workspace.id != request.workspace_id || workspace.project_id != request.project_id
+    }) {
         return Err(Error(409, "Select this project before applying the copy."));
     }
     Ok(Json(layout::binding_plan(
@@ -307,7 +317,7 @@ async fn apply(
     check(&grant).map_err(map_error)?;
     let (revision, local) = access.host.runtime.saved_state();
     let copy = store
-        .load(&request.workspace_id)
+        .load(&request.workspace_id, &request.project_id)
         .map_err(map_error)?
         .ok_or_else(|| map_error(conflict()))?;
     if copy.revision != request.copy_revision || revision != request.target_revision {
@@ -323,6 +333,7 @@ async fn apply(
         access.host.clone(),
         grant,
         ImportWorkspace {
+            expected_project: local.as_ref().map(|w| w.target()),
             expected_revision: request.target_revision,
             workspace,
         },

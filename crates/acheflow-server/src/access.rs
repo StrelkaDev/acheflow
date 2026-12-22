@@ -244,7 +244,8 @@ impl Access {
         let Some(group) = self.registry.workspace_group(&workspace.id) else {
             return workspace.executor_rules.clone();
         };
-        self.workspace_authority.cached_rules(&group)
+        self.workspace_authority
+            .cached_rules(&group, &workspace.project_id)
     }
 
     pub(crate) async fn claim_chat_collector(
@@ -287,38 +288,55 @@ impl Access {
         })
     }
 
-    pub(crate) fn remote_chat_senders(&self, workspace: &str) -> Vec<acheflow_media_api::control::ChatSender> {
-        remote_chat::directory(self, workspace)
+    pub(crate) fn remote_chat_senders(
+        &self,
+        workspace: &str,
+        project: &acheflow_media_api::server_workspace::ProjectId,
+    ) -> Vec<acheflow_media_api::control::ChatSender> {
+        remote_chat::directory(self, workspace, project)
     }
 
     pub(crate) fn queue_remote_chat(
-        &self, workspace: &str, send: acheflow_media_api::remote_chat::SendRequest,
+        &self,
+        workspace: &str,
+        project_id: &acheflow_media_api::server_workspace::ProjectId,
+        send: acheflow_media_api::remote_chat::SendRequest,
     ) -> Result<bool, String> {
-        remote_chat::queue(self, workspace, send)
+        remote_chat::queue(self, workspace, project_id, send)
     }
 
     pub(crate) fn queue_remote_interaction(
-        &self, workspace: &str, request: acheflow_media_api::remote_chat::InteractionRequest,
+        &self,
+        workspace: &str,
+        project_id: &acheflow_media_api::server_workspace::ProjectId,
+        request: acheflow_media_api::remote_chat::InteractionRequest,
     ) -> Result<bool, String> {
-        let queued = remote_chat::queue_interaction(self, workspace, request.clone())?;
+        let queued = remote_chat::queue_interaction(self, workspace, project_id, request.clone())?;
         if queued {
-            remote_chat::record_interaction_request(self, workspace, &request);
+            remote_chat::record_interaction_request(self, workspace, project_id, &request);
         }
         Ok(queued)
     }
 
     pub(crate) fn remote_interaction_executors(
-        &self, workspace: &str,
+        &self,
+        workspace: &str,
+        project: &acheflow_media_api::server_workspace::ProjectId,
     ) -> Vec<acheflow_media_api::remote_chat::InteractionExecutor> {
-        remote_chat::interaction_directory(self, workspace)
+        remote_chat::interaction_directory(self, workspace, project)
     }
 
     pub(crate) fn workspace_command_routing(&self, workspace: &str) -> bool {
         self.registry.workspace_group(workspace).is_some()
     }
 
-    pub(crate) fn restore_remote_chat(&self, workspace: &str, interaction: &mut acheflow_control::interaction::Interaction) {
-        remote_chat::restore(self, workspace, interaction);
+    pub(crate) fn restore_remote_chat(
+        &self,
+        workspace: &str,
+        project: &acheflow_media_api::server_workspace::ProjectId,
+        interaction: &mut acheflow_control::interaction::Interaction,
+    ) {
+        remote_chat::restore(self, workspace, project, interaction);
     }
 }
 impl IntoResponse for Error {

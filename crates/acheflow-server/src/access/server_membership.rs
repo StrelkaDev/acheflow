@@ -1028,7 +1028,9 @@ pub(super) async fn refresh(access: &Access) {
             .unwrap()
             .as_ref()
             .is_some_and(|workspace| {
-                workspace.id == rules.workspace_id && workspace.executor_rules != rules.rules
+                workspace.id == rules.workspace_id
+                    && workspace.project_id == rules.project_id
+                    && workspace.executor_rules != rules.rules
             })
         {
             return;
@@ -1057,7 +1059,9 @@ fn apply_executor_rules(
     let revision = {
         let saved = runtime.workspace.read().unwrap();
         if !saved.as_ref().is_some_and(|workspace| {
-            workspace.id == rules.workspace_id && workspace.executor_rules != rules.rules
+            workspace.id == rules.workspace_id
+                && workspace.project_id == rules.project_id
+                && workspace.executor_rules != rules.rules
         }) {
             return Ok(false);
         }

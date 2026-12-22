@@ -157,12 +157,14 @@ async fn format_settings_and_lifecycle_preserve_the_other_format() {
     };
     workspace.vertical.outputs.push(output.clone());
     let workspace_id = workspace.id.clone();
+    let project_id = workspace.project_id.clone();
     runtime.install(workspace, false).await.unwrap();
 
     let start = |scenes| {
         live::start_saved(
             State(runtime.clone()),
             Json(StartSavedRequest {
+                project_id: project_id.clone(),
                 workspace_id: workspace_id.clone(),
                 expected_revision: runtime.saved_state().0,
                 scenes,
@@ -179,6 +181,7 @@ async fn format_settings_and_lifecycle_preserve_the_other_format() {
         live::save_format_settings(
             State(runtime.clone()),
             Json(FormatSettingsRequest {
+                project_id: project_id.clone(),
                 workspace_id: workspace_id.clone(),
                 expected_revision: revision,
                 orientation: vertical,
@@ -200,6 +203,7 @@ async fn format_settings_and_lifecycle_preserve_the_other_format() {
     let Json(status) = live::stop_format(
         State(runtime.clone()),
         Json(StopFormatRequest {
+            project_id: project_id.clone(),
             workspace_id: workspace_id.clone(),
             orientation: vertical,
         }),
@@ -257,7 +261,7 @@ async fn format_settings_and_lifecycle_preserve_the_other_format() {
     assert_eq!(runtime.saved_state().1.unwrap().vertical.outputs.len(), 1);
     let stop_output = |output| {
         let request = serde_json::from_value(serde_json::json!({
-            "workspace_id": workspace_id, "action": "stop", "output": output,
+            "workspace_id": workspace_id, "project_id": project_id, "action": "stop", "output": output,
         }))
         .unwrap();
         live::manage_outputs(State(runtime.clone()), Json(request))
@@ -302,6 +306,7 @@ async fn real_rtmp_source_preview_activates_only_one_source_and_expires() {
     }
     let key = workspace.sources[0].key.clone();
     let request = SourcePreviewRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         source_id: workspace.sources[0].id,
     };
@@ -573,6 +578,7 @@ async fn restart_failed_output(
         live::restart_output(
             State(runtime.clone()),
             Json(acheflow_media_api::live::RestartOutputRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: id,
                 orientation: Orientation::Horizontal,
                 index,
@@ -862,6 +868,7 @@ async fn output_pipeline(encoder: &str) {
             live::manage_outputs(
                 State(runtime.clone()),
                 Json(ManageOutputsRequest {
+                    project_id: workspace.project_id.clone(),
                     workspace_id,
                     action: OutputAction::Start,
                     output
@@ -874,6 +881,7 @@ async fn output_pipeline(encoder: &str) {
     let all = live::manage_outputs(
         State(runtime.clone()),
         Json(ManageOutputsRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             action: OutputAction::Start,
             output: None,
@@ -901,6 +909,7 @@ async fn output_pipeline(encoder: &str) {
         live::stop(
             State(runtime.clone()),
             Json(acheflow_media_api::live::ControlRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: "stale-client".into()
             })
         )
@@ -932,6 +941,7 @@ async fn output_pipeline(encoder: &str) {
     let before = runtime.formats.lock().await[0].frames.clone();
     use acheflow_media_api::live::{SceneContent, SceneEdit, SceneSettingsRequest};
     let scene_request = |edit| SceneSettingsRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         expected_revision: runtime.saved_state().0,
         scene_id: scene,
@@ -1067,6 +1077,7 @@ async fn output_pipeline(encoder: &str) {
     let restarted = live::manage_outputs(
         State(runtime.clone()),
         Json(ManageOutputsRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             action: OutputAction::Restart,
             output: Some(OutputTarget {
@@ -1100,6 +1111,7 @@ async fn output_pipeline(encoder: &str) {
         live::save_output_profile(
             State(runtime.clone()),
             Json(OutputProfileRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id.clone(),
                 expected_revision,
                 target,
@@ -1141,6 +1153,7 @@ async fn output_pipeline(encoder: &str) {
     let restarted = live::manage_outputs(
         State(runtime.clone()),
         Json(ManageOutputsRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             action: OutputAction::Restart,
             output: Some(target),
@@ -1176,6 +1189,7 @@ async fn output_pipeline(encoder: &str) {
         (inputs[&1].clone(), inputs[&2].clone())
     };
     let source_request = |edit| SourceSettingsRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         expected_revision: runtime.saved_state().0,
         source_id: 2,
@@ -1239,6 +1253,7 @@ async fn output_pipeline(encoder: &str) {
     let restarted_all = live::manage_outputs(
         State(runtime.clone()),
         Json(ManageOutputsRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             action: OutputAction::Restart,
             output: None,
@@ -1272,6 +1287,7 @@ async fn output_pipeline(encoder: &str) {
         live::manage_outputs(
             State(runtime.clone()),
             Json(ManageOutputsRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id.clone(),
                 action,
                 output: target,
@@ -1342,6 +1358,7 @@ async fn output_pipeline(encoder: &str) {
     let _ = live::stop(
         State(runtime.clone()),
         Json(acheflow_media_api::live::ControlRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
         }),
     )
@@ -1388,6 +1405,7 @@ async fn spatial_chat_roundtrip(runtime: &RuntimeState, sink: &RuntimeState, sce
         },
     });
     let request = |action, suffix| ControlRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         request_id: format!("{}:{suffix}", crate::control::now_ms()),
         expected_revision: host.snapshot(0, 1).revision,

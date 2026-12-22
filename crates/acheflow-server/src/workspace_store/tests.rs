@@ -54,6 +54,7 @@ fn extension_edit(
 ) -> acheflow_media_api::control::ControlRequest {
     use acheflow_media_api::control::{ControlAction, ControlRequest};
     ControlRequest {
+        project_id: host.snapshot(0, 0).project_id.unwrap(),
         workspace_id: workspace.into(),
         request_id: format!("{}:{suffix}", crate::control::now_ms()),
         expected_revision: host.snapshot(0, 1).revision,
@@ -234,7 +235,7 @@ fn saved_workspace_keeps_identity_and_revision_across_restart() {
         edit_revision: 7,
         ..Default::default()
     };
-    store.save(7, Some(&workspace)).unwrap();
+    store.save(7, Some(&workspace), None).unwrap();
     drop(store);
     let store = Store::open(root.path(), "fixture-server").unwrap();
     let (revision, saved) = store.load().unwrap();
@@ -252,6 +253,7 @@ fn corruption_and_a_different_server_never_reset_saved_configuration() {
                 edit_revision: 1,
                 ..Default::default()
             }),
+            None,
         )
         .unwrap();
     drop(store);
@@ -278,7 +280,7 @@ fn an_interrupted_temporary_write_cannot_replace_the_last_complete_project() {
         edit_revision: 1,
         ..Default::default()
     };
-    store.save(1, Some(&workspace)).unwrap();
+    store.save(1, Some(&workspace), None).unwrap();
     std::fs::write(
         root.path().with_extension("interrupted.tmp"),
         b"half-written",
@@ -322,6 +324,7 @@ async fn restart_restores_configuration_but_never_activates_inputs_or_outputs() 
         &control,
         &crate::client_bridge::ExecutorCredential {
             id: "fixture".into(),
+            project_id: restored.saved_state().1.unwrap().project_id,
             workspace_id: restored.saved_state().1.unwrap().id,
             token: String::new(),
         },
@@ -471,6 +474,7 @@ async fn scene_capability_and_extension_configuration_commands_survive_restart()
     {
         let expected_revision = host.snapshot(0, 1).revision;
         host.execute(ControlRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             request_id: format!("{}:fixture-{index}", crate::control::now_ms()),
             expected_revision,

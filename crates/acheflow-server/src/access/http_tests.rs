@@ -712,7 +712,9 @@ async fn peer_message_receiver_routes_supported_topics_and_ignores_unknown_ones(
             },
         },
     };
+    let project_id = access.host.runtime.saved_state().1.unwrap().project_id;
     let event = EventInput {
+        project_id: Some(project_id.clone()),
         source: "fixture".into(),
         occurred_at_ms: 222,
         event: ProjectEvent::Interaction {
@@ -819,7 +821,7 @@ async fn peer_message_receiver_routes_supported_topics_and_ignores_unknown_ones(
     let response = call(
         &app,
         "GET",
-        &format!("/api/project-events?workspace_id={workspace_id}"),
+        &format!("/api/project-events?workspace_id={workspace_id}&project_id={project_id}"),
         Some(&owner),
         json!(null),
         None,
@@ -844,6 +846,7 @@ async fn peer_message_receiver_routes_supported_topics_and_ignores_unknown_ones(
 
     let subscription_path = peer_subscriptions::PATH;
     let mut subscription = PeerSubscription {
+        project_id: Some(project_id.clone()),
         version: PROTOCOL_VERSION,
         workspace_id: workspace_id.clone(),
         topics: vec![
@@ -909,6 +912,7 @@ async fn peer_message_receiver_routes_supported_topics_and_ignores_unknown_ones(
         PeerMessage::project(
             "follow-report".into(),
             &EventInput {
+                project_id: Some(project_id.clone()),
                 source: "fixture".into(),
                 occurred_at_ms: 444,
                 event: ProjectEvent::Interaction {
@@ -1110,7 +1114,7 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
     assert_eq!(connected.status(), StatusCode::OK);
     server_membership::refresh(&member).await;
     let remote_exchange = json!({
-        "version":acheflow_media_api::remote_chat::VERSION,"workspace_id":"inactive-project","node_epoch":"test-epoch","senders":[],"outgoing":[],"reports":[],
+        "version":acheflow_media_api::remote_chat::VERSION,"workspace_id":"inactive-project","project_id":"a".repeat(64),"node_epoch":"test-epoch","senders":[],"outgoing":[],"reports":[],
     });
     let peer = member.registry.upstream().unwrap().token;
     for (token, status) in [
@@ -1179,6 +1183,7 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
             .unwrap();
         let request_id = format!("{}:send-to-{target_actor}", now());
         let command = ControlRequest {
+            project_id: state.project_id.clone().unwrap(),
             workspace_id: workspace_id.clone(),
             request_id: request_id.clone(),
             expected_revision: state.revision,
@@ -1254,16 +1259,21 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
     let selected = state.chat_senders.into_iter()
         .find(|sender| sender.sender.route.is_some() && sender.account_id == member_actor)
         .unwrap();
-    coordinator.host.execute(ControlRequest {
-        workspace_id: workspace_id.clone(),
-        request_id: format!("{}:foreign-command", now()),
-        expected_revision: state.revision,
-        action: ControlAction::SendChatAs {
-            target: selected.target,
-            sender: selected.sender,
-            text: "Reject this command in the wrong workspace".into(),
-        },
-    }).await.unwrap();
+    coordinator
+        .host
+        .execute(ControlRequest {
+            project_id: state.project_id.clone().unwrap(),
+            workspace_id: workspace_id.clone(),
+            request_id: format!("{}:foreign-command", now()),
+            expected_revision: state.revision,
+            action: ControlAction::SendChatAs {
+                target: selected.target,
+                sender: selected.sender,
+                text: "Reject this command in the wrong workspace".into(),
+            },
+        })
+        .await
+        .unwrap();
     remote_chat::refresh(&coordinator).await;
     replace_command_workspace.store(true, Ordering::Release);
     remote_chat::refresh(&member).await;
@@ -1281,6 +1291,7 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
     member
         .host
         .execute(ControlRequest {
+            project_id: state.project_id.clone().unwrap(),
             workspace_id: workspace_id.clone(),
             request_id: pending.clone(),
             expected_revision: state.revision,
@@ -1432,6 +1443,7 @@ async fn explicit_chat_sender_is_authorized_and_never_redirects_or_replays() {
         .find(|item| item.account_id == "alternate-account")
         .unwrap();
     let request = |suffix: &str, action| ControlRequest {
+        project_id: host.snapshot(0, 0).project_id.unwrap(),
         workspace_id: workspace_id.clone(),
         request_id: format!("{}:{suffix}", now()),
         expected_revision: host.snapshot(0, 0).revision,
@@ -1570,7 +1582,7 @@ async fn project_transfer_checks_revisions_keeps_bindings_and_restores_saved_cop
         {"provider":"fixture","account_id":"collector","channel_id":"channel","capabilities":["chat.read"]},
         {"provider":"fixture","account_id":"sender","channel_id":"channel","capabilities":["chat.send"]}
     ]});
-    let update = json!({"workspace_id":origin.id,"revision":coordinator.host.runtime.saved_state().0,"rules":rules});
+    let update = json!({"workspace_id":origin.id,"project_id":origin.project_id,"revision":coordinator.host.runtime.saved_state().0,"rules":rules});
     let response = call(
         &coordinator_app,
         "PUT",
@@ -1673,7 +1685,7 @@ async fn project_transfer_checks_revisions_keeps_bindings_and_restores_saved_cop
         "PUT",
         project_transfer::RULES,
         Some(&member_owner),
-        json!({"workspace_id":origin.id,"revision":initial_target_revision,"rules":rules}),
+        json!({"workspace_id":origin.id,"project_id":origin.project_id,"revision":initial_target_revision,"rules":rules}),
         None,
     )
     .await;
@@ -1855,7 +1867,7 @@ async fn project_transfer_checks_revisions_keeps_bindings_and_restores_saved_cop
         )
         .unwrap();
     let member_app = member.protect(member.routes());
-    let rollback = json!({"workspace_id":origin.id,"copy_revision":updated.revision,"target_revision":initial_target_revision});
+    let rollback = json!({"workspace_id":origin.id,"project_id":origin.project_id,"copy_revision":updated.revision,"target_revision":initial_target_revision});
     let response = call(
         &member_app,
         "POST",
@@ -1938,7 +1950,7 @@ async fn project_transfer_checks_revisions_keeps_bindings_and_restores_saved_cop
     let revoked = SharedExecutorRules::Restricted { grants: Vec::new() };
     let response = call(
         &coordinator_app, "PUT", project_transfer::RULES, Some(&coordinator_owner),
-        json!({"workspace_id":origin.id,"revision":coordinator.host.runtime.saved_state().0,"rules":revoked}), None,
+        json!({"workspace_id":origin.id,"project_id":origin.project_id,"revision":coordinator.host.runtime.saved_state().0,"rules":revoked}), None,
     ).await;
     assert_eq!(response.status(), StatusCode::OK);
     server_membership::refresh(&member).await;
@@ -2001,9 +2013,10 @@ async fn project_transfer_checks_revisions_keeps_bindings_and_restores_saved_cop
     assert_eq!(disk_revision, initial_target_revision);
     assert_eq!(disk_workspace.unwrap().executor_rules, revoked);
     let plan_path = format!(
-        "{}?workspace_id={}&copy_revision={}&target_revision={}",
+        "{}?workspace_id={}&project_id={}&copy_revision={}&target_revision={}",
         project_transfer::BINDINGS,
         origin.id,
+        origin.project_id,
         restored.revision,
         initial_target_revision
     );
@@ -2038,7 +2051,7 @@ async fn project_transfer_checks_revisions_keeps_bindings_and_restores_saved_cop
         [2, 3, 4]
     );
 
-    let mut apply = json!({"workspace_id":origin.id,"copy_revision":restored.revision,"target_revision":initial_target_revision});
+    let mut apply = json!({"workspace_id":origin.id,"project_id":origin.project_id,"copy_revision":restored.revision,"target_revision":initial_target_revision});
     for invalid in [
         json!([]),
         json!([{"source_id":1,"local_source_id":1}]),
@@ -2224,8 +2237,14 @@ async fn team_chat_keeps_identity_permissions_and_deduplication_across_servers()
     )
     .await;
     let path = "/api/project-team-chat";
-    let query = format!("/api/project-events?workspace_id={}", workspace.id);
-    let team = format!("{query}&kind=team_chat");
+    let query = format!(
+        "/api/project-events?workspace_id={}&project_id={}",
+        workspace.id, workspace.project_id
+    );
+    let team = format!(
+        "/api/project-events?workspace_id={}&kind=team_chat",
+        workspace.id
+    );
     let message =
         json!({"workspace_id":workspace.id, "id":"team-request", "text":"Ready to go live."});
 
@@ -2524,8 +2543,12 @@ async fn project_history_keeps_relay_stops_in_the_originating_workspace() {
     assert_eq!(start().await.status(), StatusCode::OK);
     assert_eq!(start().await.status(), StatusCode::CONFLICT);
 
-    let other = Workspace { edit_revision: runtime.saved_state().0, ..Default::default() };
-    let other_id = other.id.clone();
+    let other = Workspace {
+        id: origin.id.clone(),
+        edit_revision: runtime.saved_state().0,
+        ..Default::default()
+    };
+    let other_id = other.target();
     runtime.install(other, false).await.unwrap();
     let route = format!("/api/relay/rtmp/{port}");
     for _ in 0..2 {
@@ -2536,8 +2559,11 @@ async fn project_history_keeps_relay_stops_in_the_originating_workspace() {
     }
 
     project_events::flush(&access).await;
-    let history = async |workspace_id: String| {
-        let path = format!("/api/project-events?workspace_id={workspace_id}&kind=relay_route");
+    let history = async |target: acheflow_media_api::server_workspace::ProjectTarget| {
+        let path = format!(
+            "/api/project-events?workspace_id={}&project_id={}&kind=relay_route",
+            target.workspace_id, target.project_id
+        );
         let response = call(&app, "GET", &path, Some(&owner), json!(null), None).await;
         assert_eq!(response.status(), StatusCode::OK);
         value(response).await
@@ -2546,8 +2572,15 @@ async fn project_history_keeps_relay_stops_in_the_originating_workspace() {
     assert!(other_history.records.is_empty());
 
     origin.edit_revision = runtime.saved_state().0;
-    let origin_id = origin.id.clone();
-    assert_eq!(access.registry.staged_project_events(&origin_id, &access.server_id()).unwrap().len(), 2);
+    let origin_id = origin.target();
+    assert_eq!(
+        access
+            .registry
+            .staged_project_events(&origin.id, &origin.project_id, &access.server_id())
+            .unwrap()
+            .len(),
+        2
+    );
     runtime.install(origin, false).await.unwrap();
     assert_eq!(start().await.status(), StatusCode::OK);
     assert_eq!(call(&app, "DELETE", "/api/relay", Some(&owner), json!(null), None).await.status(), StatusCode::OK);
@@ -2588,24 +2621,45 @@ async fn project_history_records_real_live_format_transitions_once() {
     workspace.resize_base(Orientation::Horizontal, Resolution { width: 160, height: 90 });
     workspace.resize_base(Orientation::Vertical, Resolution { width: 90, height: 160 });
     let workspace_id = workspace.id.clone();
+    let project_id = workspace.project_id.clone();
     runtime.install(workspace, false).await.unwrap();
 
-    let start = || call(&app, "POST", "/api/live/format/start", Some(&owner), json!({
-        "workspace_id":workspace_id, "expected_revision":runtime.saved_state().0,
-        "scenes":[horizontal, vertical], "preview_only":true,
-    }), None);
+    let start = || {
+        call(
+            &app,
+            "POST",
+            "/api/live/format/start",
+            Some(&owner),
+            json!({
+                "workspace_id":workspace_id, "project_id":project_id, "expected_revision":runtime.saved_state().0,
+                "scenes":[horizontal, vertical], "preview_only":true,
+            }),
+            None,
+        )
+    };
     assert_eq!(start().await.status(), StatusCode::OK);
     assert_eq!(start().await.status(), StatusCode::CONFLICT);
-    let stop_vertical = || call(&app, "POST", "/api/live/format/stop", Some(&owner), json!({
-        "workspace_id":workspace_id, "orientation":"vertical",
-    }), None);
+    let stop_vertical = || {
+        call(
+            &app,
+            "POST",
+            "/api/live/format/stop",
+            Some(&owner),
+            json!({
+                "workspace_id":workspace_id, "project_id":project_id, "orientation":"vertical",
+            }),
+            None,
+        )
+    };
     assert_eq!(stop_vertical().await.status(), StatusCode::OK);
     assert_eq!(stop_vertical().await.status(), StatusCode::OK);
     runtime.stop().await;
     runtime.stop().await;
 
     project_events::flush(&access).await;
-    let path = format!("/api/project-events?workspace_id={workspace_id}&kind=live_format");
+    let path = format!(
+        "/api/project-events?workspace_id={workspace_id}&project_id={project_id}&kind=live_format"
+    );
     let response = call(&app, "GET", &path, Some(&owner), json!(null), None).await;
     assert_eq!(response.status(), StatusCode::OK);
     let page: EventPage = serde_json::from_value(value(response).await).unwrap();
@@ -2761,6 +2815,7 @@ async fn project_history_keeps_guest_donations_and_interaction_outcomes_without_
     )
     .await;
     let trigger = ControlRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         request_id: format!("{}:archive", now()),
         expected_revision: member_host.snapshot(0, 1).revision,
@@ -2826,17 +2881,32 @@ async fn project_history_keeps_guest_donations_and_interaction_outcomes_without_
     let mut coordinator_effects = coordinator_host.events.subscribe();
     server_membership::refresh(&member).await;
     let network = coordinator.server_id();
-    let pending = member.registry.staged_project_events(&workspace.id, &network).unwrap();
+    let pending = member
+        .registry
+        .staged_project_events(&workspace.id, &workspace.project_id, &network)
+        .unwrap();
     assert!(!pending.is_empty());
     project_events::flush(&member).await;
     assert_eq!(attempts.load(Ordering::Acquire), 1);
-    let unacknowledged = member.registry.staged_project_events(&workspace.id, &network).unwrap();
+    let unacknowledged = member
+        .registry
+        .staged_project_events(&workspace.id, &workspace.project_id, &network)
+        .unwrap();
     assert_eq!(unacknowledged.len(), pending.len());
     assert!(pending.iter().zip(&unacknowledged).all(|(before, after)| before.ticket == after.ticket));
     project_events::flush(&member).await;
     assert_eq!(attempts.load(Ordering::Acquire), 2);
-    assert!(member.registry.staged_project_events(&workspace.id, &network).unwrap().is_empty());
-    let path = format!("/api/project-events?workspace_id={}", workspace.id);
+    assert!(
+        member
+            .registry
+            .staged_project_events(&workspace.id, &workspace.project_id, &network)
+            .unwrap()
+            .is_empty()
+    );
+    let path = format!(
+        "/api/project-events?workspace_id={}&project_id={}",
+        workspace.id, workspace.project_id
+    );
     assert_eq!(
         call(
             &member_app,
@@ -2929,8 +2999,9 @@ async fn project_history_keeps_guest_donations_and_interaction_outcomes_without_
         .registry
         .project_events(
             Some(&peer),
-            Some(&workspace.id),
+            Some(&workspace),
             EventQuery {
+                project_id: Some(workspace.project_id.clone()),
                 workspace_id: workspace.id.clone(),
                 kind: Some(EventKind::Donation),
                 after: None,
@@ -2964,8 +3035,9 @@ async fn project_history_keeps_guest_donations_and_interaction_outcomes_without_
         .registry
         .project_events(
             Some(&peer),
-            Some(&workspace.id),
+            Some(&workspace),
             EventQuery {
+                project_id: Some(workspace.project_id.clone()),
                 workspace_id: workspace.id.clone(),
                 kind: Some(EventKind::Poll),
                 after: None,
@@ -3748,7 +3820,7 @@ async fn server_membership_recovers_lost_join_reply_and_syncs_independent_server
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::net::TcpListener;
 
-    let (_coordinator_dir, _coordinator, coordinator_app, coordinator_owner) = fixture();
+    let (_coordinator_dir, coordinator, coordinator_app, coordinator_owner) = fixture();
     let (peer_dir, peer, peer_app, peer_owner) = fixture();
     let admin_invitation = value(
         call(
@@ -3771,16 +3843,21 @@ async fn server_membership_recovers_lost_join_reply_and_syncs_independent_server
         callback_proxy_url: "https://private-workspace-fixture.example".into(),
         ..Default::default()
     };
-    for (app, owner, workspace) in [
-        (&peer_app, &peer_owner, &local_project),
-        (&coordinator_app, &coordinator_owner, &shared_project),
+    for (app, owner, workspace, access) in [
+        (&peer_app, &peer_owner, &local_project, &peer),
+        (
+            &coordinator_app,
+            &coordinator_owner,
+            &shared_project,
+            &coordinator,
+        ),
     ] {
         let response = call(
             app,
             "POST",
             "/api/workspace/import",
             Some(owner),
-            json!({"expected_revision":0, "workspace":workspace}),
+            json!({"expected_revision":0, "expected_project":access.host.runtime.saved_state().1.as_ref().map(|w| w.target()), "workspace":workspace}),
             None,
         )
         .await;
@@ -3938,7 +4015,7 @@ async fn server_membership_recovers_lost_join_reply_and_syncs_independent_server
         .post(&workspace_url)
         .bearer_auth(&coordinator_owner)
         .header("x-acheflow-request", "1")
-        .json(&json!({"expected_revision":1,"workspace":shared_project}))
+        .json(&json!({"expected_revision":1,"expected_project":shared_project.target(),"workspace":shared_project}))
         .send()
         .await
         .unwrap()
@@ -4362,6 +4439,7 @@ async fn sending_with_a_server_integration_requires_its_own_chat_permission() {
     let command = |action| {
         serde_json::to_value(ControlRequest {
             request_id: format!("{}:test", now()),
+            project_id: Default::default(),
             workspace_id: "fixture".into(),
             expected_revision: 0,
             action,
@@ -4426,6 +4504,7 @@ async fn extension_panel_actions_also_require_server_chat_permission() {
             device.token.as_deref(),
             serde_json::to_value(ControlRequest {
                 request_id: format!("{}:test", now()),
+                project_id: Default::default(),
                 workspace_id: "fixture".into(),
                 expected_revision: 0,
                 action: ControlAction::ExtensionEvent {
@@ -4460,6 +4539,7 @@ async fn a_command_waiting_for_the_host_lock_loses_access_on_revocation() {
         device.token.as_deref(),
         serde_json::to_value(ControlRequest {
             request_id: format!("{}:test", now()),
+            project_id: Default::default(),
             workspace_id: "fixture".into(),
             expected_revision: 0,
             action: ControlAction::SetCallbackProxy {
@@ -4488,7 +4568,7 @@ async fn source_preview_requires_media_control_permission() {
     let (_directory, access, app, owner) = fixture();
     let mut workspace = acheflow_media_api::workspace::Workspace::default();
     workspace.add_source();
-    let request = serde_json::json!({"workspace_id": workspace.id, "source_id": 1});
+    let request = serde_json::json!({"workspace_id": workspace.id, "project_id": workspace.project_id, "source_id": 1});
     let runtime = &access.host.runtime;
     runtime.install(workspace, false).await.unwrap();
     let viewer = paired(&app, &owner, &[P::StudioView]).await;
@@ -4540,6 +4620,7 @@ async fn saving_an_output_profile_returns_the_revision_acknowledgment() {
     .unwrap()
     .0;
     let request = OutputProfileRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id,
         expected_revision: status.edit_revision,
         target: OutputTarget {
@@ -4554,6 +4635,12 @@ async fn saving_an_output_profile_returns_the_revision_acknowledgment() {
     let body = serde_json::to_value(request).unwrap();
     let viewer = paired(&app, &owner, &[P::StudioView]).await;
     let route = "/api/live/output/profile";
+    assert_eq!(status.project_id, Some(workspace.project_id));
+    let mut stale = body.clone();
+    stale["project_id"] = serde_json::json!("b".repeat(64));
+    let rejected = call(&app, "POST", route, Some(&owner), stale, None).await;
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    assert_eq!(runtime.saved_state().0, status.edit_revision);
     let denied = call(
         &app,
         "POST",
@@ -4776,7 +4863,7 @@ async fn studio_and_chat_readers_get_only_their_granted_state_and_cannot_mutate(
 async fn command_permissions_are_enforced_before_execution_and_response_projection() {
     let (_directory, _access, app, owner) = fixture();
     let sender = paired(&app, &owner, &[P::ChatSend]).await;
-    let body = serde_json::json!({"workspace_id":"fixture","request_id":"fixture","expected_revision":0,"action":{"type":"send_chat","targets":[],"text":"fixture"}});
+    let body = serde_json::json!({"workspace_id":"fixture","project_id":"a".repeat(64),"request_id":"fixture","expected_revision":0,"action":{"type":"send_chat","targets":[],"text":"fixture"}});
     let response = call(
         &app,
         "POST",
@@ -4787,7 +4874,7 @@ async fn command_permissions_are_enforced_before_execution_and_response_projecti
     )
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = serde_json::json!({"workspace_id":"fixture","request_id":"fixture","expected_revision":0,"action":{"type":"set_extension","id":"fixture","enabled":true}});
+    let body = serde_json::json!({"workspace_id":"fixture","project_id":"a".repeat(64),"request_id":"fixture","expected_revision":0,"action":{"type":"set_extension","id":"fixture","enabled":true}});
     assert_eq!(
         call(
             &app,
@@ -5027,7 +5114,8 @@ async fn executor_identity_is_device_bound_and_revocation_withdraws_its_registra
             .collect();
         saved.id.clone()
     };
-    let body = serde_json::json!({"workspace_id":workspace,"client_id":"studio-same","operation":{"type":"register","registration":{"version":1,"generation":1,"connections":[{"id":"fixture","provider":"executor-fixture","account_id":"bot","channel_id":"channel-a","capabilities":["chat.send"]}]}}});
+    let project_id = access.host.runtime.saved_state().1.unwrap().project_id;
+    let body = serde_json::json!({"workspace_id":workspace,"project_id":project_id,"client_id":"studio-same","operation":{"type":"register","registration":{"version":1,"generation":1,"connections":[{"id":"fixture","provider":"executor-fixture","account_id":"bot","channel_id":"channel-a","capabilities":["chat.send"]}]}}});
     assert_eq!(
         call(
             &app,
@@ -5095,15 +5183,19 @@ async fn executor_identity_is_device_bound_and_revocation_withdraws_its_registra
         expires_at_ms: issued_at + 10_000,
     }, issued_at).unwrap();
     let executor = |token, body| call(&app, "POST", "/api/control/executor", token, body, None);
-    let claim = executor(first.token.as_deref(), json!({
-        "workspace_id":workspace, "client_id":"studio-same",
-        "operation":{"type":"claim","generation":1,"limit":1}
-    })).await;
+    let claim = executor(
+        first.token.as_deref(),
+        json!({
+            "workspace_id":workspace, "project_id":project_id, "client_id":"studio-same",
+            "operation":{"type":"claim","generation":1,"limit":1}
+        }),
+    )
+    .await;
     assert_eq!(claim.status(), StatusCode::OK);
     let claims: Vec<ClaimedInstruction> = serde_json::from_value(value(claim).await).unwrap();
     assert_eq!(claims.len(), 1);
     let report = json!({
-        "workspace_id":workspace, "client_id":"studio-same",
+        "workspace_id":workspace, "project_id":project_id, "client_id":"studio-same",
         "operation":{"type":"report","generation":1,"receipt":{
             "instruction_id":instruction_id, "lease":claims[0].lease, "outcome":"unknown",
             "external_id":"private-receipt-fixture"
@@ -5114,18 +5206,37 @@ async fn executor_identity_is_device_bound_and_revocation_withdraws_its_registra
     let mut foreign = report.clone();
     foreign["workspace_id"] = json!("foreign-workspace");
     assert_eq!(executor(first.token.as_deref(), foreign).await.status(), StatusCode::CONFLICT);
+    let mut other_project = report.clone();
+    other_project["project_id"] = json!(acheflow_media_api::server_workspace::ProjectId::new());
+    assert_eq!(
+        executor(first.token.as_deref(), other_project)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
     let mut wrong_lease = report.clone();
     wrong_lease["operation"]["receipt"]["lease"] = json!(claims[0].lease + 1);
     assert_eq!(executor(first.token.as_deref(), wrong_lease).await.status(), StatusCode::FORBIDDEN);
     let network = access.server_id();
-    assert!(access.registry.staged_project_events(&workspace, &network).unwrap().is_empty());
+    assert!(
+        access
+            .registry
+            .staged_project_events(&workspace, &project_id, &network)
+            .unwrap()
+            .is_empty()
+    );
     for _ in 0..2 {
         assert_eq!(executor(first.token.as_deref(), report.clone()).await.status(), StatusCode::OK);
     }
-    let staged = access.registry.staged_project_events(&workspace, &network).unwrap();
+    let staged = access
+        .registry
+        .staged_project_events(&workspace, &project_id, &network)
+        .unwrap();
     assert_eq!(staged.len(), 1);
     project_events::flush(&access).await;
-    let path = format!("/api/project-events?workspace_id={workspace}&kind=client_execution");
+    let path = format!(
+        "/api/project-events?workspace_id={workspace}&project_id={project_id}&kind=client_execution"
+    );
     let result = call(&app, "GET", &path, Some(&owner), json!(null), None).await;
     assert_eq!(result.status(), StatusCode::OK);
     let document = value(result).await;
@@ -5178,7 +5289,7 @@ async fn a_slow_request_cannot_retain_authority_after_device_revocation() {
     let body = Body::from_stream(futures_util::stream::once(async move {
         body_polled.notify_one();
         receive.await.unwrap();
-        Ok::<_,std::io::Error>(axum::body::Bytes::from(serde_json::json!({"workspace_id":"fixture","request_id":"fixture","expected_revision":0,"action":{"type":"send_chat","targets":[],"text":"fixture"}}).to_string()))
+        Ok::<_,std::io::Error>(axum::body::Bytes::from(serde_json::json!({"workspace_id":"fixture","project_id":"a".repeat(64),"request_id":"fixture","expected_revision":0,"action":{"type":"send_chat","targets":[],"text":"fixture"}}).to_string()))
     }));
     let request = HttpRequest::builder()
         .method("POST")
@@ -5240,8 +5351,7 @@ async fn saved_configuration_is_private_and_import_requires_all_apply_rights() {
             enabled: false,
             audio: Default::default(),
         });
-    let body =
-        serde_json::json!({"expected_revision":0,"workspace":workspace.server_configuration()});
+    let body = serde_json::json!({"expected_revision":0,"expected_project":_access.host.runtime.saved_state().1.as_ref().map(|w| w.target()),"workspace":workspace.server_configuration()});
     let denied = call(
         &app,
         "POST",
@@ -5265,6 +5375,52 @@ async fn saved_configuration_is_private_and_import_requires_all_apply_rights() {
     let saved = value(response).await;
     assert_eq!(saved["workspace"]["id"], workspace.id);
     assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        saved["summary"]["project_id"],
+        workspace.project_id.as_str()
+    );
+    let mut other = workspace.clone();
+    other.project_id = Default::default();
+    for (selected, status) in [(&workspace, StatusCode::OK), (&other, StatusCode::CONFLICT)] {
+        let path = format!(
+            "/api/workspace?workspace_id={}&project_id={}",
+            selected.id, selected.project_id
+        );
+        let response = call(
+            &app,
+            "GET",
+            &path,
+            Some(&owner),
+            serde_json::Value::Null,
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), status);
+    }
+    let wrong = serde_json::json!({"expected_revision":1,"expected_project":other.target(),"workspace":other});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/workspace/import",
+            Some(&owner),
+            wrong,
+            None
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert!(
+        _access
+            .host
+            .runtime
+            .saved_state()
+            .1
+            .unwrap()
+            .same_project(&workspace)
+    );
+
     let response = call(
         &app,
         "GET",

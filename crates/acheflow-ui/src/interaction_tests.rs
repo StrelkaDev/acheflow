@@ -26,6 +26,7 @@ fn app() -> Element {
         project,
         state: use_signal(move || {
             Some(ControlSnapshot {
+                project_id: Some(project.peek().project_id.clone()),
                 workspace_id: Some(project.peek().id.clone()),
                 channels: if initially_empty {
                     vec![]
@@ -127,6 +128,7 @@ async fn relay_docks_the_workspace_chat_and_preserves_read_only_access() {
     );
     let mut live = harness.live.get().unwrap();
     live.status.set(Some(acheflow_media_api::live::LiveStatus {
+        project_id: Some(live.project.peek().project_id.clone()),
         workspace_id: Some(live.project.peek().id.clone()),
         relay_active: true,
         ..Default::default()
@@ -239,6 +241,7 @@ async fn relay_tabs_reuse_chat_and_interactive_without_resetting_the_pages() {
 
     let mut live = harness.live.get().unwrap();
     live.status.set(Some(acheflow_media_api::live::LiveStatus {
+        project_id: Some(live.project.peek().project_id.clone()),
         workspace_id: Some(live.project.peek().id.clone()),
         relay_active: true,
         ..Default::default()

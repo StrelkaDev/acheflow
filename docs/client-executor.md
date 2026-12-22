@@ -152,13 +152,15 @@ using `ACHEFLOW_MCP_EXECUTORS`, a JSON array with distinct generated tokens:
   {
     "id": "desktop-main",
     "workspace_id": "YOUR_WORKSPACE_ID",
+    "project_id": "YOUR_64_CHARACTER_PROJECT_ID",
     "token": "YOUR_DISTINCT_GENERATED_ACHEFLOW_TRANSPORT_TOKEN"
   }
 ]
 ```
 
 The executor connects to `http://127.0.0.1:21296/mcp/executor/desktop-main` with its
-own Bearer credential. The endpoint pins actor and workspace on the server; those
+own Bearer credential. Copy the workspace and project IDs from the active server state. The endpoint
+pins the actor, workspace and project on the server. Those
 fields cannot be supplied in executor operation bodies. An executor cannot call
 operator/read tools or use another executor's token. No platform tokens appear in
 this configuration. Treat executors granted access to a workspace as trusted event

@@ -52,6 +52,7 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
         (
             p.id.clone(),
             p.server_url.clone(),
+            p.project_id.clone(),
             crate::server_access::identity(),
         )
     });
@@ -80,7 +81,7 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
                     if identity() != owner {
                         return;
                     }
-                    if !client.response_current(generation, &workspace, &owner.2)
+                    if !client.response_current(generation, &workspace, &owner.3)
                         || *client.busy.peek()
                     {
                         continue;
@@ -101,7 +102,9 @@ pub fn use_control_client(project: Signal<Workspace>) -> ControlClient {
                 }
                 // Platform chats can remain active while the media stream is stopped.
                 let active = client.state.peek().as_ref().is_some_and(|s| {
-                    s.workspace_id.as_deref() == Some(owner.0.as_str()) && !s.channels.is_empty()
+                    s.workspace_id.as_deref() == Some(owner.0.as_str())
+                        && s.project_id.as_ref() == Some(&owner.2)
+                        && !s.channels.is_empty()
                 });
                 crate::scene_preview::pause(crate::live_client::polling_delay(
                     active, failures, 1000,
@@ -120,7 +123,7 @@ impl ControlClient {
         identity: &Option<String>,
     ) -> bool {
         generation == *self.request_generation.peek()
-            && self.project.peek().id == workspace.id
+            && self.project.peek().same_project(workspace)
             && self.project.peek().server_url == workspace.server_url
             && crate::server_access::identity() == *identity
     }
@@ -133,13 +136,13 @@ impl ControlClient {
             self.state.set(Some(snapshot));
             return;
         }
-        let previous = self
-            .state
-            .peek()
-            .clone()
-            .filter(|old| old.workspace_id == snapshot.workspace_id);
+        let previous = self.state.peek().clone().filter(|old| {
+            old.workspace_id == snapshot.workspace_id && old.project_id == snapshot.project_id
+        });
         let owner = self.project.peek().id.clone();
-        if snapshot.workspace_id.as_deref() == Some(owner.as_str()) {
+        if snapshot.workspace_id.as_deref() == Some(owner.as_str())
+            && snapshot.project_id.as_ref() == Some(&self.project.peek().project_id)
+        {
             let mut workspace = self.project.write();
             let had_conflict = *self.sync_conflict.peek();
             let mut conflict = had_conflict;
@@ -185,12 +188,10 @@ impl ControlClient {
             sync.resolve(use_server);
             return;
         }
-        let Some(snapshot) = self
-            .state
-            .peek()
-            .clone()
-            .filter(|s| s.workspace_id.as_deref() == Some(self.project.peek().id.as_str()))
-        else {
+        let Some(snapshot) = self.state.peek().clone().filter(|s| {
+            s.workspace_id.as_deref() == Some(self.project.peek().id.as_str())
+                && s.project_id.as_ref() == Some(&self.project.peek().project_id)
+        }) else {
             return;
         };
         if !*self.sync_conflict.peek() {
@@ -206,7 +207,7 @@ impl ControlClient {
         self.busy.set(true);
         spawn(async move {
             let result = crate::server_workspace::fetch(&owner).await;
-            if self.project.peek().id != owner.id
+            if !self.project.peek().same_project(&owner)
                 || self.project.peek().server_url != owner.server_url
             {
                 self.busy.set(false);
@@ -214,7 +215,7 @@ impl ControlClient {
             }
             match result {
                 Ok(state) => {
-                    if let Some(mut remote) = state.workspace.filter(|w| w.id == owner.id) {
+                    if let Some(mut remote) = state.workspace.filter(|w| w.same_project(&owner)) {
                         remote.server_url = owner.server_url;
                         remote.client_extensions = self.project.peek().client_extensions.clone();
                         self.project.set(remote);
@@ -232,12 +233,10 @@ impl ControlClient {
 
     pub fn set_extension(mut self, id: String, enabled: bool) {
         self.extension_errors.write().remove(&id);
-        if self
-            .state
-            .peek()
-            .as_ref()
-            .is_some_and(|s| s.workspace_id.as_deref() == Some(self.project.peek().id.as_str()))
-        {
+        if self.state.peek().as_ref().is_some_and(|s| {
+            s.workspace_id.as_deref() == Some(self.project.peek().id.as_str())
+                && s.project_id.as_ref() == Some(&self.project.peek().project_id)
+        }) {
             self.command(ControlAction::SetExtension {
                 id,
                 enabled,
@@ -293,12 +292,10 @@ impl ControlClient {
         };
         self.command_error(extension.as_deref(), None);
         let workspace = self.project.peek().clone();
-        let Some(state) = self
-            .state
-            .peek()
-            .clone()
-            .filter(|s| s.workspace_id.as_deref() == Some(workspace.id.as_str()))
-        else {
+        let Some(state) = self.state.peek().clone().filter(|s| {
+            s.workspace_id.as_deref() == Some(workspace.id.as_str())
+                && s.project_id.as_ref() == Some(&workspace.project_id)
+        }) else {
             self.command_error(
                 extension.as_deref(),
                 Some("Apply the workspace to its server first.".into()),
@@ -306,6 +303,7 @@ impl ControlClient {
             return;
         };
         let request = ControlRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             request_id: format!("{}:{}", timestamp(), crate::project::new_token()),
             expected_revision: state.revision,

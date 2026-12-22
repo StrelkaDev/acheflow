@@ -22,6 +22,7 @@ mod chat_assignment;
 #[derive(Clone, PartialEq)]
 struct Spec {
     workspace: String,
+    project_id: acheflow_media_api::server_workspace::ProjectId,
     binding: ServerIntegration,
     policy: Option<BTreeSet<Capability>>,
 }
@@ -161,8 +162,9 @@ impl Manager {
                 let installed = catalog.installed.get(id);
                 let binding = workspace.and_then(|w| w.server_integrations.get(id));
                 let entry = states.get(id).filter(|e| {
-                    workspace.is_some_and(|w| w.id == e.spec.workspace)
-                        && binding == Some(&e.spec.binding)
+                    workspace.is_some_and(|w| {
+                        w.id == e.spec.workspace && w.project_id == e.spec.project_id
+                    }) && binding == Some(&e.spec.binding)
                 });
                 let missing = installed.is_none() && binding.is_some_and(|b| b.enabled);
                 ServerProviderStatus {
@@ -261,6 +263,7 @@ impl Manager {
                     id.clone(),
                     Spec {
                         workspace: workspace.id.clone(),
+                        project_id: workspace.project_id.clone(),
                         binding: b.clone(),
                         policy,
                     },
@@ -491,6 +494,7 @@ async fn worker(
             provider: provider.clone(),
             actor: ExecutorCredential {
                 id: actor.clone(),
+                project_id: spec.project_id.clone(),
                 workspace_id: spec.workspace.clone(),
                 token: String::new(),
             },

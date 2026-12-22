@@ -62,6 +62,7 @@ pub struct StartRequest {
 #[serde(deny_unknown_fields)]
 pub struct StartSavedRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub expected_revision: u64,
     pub scenes: [Option<u32>; 2],
     pub preview_only: bool,
@@ -77,6 +78,9 @@ impl StartSavedRequest {
     }
 
     pub fn apply(&self, workspace: &mut Workspace) -> Result<(), String> {
+        if self.workspace_id != workspace.id || self.project_id != workspace.project_id {
+            return Err("conflict: The active project changed.".into());
+        }
         for (orientation, scene_id) in self.programs() {
             set_program_scene(workspace, orientation, scene_id)?;
         }
@@ -88,6 +92,7 @@ impl StartSavedRequest {
 #[serde(deny_unknown_fields)]
 pub struct StopFormatRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub orientation: Orientation,
 }
 
@@ -110,6 +115,7 @@ pub enum OutputAction {
 #[serde(deny_unknown_fields)]
 pub struct ManageOutputsRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub action: OutputAction,
     #[serde(default)]
     pub output: Option<OutputTarget>,
@@ -118,12 +124,14 @@ pub struct ManageOutputsRequest {
 #[serde(deny_unknown_fields)]
 pub struct ControlRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourcePreviewRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub source_id: u32,
 }
 
@@ -131,6 +139,7 @@ pub struct SourcePreviewRequest {
 #[serde(deny_unknown_fields)]
 pub struct TakeSceneRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub expected_revision: u64,
     pub orientation: Orientation,
     pub scene_id: u32,
@@ -194,6 +203,7 @@ impl OutputProfile {
 #[serde(deny_unknown_fields)]
 pub struct OutputProfileRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub expected_revision: u64,
     pub target: OutputTarget,
     pub profile: OutputProfile,
@@ -206,6 +216,9 @@ pub struct OutputProfileAck {
 
 impl OutputProfileRequest {
     pub fn apply(&self, workspace: &mut Workspace) -> Result<(), String> {
+        if self.workspace_id != workspace.id || self.project_id != workspace.project_id {
+            return Err("conflict: The active project changed.".into());
+        }
         let output = workspace
             .stream_mut(self.target.orientation)
             .outputs
@@ -220,6 +233,7 @@ impl OutputProfileRequest {
 #[serde(deny_unknown_fields)]
 pub struct FormatSettingsRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub expected_revision: u64,
     pub orientation: Orientation,
     pub edit: FormatSettingsEdit,
@@ -253,6 +267,9 @@ pub struct FormatSettingsAck {
 
 impl FormatSettingsRequest {
     pub fn apply(&self, workspace: &mut Workspace) -> Result<(), String> {
+        if self.workspace_id != workspace.id || self.project_id != workspace.project_id {
+            return Err("conflict: The active project changed.".into());
+        }
         let outputs = &mut workspace.stream_mut(self.orientation).outputs;
         match &self.edit {
             FormatSettingsEdit::Canvas { base, fps } => {
@@ -364,6 +381,7 @@ pub enum SceneEdit {
 #[serde(deny_unknown_fields)]
 pub struct SceneSettingsRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub expected_revision: u64,
     pub scene_id: u32,
     pub edit: SceneEdit,
@@ -449,6 +467,7 @@ pub enum SourceEdit {
 #[serde(deny_unknown_fields)]
 pub struct SourceSettingsRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub expected_revision: u64,
     pub source_id: u32,
     pub edit: SourceEdit,
@@ -524,6 +543,9 @@ impl SourceEdit {
 
 impl TakeSceneRequest {
     pub fn apply(&self, workspace: &mut Workspace) -> Result<(), String> {
+        if self.workspace_id != workspace.id || self.project_id != workspace.project_id {
+            return Err("conflict: The active project changed.".into());
+        }
         set_program_scene(workspace, self.orientation, self.scene_id)
     }
 }
@@ -548,6 +570,7 @@ fn set_program_scene(
 #[serde(deny_unknown_fields)]
 pub struct RestartOutputRequest {
     pub workspace_id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub orientation: Orientation,
     pub index: usize,
 }
@@ -565,6 +588,7 @@ pub struct LiveStatus {
     #[serde(default)]
     pub edit_revision: u64,
     pub workspace_id: Option<String>,
+    pub project_id: Option<crate::server_workspace::ProjectId>,
     pub rtmp_address: String,
     #[serde(default)]
     pub rtmp_tls: bool,
@@ -579,6 +603,7 @@ pub const LIVE_AUDIO_BITRATE_KBPS: u32 = 128;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaTelemetry {
     pub workspace_id: Option<String>,
+    pub project_id: Option<crate::server_workspace::ProjectId>,
     pub edit_revision: u64,
     pub meters: Vec<MeterReading>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

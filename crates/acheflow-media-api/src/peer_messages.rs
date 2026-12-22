@@ -82,6 +82,7 @@ pub struct PeerReceipt {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectPayload {
+    pub project_id: Option<crate::server_workspace::ProjectId>,
     pub source: String,
     pub event: ProjectEvent,
 }
@@ -104,6 +105,7 @@ pub struct ChatDelivery {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerSubscription {
+    pub project_id: Option<crate::server_workspace::ProjectId>,
     pub version: u16,
     pub workspace_id: String,
     pub topics: Vec<String>,
@@ -115,11 +117,13 @@ pub struct PeerSubscription {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerCursor {
+    pub project_id: Option<crate::server_workspace::ProjectId>,
     pub coordinator_id: String,
     pub workspace_id: String,
     pub topics: Vec<String>,
     pub chat: SharedChatCursor,
     pub project_after: u64,
+    pub team_after: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -140,6 +144,7 @@ pub struct PeerSubscriptionPage {
     pub more: bool,
     pub chat_gap: bool,
     pub project_gap: bool,
+    pub team_gap: bool,
 }
 
 impl PeerMessage {
@@ -150,6 +155,7 @@ impl PeerMessage {
             topic: topic.into(),
             occurred_at_ms: input.occurred_at_ms,
             payload: serde_json::to_value(ProjectPayload {
+                project_id: input.project_id.clone(),
                 source: input.source.clone(),
                 event: input.event.clone(),
             })?,

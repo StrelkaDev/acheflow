@@ -285,6 +285,7 @@ fn queue_as(
         error: None,
     };
     let request = ControlRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         request_id,
         expected_revision: revision,

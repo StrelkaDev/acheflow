@@ -358,15 +358,18 @@ async fn fetch(
 ) -> Result<FeedPage, Error> {
     let topics = CHAT_TOPICS.map(str::to_owned).to_vec();
     let request = PeerSubscription {
+        project_id: None,
         version: PROTOCOL_VERSION,
         workspace_id: workspace.into(),
         topics: topics.clone(),
         cursor: cursor.epoch.as_ref().map(|_| PeerCursor {
+            project_id: None,
             coordinator_id: remote.coordinator_id.into(),
             workspace_id: workspace.into(),
             topics,
             chat: cursor.clone(),
             project_after: 0,
+            team_after: 0,
         }),
     };
     let response = access
@@ -414,6 +417,7 @@ async fn fetch(
     }
     let page: PeerSubscriptionPage = read_limited_reply(response, WIRE_BYTES).await?;
     if page.cursor.coordinator_id != remote.coordinator_id
+        || page.cursor.project_id.is_some()
         || page.cursor.workspace_id != workspace
         || page.cursor.topics != request.topics
     {

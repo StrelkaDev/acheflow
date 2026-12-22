@@ -300,6 +300,7 @@ async fn first_snapshot_cannot_acknowledge_remote_settings_over_an_unsynced_loca
         .config
         .insert("application".into(), "localdraft".into());
     let snapshot = ControlSnapshot {
+        project_id: Some(client.project.read().project_id.clone()),
         workspace_id: Some(client.project.read().id.clone()),
         edit_revision: 2,
         revision: 2,
@@ -366,6 +367,7 @@ async fn resolving_settings_conflicts_is_explicit_and_does_not_send_an_apply() {
         .config
         .insert("application".into(), "localdraft".into());
     let snapshot = ControlSnapshot {
+        project_id: Some(client.project.read().project_id.clone()),
         workspace_id: Some(client.project.read().id.clone()),
         edit_revision: 2,
         revision: 2,
@@ -424,7 +426,11 @@ async fn resolving_settings_conflicts_is_explicit_and_does_not_send_an_apply() {
         view: None,
         server_id: "fixture".into(),
         revision: 2,
-        summary: None,
+        summary: Some(acheflow_media_api::server_workspace::WorkspaceSummary {
+            id: remote.id.clone(),
+            name: remote.name.clone(),
+            project_id: remote.project_id.clone(),
+        }),
         workspace: Some(remote),
     };
     let app = axum::Router::new().route(
@@ -1411,6 +1417,7 @@ async fn unseen_media_edits_require_explicit_resolution_and_partial_snapshots_ca
     let mut remote = client.project.read().clone();
     remote.horizontal.fps = 25;
     let snapshot = ControlSnapshot {
+        project_id: Some(remote.project_id.clone()),
         workspace_id: Some(remote.id.clone()),
         revision: 2,
         edit_revision: 2,

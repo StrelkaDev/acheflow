@@ -643,12 +643,14 @@ async fn native_live_loop_publishes_real_guest_events_and_unregisters_when_cance
     use std::sync::{Arc, Mutex};
     #[derive(Clone)]
     struct Server {
+        project_id: acheflow_media_api::server_workspace::ProjectId,
         workspace: String,
         provider: String,
         events: Arc<Mutex<Vec<ExecutorRequest>>>,
     }
     async fn snapshot(State(state): State<Server>) -> Json<ControlSnapshot> {
         Json(ControlSnapshot {
+            project_id: Some(state.project_id),
             workspace_id: Some(state.workspace),
             client_capabilities: vec![CapabilityGrant {
                 provider: state.provider,
@@ -664,6 +666,7 @@ async fn native_live_loop_publishes_real_guest_events_and_unregisters_when_cance
         Json(request): Json<StudioExecutorRequest>,
     ) -> Json<Value> {
         assert_eq!(request.workspace_id, state.workspace);
+        assert_eq!(request.project_id, state.project_id);
         let value = match &request.operation {
             ExecutorRequest::Register { registration } => json!(ExecutorStatus {
                 client_id: request.client_id,
@@ -681,6 +684,7 @@ async fn native_live_loop_publishes_real_guest_events_and_unregisters_when_cance
         let mut fixture = Fixture::new(provider);
         let signals = fixture.signals();
         let server_state = Server {
+            project_id: signals.client.project.peek().project_id.clone(),
             workspace: signals.identity.peek().0.clone(),
             provider: provider.into(),
             events: Default::default(),

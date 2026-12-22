@@ -72,13 +72,19 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
             if text.trim().is_empty() || text.len() > 8192 {
                 return Err("invalid_argument: invalid chat text".into());
             }
-            let access = host.access().ok_or("unavailable: remote chat is unavailable")?;
-            let queued = access.queue_remote_chat(&request.workspace_id, acheflow_media_api::remote_chat::SendRequest {
-                request_id: request.request_id.clone(),
-                target: target.clone(),
-                sender: sender.clone(),
-                text: text.clone(),
-            })?;
+            let access = host
+                .access()
+                .ok_or("unavailable: remote chat is unavailable")?;
+            let queued = access.queue_remote_chat(
+                &request.workspace_id,
+                &request.project_id,
+                acheflow_media_api::remote_chat::SendRequest {
+                    request_id: request.request_id.clone(),
+                    target: target.clone(),
+                    sender: sender.clone(),
+                    text: text.clone(),
+                },
+            )?;
             if queued {
                 host.services.lock().unwrap().interaction.begin_send(
                     &request.request_id, text, std::slice::from_ref(target), crate::control::now_ms(),
@@ -195,7 +201,12 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                         crate::control::now_ms(),
                     )?;
                     if let Some(event) = event {
-                        host.record_project_event(&request.workspace_id, &channel.extension_id, event);
+                        host.record_project_event(
+                            &request.workspace_id,
+                            &request.project_id,
+                            &channel.extension_id,
+                            event,
+                        );
                     }
                 }
             }
@@ -246,14 +257,20 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                 .configure_interaction(origin, value)?;
         }
         ControlAction::TriggerInteraction { id } => {
-            if let Some(access) = host.access().filter(|access| access.workspace_command_routing(&request.workspace_id)) {
-                let executors = access.remote_interaction_executors(&request.workspace_id);
+            if let Some(access) = host
+                .access()
+                .filter(|access| access.workspace_command_routing(&request.workspace_id))
+            {
+                let executors =
+                    access.remote_interaction_executors(&request.workspace_id, &request.project_id);
                 let mut available = executors.iter().filter(|offer| offer.supports(id));
                 let target = available.next().ok_or("unavailable: no authorized interaction executor")?;
                 if available.next().is_some() {
                     return Err("conflict: choose an interaction executor".into());
                 }
-                access.queue_remote_interaction(&request.workspace_id,
+                access.queue_remote_interaction(
+                    &request.workspace_id,
+                    &request.project_id,
                     acheflow_media_api::remote_chat::InteractionRequest {
                         request_id: request.request_id.clone(),
                         interaction_id: id.clone(),
@@ -265,8 +282,12 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
             }
         }
         ControlAction::TriggerInteractionOn { id, executor } => {
-            let access = host.access().ok_or("unavailable: workspace interaction routing is unavailable")?;
-            access.queue_remote_interaction(&request.workspace_id,
+            let access = host
+                .access()
+                .ok_or("unavailable: workspace interaction routing is unavailable")?;
+            access.queue_remote_interaction(
+                &request.workspace_id,
+                &request.project_id,
                 acheflow_media_api::remote_chat::InteractionRequest {
                     request_id: request.request_id.clone(),
                     interaction_id: id.clone(),

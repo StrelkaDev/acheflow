@@ -834,6 +834,7 @@ mod studio_selection_tests {
         };
         let mut status = LiveStatus {
             stop_output_supported: true,
+            project_id: Some(workspace.project_id.clone()),
             workspace_id: Some(workspace.id.clone()),
             formats: vec![FormatStatus {
                 applied_scene: Some(AppliedScene {

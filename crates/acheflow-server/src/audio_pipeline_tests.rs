@@ -255,6 +255,7 @@ async fn real_scene_mixer_multitrack_sources_and_live_destination_routes() {
         let Json(ack) = live::edit_mixer(
             State(runtime.clone()),
             Json(MixerRequest {
+                project_id: w.project_id.clone(),
                 workspace_id: w.id.clone(),
                 expected_revision: runtime.saved_state().0,
                 edits: vec![MixerEdit::Bus {
@@ -317,6 +318,7 @@ async fn real_scene_mixer_multitrack_sources_and_live_destination_routes() {
         .unwrap();
     let revision = runtime.saved_state().0;
     let take = |orientation, scene_id, expected_revision| TakeSceneRequest {
+        project_id: w.project_id.clone(),
         workspace_id: w.id.clone(),
         orientation,
         scene_id,

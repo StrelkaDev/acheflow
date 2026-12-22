@@ -237,7 +237,7 @@ async fn failed_workspace_save_removes_only_the_new_slot() {
     let path = dir.path().with_extension("workspace.json");
     let disk =
         crate::workspace_store::Store::open(path.clone(), &access.registry.server_id()).unwrap();
-    disk.save(workspace.edit_revision, Some(&workspace))
+    disk.save(workspace.edit_revision, Some(&workspace), None)
         .unwrap();
     access.host.runtime.attach_store(disk).unwrap();
     let _ = complete(

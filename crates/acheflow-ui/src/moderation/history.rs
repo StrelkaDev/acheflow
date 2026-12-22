@@ -116,11 +116,13 @@ fn Journal(
                 },
             ),
             workspace.id.clone(),
+            (kind != Some(EventKind::TeamChat)).then(|| workspace.project_id.clone()),
         )
     });
     use_resource(move || {
-        let (endpoint, workspace_id) = target();
+        let (endpoint, workspace_id, project_id) = target();
         let query = EventQuery {
+            project_id,
             workspace_id,
             kind,
             after: None,
@@ -137,7 +139,11 @@ fn Journal(
                         .send()
                         .await
                         .map_err(|_| "Cannot reach the server.")?;
-                    crate::server_access::decode::<EventPage>(response).await
+                    let page = crate::server_access::decode::<EventPage>(response).await?;
+                    if page.records.iter().any(|row| !query.accepts(&row.input)) {
+                        return Err("Invalid project event history.".into());
+                    }
+                    Ok::<_, String>(page)
                 }
                 .await;
                 if !coordinator_history

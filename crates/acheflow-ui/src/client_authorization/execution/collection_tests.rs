@@ -23,6 +23,7 @@ fn installation() -> acheflow_client::catalog::Installed {
 }
 fn snapshot() -> ControlSnapshot {
     ControlSnapshot {
+        project_id: Some("a".repeat(64).try_into().unwrap()),
         workspace_id: Some("workspace".into()),
         client_capabilities: vec![CapabilityGrant {
             provider: "alpha".into(),
@@ -40,6 +41,7 @@ fn app() -> Element {
     harness.personal.set(Some(personal));
     let project = use_signal(move || {
         let mut w = crate::project::Workspace {
+            project_id: "a".repeat(64).try_into().unwrap(),
             id: "workspace".into(),
             server_url: endpoint,
             ..Default::default()
@@ -55,6 +57,7 @@ fn app() -> Element {
     let mut live = crate::live_client::use_live_client(project);
     use_effect(move || {
         live.status.set(Some(LiveStatus {
+            project_id: Some("a".repeat(64).try_into().unwrap()),
             workspace_id: Some("workspace".into()),
             activated: true,
             ..Default::default()
@@ -153,6 +156,7 @@ async fn personal_mode_does_not_collect_and_studio_mode_connects_automatically()
                 "/api/live/status",
                 axum::routing::get(|| async {
                     axum::Json(LiveStatus {
+                        project_id: Some("a".repeat(64).try_into().unwrap()),
                         workspace_id: Some("workspace".into()),
                         activated: true,
                         ..Default::default()

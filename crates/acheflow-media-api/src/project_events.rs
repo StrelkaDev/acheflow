@@ -149,6 +149,8 @@ impl ProjectEvent {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventInput {
+    /// Team chat belongs to the whole workspace. All other events require a project.
+    pub project_id: Option<crate::server_workspace::ProjectId>,
     pub source: String,
     pub occurred_at_ms: u64,
     pub event: ProjectEvent,
@@ -174,11 +176,28 @@ pub struct EventBatch {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventQuery {
+    pub project_id: Option<crate::server_workspace::ProjectId>,
     pub workspace_id: String,
     pub kind: Option<EventKind>,
     /// Omit for the most recent page. For incremental reads, use the page cursor.
     pub after: Option<u64>,
     pub before: Option<u64>,
+}
+
+impl EventQuery {
+    pub fn accepts(&self, input: &EventInput) -> bool {
+        input.project_id == self.project_id
+            && self.kind.is_none_or(|kind| kind == input.event.kind())
+            && (input.event.kind() == EventKind::TeamChat) == self.project_id.is_none()
+    }
+
+    pub fn matches(&self, active: &crate::workspace::Workspace) -> bool {
+        self.workspace_id == active.id
+            && match self.kind {
+                Some(EventKind::TeamChat) => self.project_id.is_none(),
+                _ => self.project_id.as_ref() == Some(&active.project_id),
+            }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

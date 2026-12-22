@@ -16,6 +16,7 @@ pub(super) async fn get_rules(
     }
     Ok(Json(SavedExecutorRules {
         workspace_id: workspace.id,
+        project_id: workspace.project_id,
         revision,
         rules: workspace.executor_rules,
     }))
@@ -57,7 +58,9 @@ pub(super) async fn save_rules(
         let (revision, workspace) = access.host.runtime.saved_state();
         let workspace = workspace
             .filter(|workspace| {
-                workspace.id == request.workspace_id && revision == request.revision
+                workspace.id == request.workspace_id
+                    && request.project_id == workspace.project_id
+                    && revision == request.revision
             })
             .ok_or_else(conflict)?;
         if access.registry.workspace_group(&workspace.id).is_some() {

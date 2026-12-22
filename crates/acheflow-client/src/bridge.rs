@@ -16,7 +16,12 @@ pub const UNCONFIRMED_DELIVERY: &str =
 
 pub struct ExecutorConnection {
     service: Option<RunningService<RoleClient, ()>>,
-    studio: Option<(reqwest::Client, String, String, String)>,
+    studio: Option<(
+        reqwest::Client,
+        String,
+        acheflow_media_api::server_workspace::ProjectTarget,
+        String,
+    )>,
 }
 impl ExecutorConnection {
     pub async fn connect(endpoint: &str, transport_token: &str) -> Result<Self, String> {
@@ -45,7 +50,11 @@ impl ExecutorConnection {
         })
     }
     /// Uses the same trusted operator HTTP API as the Studio's control commands.
-    pub fn studio(endpoint: String, workspace: String, client_id: String) -> Result<Self, String> {
+    pub fn studio(
+        endpoint: String,
+        workspace: acheflow_media_api::server_workspace::ProjectTarget,
+        client_id: String,
+    ) -> Result<Self, String> {
         let url = url::Url::parse(&endpoint).map_err(|_| "invalid Studio endpoint")?;
         if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
@@ -66,7 +75,8 @@ impl ExecutorConnection {
                 .header("x-acheflow-request", "1")
                 .timeout(std::time::Duration::from_secs(10))
                 .json(&acheflow_media_api::control::StudioExecutorRequest {
-                    workspace_id: workspace.clone(),
+                    workspace_id: workspace.workspace_id.clone(),
+                    project_id: workspace.project_id.clone(),
                     client_id: client_id.clone(),
                     operation: request,
                 })

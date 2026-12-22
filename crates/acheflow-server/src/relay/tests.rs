@@ -498,6 +498,7 @@ async fn live_preview_and_relay_are_exclusive_in_both_start_orders() {
     let scene = workspace.add_scene(Orientation::Horizontal);
     workspace.set_active(Orientation::Horizontal, Some(scene));
     let workspace_id = workspace.id.clone();
+    let project_id = workspace.project_id.clone();
     let live = StartRequest {
         workspace,
         formats: vec![Orientation::Horizontal],
@@ -523,6 +524,7 @@ async fn live_preview_and_relay_are_exclusive_in_both_start_orders() {
     let stopped = crate::live::stop(
         State(runtime.clone()),
         Json(ControlRequest {
+            project_id: project_id.clone(),
             workspace_id: workspace_id.clone(),
         }),
     )
@@ -542,6 +544,7 @@ async fn live_preview_and_relay_are_exclusive_in_both_start_orders() {
         Err((StatusCode::CONFLICT, _))
     ));
     let saved = StartSavedRequest {
+        project_id: project_id.clone(),
         workspace_id,
         expected_revision: runtime.saved_state().0,
         scenes: [Some(scene), None],

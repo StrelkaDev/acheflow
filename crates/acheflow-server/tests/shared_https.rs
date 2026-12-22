@@ -428,6 +428,7 @@ async fn trusted_https_devices_share_read_only_collectors_with_independent_roles
     let state: WorkspaceState = owner
         .request(&server, Method::POST, "/api/workspace/import")
         .json(&ImportWorkspace {
+            expected_project: None,
             expected_revision: 0,
             workspace,
         })
@@ -536,7 +537,7 @@ async fn trusted_https_devices_share_read_only_collectors_with_independent_roles
         .json()
         .await
         .unwrap();
-    let command = json!({"workspace_id":workspace.id,"request_id":format!("{}:scene-fixture",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()),"expected_revision":snapshot.revision,"action":{"type":"set_scene","scene_id":scene,"spatial":SpatialScene::from_canvas(&workspace.horizontal.base)}});
+    let command = json!({"workspace_id":workspace.id,"project_id":workspace.project_id,"request_id":format!("{}:scene-fixture",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()),"expected_revision":snapshot.revision,"action":{"type":"set_scene","scene_id":scene,"spatial":SpatialScene::from_canvas(&workspace.horizontal.base)}});
     assert_eq!(
         viewer
             .request(&server, Method::POST, "/api/control/commands")

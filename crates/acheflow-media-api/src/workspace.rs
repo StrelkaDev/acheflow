@@ -1,6 +1,10 @@
 pub use crate::layer::{EffectKind, LayerEffect, SourceCrop};
 use std::fmt::Write as _;
 
+pub(crate) fn valid_workspace_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
 pub fn new_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("secure random source is unavailable");
@@ -327,8 +331,8 @@ impl<'de> Deserialize<'de> for ExtensionSettings {
 pub struct Workspace {
     #[serde(default)]
     pub edit_revision: u64,
-    #[serde(default = "new_token")]
     pub id: String,
+    pub project_id: crate::server_workspace::ProjectId,
     pub version: u32,
     pub name: String,
     /// HTTP(S) API base. Empty in legacy files: use the UI's startup default.
@@ -412,6 +416,7 @@ impl Default for Workspace {
         Self {
             edit_revision: 0,
             id: new_token(),
+            project_id: crate::server_workspace::ProjectId::new(),
             version: 1,
             name: "My workspace".into(),
             server_url: String::new(),
@@ -446,6 +451,17 @@ impl Default for Workspace {
     }
 }
 impl Workspace {
+    pub fn same_project(&self, other: &Self) -> bool {
+        self.id == other.id && self.project_id == other.project_id
+    }
+
+    pub fn target(&self) -> crate::server_workspace::ProjectTarget {
+        crate::server_workspace::ProjectTarget {
+            workspace_id: self.id.clone(),
+            project_id: self.project_id.clone(),
+        }
+    }
+
     /// Upgrade legacy composition containers without changing layer identities,
     /// image geometry, orientation selection or scene-scoped audio routing.
     pub fn migrate_spatial(&mut self) {
@@ -742,13 +758,7 @@ impl Workspace {
         }
         normalize_callback_proxy_url(&self.callback_proxy_url)?;
         normalize_callback_proxy_url(&self.client_callback_proxy_url)?;
-        if self.id.is_empty()
-            || self.id.len() > 128
-            || !self
-                .id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        {
+        if !valid_workspace_id(&self.id) {
             return Err("Invalid workspace identity".into());
         }
         if self.version != 1 {

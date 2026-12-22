@@ -36,6 +36,7 @@ fn host() -> Arc<ControlHost> {
 fn request(host: &ControlHost, action: ControlAction) -> ControlRequest {
     let state = host.snapshot(0, 200);
     ControlRequest {
+        project_id: state.project_id.unwrap(),
         workspace_id: state.workspace_id.unwrap(),
         request_id: format!(
             "{}:{}",

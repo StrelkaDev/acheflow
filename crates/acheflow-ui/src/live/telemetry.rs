@@ -19,6 +19,7 @@ pub(super) fn StudioRenderTelemetry(
         .as_ref()
         .filter(|snapshot| {
             snapshot.workspace_id.as_deref() == Some(client.project.read().id.as_str())
+                && snapshot.project_id.as_ref() == Some(&client.project.read().project_id)
         })
         .and_then(|snapshot| {
             snapshot

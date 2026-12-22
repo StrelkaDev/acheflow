@@ -130,11 +130,13 @@ impl Catalog {
             .iter()
             .find(|record| {
                 record.id == self.active
-                    && record.config.id == local.id
+                    && record.config.same_project(local)
                     && record.config.server_url == local.server_url
             })
             .and_then(|record| record.replica.as_ref())
-            .filter(|replica| replica.editable && !replica.conflict)
+            .filter(|replica| {
+                replica.workspace.same_project(local) && replica.editable && !replica.conflict
+            })
             .map(|replica| &replica.workspace)
     }
 
@@ -145,6 +147,9 @@ impl Catalog {
         ack: MixerAck,
         server_id: &str,
     ) -> bool {
+        if request.workspace_id != local.id || request.project_id != local.project_id {
+            return false;
+        }
         self.applied_delta(
             local,
             request.expected_revision,
@@ -172,12 +177,13 @@ impl Catalog {
             .iter_mut()
             .find(|record| {
                 record.id == self.active
-                    && record.config.id == local.id
+                    && record.config.same_project(local)
                     && record.config.server_url == local.server_url
             })
             .and_then(|record| record.replica.as_mut())
             .filter(|replica| {
                 replica.server == server_id
+                    && replica.workspace.same_project(local)
                     && replica.editable
                     && !replica.conflict
                     && replica.workspace.edit_revision == expected
@@ -207,7 +213,7 @@ impl Catalog {
             .iter()
             .find(|record| {
                 record.id == self.active
-                    && record.config.id == local.id
+                    && record.config.same_project(local)
                     && record.config.server_url == local.server_url
             })
             .and_then(|record| record.replica.as_ref())
@@ -256,7 +262,7 @@ impl Catalog {
             .iter()
             .find(|record| {
                 record.id == self.active
-                    && record.config.id == local.id
+                    && record.config.same_project(local)
                     && record.config.server_url == local.server_url
             })
             .and_then(|record| record.replica.as_ref())
@@ -294,22 +300,18 @@ impl Catalog {
         state: &WorkspaceState,
         address: &str,
     ) -> Result<Option<Update>, String> {
+        state.validate_identity()?;
         let editable = state.workspace.is_some();
         let Some(remote) = state.workspace.as_ref().or(state.view.as_ref()) else {
             return Ok(None);
         };
-        if remote.edit_revision != state.revision
-            || state.summary.as_ref().is_none_or(|s| s.id != remote.id)
-        {
-            return Err("Invalid server workspace version.".into());
-        }
         let endpoint = if address == local.server_url {
             crate::media::server_url(local, "")?
         } else {
             acheflow_media_api::workspace::normalize_server_url(address)?
         };
         let index = self.workspaces.iter().position(|r| {
-            r.config.id == remote.id
+            r.config.same_project(remote)
                 && r.replica
                     .as_ref()
                     .is_none_or(|base| base.server == state.server_id)
@@ -365,8 +367,11 @@ impl Catalog {
         let record = self
             .workspaces
             .iter_mut()
-            .find(|r| r.id == self.active && r.config.id == local.id)?;
-        let replica = record.replica.as_mut()?;
+            .find(|r| r.id == self.active && r.config.same_project(local))?;
+        let replica = record
+            .replica
+            .as_mut()
+            .filter(|r| r.workspace.same_project(local))?;
         let mut project = if use_server {
             replica.workspace.clone()
         } else {
@@ -391,7 +396,7 @@ impl Catalog {
     ) -> bool {
         let Some(record) = self.workspaces.iter_mut().find(|r| {
             r.id == self.active
-                && r.config.id == local.id
+                && r.config.same_project(local)
                 && r.config.server_url == local.server_url
         }) else {
             return false;
@@ -409,7 +414,10 @@ impl Catalog {
             editable: true,
             conflict: false,
         });
-        if replica.server != server_id || !replica.editable {
+        if replica.server != server_id
+            || !replica.workspace.same_project(local)
+            || !replica.editable
+        {
             return false;
         }
         replica.workspace = local.server_configuration();

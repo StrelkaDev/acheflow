@@ -4,7 +4,12 @@ use dioxus_native::prelude::*;
 
 pub(super) fn poll(
     client: LiveClient,
-    identity: Memo<(String, String, Option<String>)>,
+    identity: Memo<(
+        String,
+        String,
+        acheflow_media_api::server_workspace::ProjectId,
+        Option<String>,
+    )>,
     telemetry: Option<LiveTelemetryInterval>,
 ) {
     use_resource(move || {

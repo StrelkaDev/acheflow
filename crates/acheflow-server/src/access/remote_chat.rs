@@ -1,3 +1,4 @@
+use acheflow_media_api::server_workspace::ProjectId;
 use super::{
     anchor_transport::chat::{self, Request as AnchorRequest, Response as AnchorResponse},
     server_membership::{bearer, read_limited_reply},
@@ -61,6 +62,7 @@ impl Network {
 #[derive(Default)]
 struct Node {
     workspace: String,
+    project_id: ProjectId,
     directory: Option<(Instant, Vec<ChatSender>)>,
     interaction_directory: Vec<InteractionExecutor>,
     history: VecDeque<OriginEntry>,
@@ -100,15 +102,29 @@ fn history(store: &store::Store, workspace: &str) -> Result<VecDeque<OriginEntry
     Ok(entries)
 }
 
-fn switch_workspace(node: &mut Node, store: &store::Store, workspace: &str) -> Result<(), Error> {
-    if node.workspace != workspace {
-        let reports: VecDeque<Report> = store.load(workspace, "reports")?;
+fn storage_key(workspace: &str, project: &ProjectId) -> String {
+    openssl::sha::sha256(format!("{workspace}/{}", project.as_str()).as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn switch_workspace(
+    node: &mut Node,
+    store: &store::Store,
+    workspace: &str,
+    project: &ProjectId,
+) -> Result<(), Error> {
+    if node.workspace != workspace || node.project_id != *project {
+        let key = storage_key(workspace, project);
+        let reports: VecDeque<Report> = store.load(&key, "reports")?;
         if reports.len() > MAX_REPORTS {
             return Err(store::unavailable());
         }
         *node = Node {
             workspace: workspace.into(),
-            history: history(store, workspace)?,
+            project_id: project.clone(),
+            history: history(store, &key)?,
             reports,
             ..Node::default()
         };
@@ -155,7 +171,9 @@ fn legacy_exchange(
     let active = access.host.runtime.workspace.read().unwrap();
     let workspace = active
         .as_ref()
-        .filter(|workspace| workspace.id == request.workspace_id)
+        .filter(|workspace| {
+            workspace.id == request.workspace_id && workspace.project_id == request.project_id
+        })
         .ok_or(Error(409, "Project is not active on the coordinator."))?;
     let rules = access.shared_workspace_rules(workspace);
     access.remote_chat.broker.lock().unwrap().exchange_durable(
@@ -183,8 +201,16 @@ pub(super) async fn anchored_exchange(
     let _dispatch = access.remote_chat.dispatch.lock().await;
     let workspace = request.workspace_id.clone();
     let assignment = workspace_quorum::chat_dispatch(access, &workspace).await?;
+    if assignment.project_id != request.project_id {
+        return Err(Error(409, "Project is not active on the coordinator."));
+    }
     let mut broker = access.remote_chat.broker.lock().unwrap().clone();
-    broker.restore_ledger(&workspace, assignment.scope.clone(), &assignment.ledger);
+    broker.restore_ledger(
+        &workspace,
+        &assignment.project_id,
+        assignment.scope.clone(),
+        &assignment.ledger,
+    );
     let page = broker.exchange(
         actor,
         roster,
@@ -199,16 +225,28 @@ pub(super) async fn anchored_exchange(
     );
     let changes = broker.ledger_changes(&assignment.ledger);
     workspace_quorum::commit_chat(access, &workspace, &assignment, changes).await?;
-    if !access.host.owns(&workspace) {
+    if !active(access, &workspace, &assignment.project_id) {
         return Err(Error(409, "Project is not active on the coordinator."));
     }
     *access.remote_chat.broker.lock().unwrap() = broker;
     Ok(page)
 }
 
+fn active(access: &Access, workspace: &str, project: &ProjectId) -> bool {
+    access
+        .host
+        .runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|w| w.id == workspace && w.project_id == *project)
+}
+
 pub(super) async fn current_assignment(
     access: &Access,
     workspace: &str,
+    project: &ProjectId,
     worker: &str,
     revision: u64,
     interaction: bool,
@@ -216,7 +254,8 @@ pub(super) async fn current_assignment(
     workspace_quorum::chat_dispatch(access, workspace)
         .await
         .is_ok_and(|assignment| {
-            assignment.revision == revision
+            assignment.project_id == *project
+                && assignment.revision == revision
                 && (if interaction {
                     assignment.interaction_server
                 } else {
@@ -370,12 +409,14 @@ fn in_scope(send: &WorkspaceCommand, coordinator: Option<&str>) -> bool {
         .is_some_and(|route| Some(route.coordinator_id.as_str()) == coordinator)
 }
 
-pub(super) fn directory(access: &Access, workspace: &str) -> Vec<ChatSender> {
+pub(super) fn directory(access: &Access, workspace: &str, project: &ProjectId) -> Vec<ChatSender> {
     let node = access.remote_chat.node.lock().unwrap();
     let coordinator = chat_coordinator(access, workspace, &node);
     node.directory
         .as_ref()
-        .filter(|(until, _)| node.workspace == workspace && *until > Instant::now())
+        .filter(|(until, _)| {
+            node.workspace == workspace && node.project_id == *project && *until > Instant::now()
+        })
         .map_or_else(Vec::new, |(_, senders)| {
             senders
                 .iter()
@@ -392,13 +433,19 @@ pub(super) fn directory(access: &Access, workspace: &str) -> Vec<ChatSender> {
         })
 }
 
-pub(super) fn queue(access: &Access, workspace: &str, send: SendRequest) -> Result<bool, String> {
-    queue_command(access, workspace, send.into())
+pub(super) fn queue(
+    access: &Access,
+    workspace: &str,
+    project_id: &ProjectId,
+    send: SendRequest,
+) -> Result<bool, String> {
+    queue_command(access, workspace, project_id, send.into())
 }
 
 pub(super) fn queue_interaction(
     access: &Access,
     workspace: &str,
+    project_id: &ProjectId,
     command: InteractionRequest,
 ) -> Result<bool, String> {
     if !valid_interaction_id(&command.interaction_id)
@@ -406,7 +453,12 @@ pub(super) fn queue_interaction(
     {
         return Err("unavailable: workspace interaction routing is unavailable".into());
     }
-    queue_command(access, workspace, WorkspaceCommand::Interaction(command))
+    queue_command(
+        access,
+        workspace,
+        project_id,
+        WorkspaceCommand::Interaction(command),
+    )
 }
 
 fn target_is_active(access: &Access, workspace: &str, id: &str) -> bool {
@@ -416,9 +468,14 @@ fn target_is_active(access: &Access, workspace: &str, id: &str) -> bool {
             .remote_target_matches_workspace(id, workspace)
 }
 
-pub(super) fn interaction_directory(access: &Access, workspace: &str) -> Vec<InteractionExecutor> {
+pub(super) fn interaction_directory(
+    access: &Access,
+    workspace: &str,
+    project: &ProjectId,
+) -> Vec<InteractionExecutor> {
     let node = access.remote_chat.node.lock().unwrap();
     if node.workspace != workspace
+        || node.project_id != *project
         || node
             .directory
             .as_ref()
@@ -439,13 +496,21 @@ pub(super) fn interaction_directory(access: &Access, workspace: &str) -> Vec<Int
         .collect()
 }
 
-fn queue_command(access: &Access, workspace: &str, send: WorkspaceCommand) -> Result<bool, String> {
+fn queue_command(
+    access: &Access,
+    workspace: &str,
+    project: &ProjectId,
+    send: WorkspaceCommand,
+) -> Result<bool, String> {
+    if !active(access, workspace, project) {
+        return Err("conflict: inactive project".into());
+    }
     let target_matches = send
         .route()
         .is_some_and(|route| target_is_active(access, workspace, &route.server_id));
     let mut node = access.remote_chat.node.lock().unwrap();
     let store = &access.remote_chat.store;
-    switch_workspace(&mut node, store, workspace).map_err(|error| error.1.to_owned())?;
+    switch_workspace(&mut node, store, workspace, project).map_err(|error| error.1.to_owned())?;
     let coordinator = chat_coordinator(access, workspace, &node);
     if let Some(entry) = node
         .history
@@ -500,7 +565,7 @@ fn queue_command(access: &Access, workspace: &str, send: WorkspaceCommand) -> Re
         outcome: None,
     });
     store
-        .save(workspace, "origin", &next)
+        .save(&storage_key(workspace, project), "origin", &next)
         .map_err(|error| error.1.to_owned())?;
     node.history = next;
     Ok(true)
@@ -509,9 +574,10 @@ fn queue_command(access: &Access, workspace: &str, send: WorkspaceCommand) -> Re
 pub(super) fn restore(
     access: &Access,
     workspace: &str,
+    project: &ProjectId,
     interaction: &mut acheflow_control::interaction::Interaction,
 ) {
-    let Ok(entries) = history(&access.remote_chat.store, workspace) else {
+    let Ok(entries) = history(&access.remote_chat.store, &storage_key(workspace, project)) else {
         return;
     };
     for entry in entries {
@@ -561,8 +627,8 @@ pub(super) async fn refresh(access: &Access) {
         .read()
         .unwrap()
         .as_ref()
-        .map(|workspace| workspace.id.clone());
-    let Some(workspace) = workspace else {
+        .map(|workspace| (workspace.id.clone(), workspace.project_id.clone()));
+    let Some((workspace, project_id)) = workspace else {
         *access.remote_chat.node.lock().unwrap() = Node::default();
         access.remote_chat.broker.lock().unwrap().reset();
         return;
@@ -593,7 +659,14 @@ pub(super) async fn refresh(access: &Access) {
     let batch = if anchored { ANCHOR_BATCH } else { BATCH };
     let (coordinator_id, request) = {
         let mut node = access.remote_chat.node.lock().unwrap();
-        if switch_workspace(&mut node, &access.remote_chat.store, &workspace).is_err() {
+        if switch_workspace(
+            &mut node,
+            &access.remote_chat.store,
+            &workspace,
+            &project_id,
+        )
+        .is_err()
+        {
             return;
         }
         let coordinator_id = if anchored {
@@ -675,6 +748,7 @@ pub(super) async fn refresh(access: &Access) {
         let request = Exchange {
             version: VERSION,
             workspace_id: workspace.clone(),
+            project_id: project_id.clone(),
             node_epoch: access.remote_chat.epoch.clone(),
             senders: crate::client_bridge::chat_senders(&executors)
                 .into_iter()
@@ -721,10 +795,15 @@ pub(super) async fn refresh(access: &Access) {
     if !access.host.owns(&workspace) {
         return;
     }
-    let mut page = result.ok().filter(|page| page.workspace_id == workspace);
+    if !active(access, &workspace, &project_id) {
+        return;
+    }
+    let mut page = result
+        .ok()
+        .filter(|page| page.workspace_id == workspace && page.project_id == project_id);
     let completed = {
         let mut node = access.remote_chat.node.lock().unwrap();
-        if node.workspace != workspace {
+        if node.workspace != workspace || node.project_id != project_id {
             return;
         }
         let mut results = BTreeMap::new();
@@ -745,7 +824,7 @@ pub(super) async fn refresh(access: &Access) {
                 if access
                     .remote_chat
                     .store
-                    .save(&workspace, "reports", &next)
+                    .save(&storage_key(&workspace, &project_id), "reports", &next)
                     .is_ok()
                 {
                     node.reports = next;
@@ -785,7 +864,7 @@ pub(super) async fn refresh(access: &Access) {
             if access
                 .remote_chat
                 .store
-                .save(&workspace, "origin", &next)
+                .save(&storage_key(&workspace, &project_id), "origin", &next)
                 .is_ok()
             {
                 node.history = next;
@@ -796,7 +875,7 @@ pub(super) async fn refresh(access: &Access) {
         completed
     };
     for (_, send, outcome) in completed {
-        record(access, &workspace, &send, outcome);
+        record(access, &workspace, &project_id, &send, outcome);
     }
     let Some(page) = page else {
         return;
@@ -983,7 +1062,11 @@ fn persist_reports(store: &store::Store, node: &mut Node, reports: &[Report]) ->
     }
     let mut next = node.reports.clone();
     next.extend(reports.iter().cloned());
-    store.save(&node.workspace, "reports", &next)?;
+    store.save(
+        &storage_key(&node.workspace, &node.project_id),
+        "reports",
+        &next,
+    )?;
     node.reports = next;
     Ok(())
 }
@@ -995,7 +1078,7 @@ async fn accept(
     leader: Option<&str>,
     assigned: AssignedSend,
 ) {
-    if assigned.workspace_id != workspace {
+    if assigned.workspace_id != workspace || !active(access, workspace, &assigned.project_id) {
         return;
     }
     let send = assigned.send;
@@ -1016,6 +1099,7 @@ async fn accept(
                     workspace,
                     leader,
                     AnchorRequest::Verify {
+                        project_id: assigned.project_id.clone(),
                         revision,
                         interaction
                     }
@@ -1031,6 +1115,9 @@ async fn accept(
     let _command = host.command_lock.lock().await;
     let _control = host.runtime.control.lock().await;
     let now = now();
+    if !active(access, workspace, &assigned.project_id) {
+        return;
+    }
     let current_link = if access.registry.workspace_group(workspace).is_some() {
         verified
     } else {
@@ -1071,6 +1158,7 @@ async fn accept(
                 })
                 .and_then(|channel| {
                     let request = ControlRequest {
+                        project_id: snapshot.project_id.clone()?,
                         workspace_id: workspace.into(),
                         request_id,
                         expected_revision: snapshot.revision,
@@ -1217,10 +1305,12 @@ fn interaction_event_id(access: &Access, request: &InteractionRequest) -> String
 pub(super) fn record_interaction_request(
     access: &Access,
     workspace: &str,
+    project_id: &ProjectId,
     request: &InteractionRequest,
 ) {
     access.host.record_project_event(
         workspace,
+        project_id,
         "workspace_interaction",
         acheflow_media_api::project_events::ProjectEvent::InteractionRequested {
             event_id: interaction_event_id(access, request),
@@ -1229,18 +1319,27 @@ pub(super) fn record_interaction_request(
     );
 }
 
-fn record(access: &Access, workspace: &str, send: &WorkspaceCommand, outcome: SendOutcome) {
+fn record(
+    access: &Access,
+    workspace: &str,
+    project_id: &ProjectId,
+    send: &WorkspaceCommand,
+    outcome: SendOutcome,
+) {
     use acheflow_media_api::project_events::{InteractionOutcome, ProjectEvent};
     match send {
         WorkspaceCommand::Chat(send) => {
             let mut state = access.host.services.lock().unwrap();
-            if state.owner.as_deref() == Some(workspace) {
+            if state.owner.as_deref() == Some(workspace)
+                && state.project_id.as_ref() == Some(project_id)
+            {
                 apply_outcome(&mut state.interaction, send, outcome);
             }
         }
         WorkspaceCommand::Interaction(request) => {
             access.host.record_project_event(
                 workspace,
+                project_id,
                 "workspace_interaction",
                 ProjectEvent::Interaction {
                     event_id: interaction_event_id(access, request),

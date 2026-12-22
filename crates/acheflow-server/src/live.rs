@@ -109,6 +109,7 @@ impl Runtime {
             access.queue_project_event(
                 &format.workspace_id,
                 EventInput {
+                    project_id: Some(format.project_id.clone()),
                     source: "live".into(),
                     occurred_at_ms: crate::control::now_ms(),
                     event: ProjectEvent::LiveFormat {
@@ -170,6 +171,7 @@ impl Runtime {
             activated: self.activated.load(Ordering::Acquire),
             edit_revision: workspace.map_or(0, |workspace| workspace.edit_revision),
             workspace_id,
+            project_id: workspace.map(|w| w.project_id.clone()),
             rtmp_address: self.rtmp_address.clone(),
             rtmp_tls: self.rtmp_tls.load(Ordering::Relaxed),
             sources,
@@ -183,7 +185,7 @@ impl Runtime {
     }
 
     async fn telemetry(&self, include_load: bool, after: Option<u64>) -> MediaTelemetry {
-        let (workspace_id, edit_revision, meters, render) = {
+        let (workspace_id, project_id, edit_revision, meters, render) = {
             let formats = self.formats.lock().await;
             let workspace = self.workspace.read().unwrap();
             let mut meters = Vec::new();
@@ -203,6 +205,7 @@ impl Runtime {
             }
             (
                 workspace.as_ref().map(|workspace| workspace.id.clone()),
+                workspace.as_ref().map(|w| w.project_id.clone()),
                 workspace
                     .as_ref()
                     .map_or(0, |workspace| workspace.edit_revision),
@@ -215,6 +218,7 @@ impl Runtime {
         };
         MediaTelemetry {
             workspace_id,
+            project_id,
             edit_revision,
             meters,
             render,
@@ -266,13 +270,19 @@ impl Runtime {
     ) {
         use acheflow_media_api::server_workspace::{SavedProject, WorkspaceSummary};
         let current = self.workspace.read().unwrap();
-        (SavedProject {
-            revision: self.revision_for(&current),
-            summary: current.as_ref().map(|workspace| WorkspaceSummary {
-                id: workspace.id.clone(),
-                name: workspace.name.chars().take(160).collect(),
-            }),
-        }, current.as_ref().map(|workspace| workspace.executor_rules.clone()))
+        (
+            SavedProject {
+                revision: self.revision_for(&current),
+                summary: current.as_ref().map(|workspace| WorkspaceSummary {
+                    project_id: workspace.project_id.clone(),
+                    id: workspace.id.clone(),
+                    name: workspace.name.chars().take(160).collect(),
+                }),
+            },
+            current
+                .as_ref()
+                .map(|workspace| workspace.executor_rules.clone()),
+        )
     }
     fn commit(
         &self,
@@ -290,11 +300,11 @@ impl Runtime {
             workspace.server_url.clear();
         }
         if let Some(store) = &saved.1 {
-            store.save(revision, next.as_ref())?;
+            store.save(revision, next.as_ref(), current.as_ref())?;
         }
         saved.0 = revision;
-        let changed = current.as_ref().map(|workspace| &workspace.id)
-            != next.as_ref().map(|workspace| &workspace.id);
+        let changed =
+            current.as_ref().map(Workspace::target) != next.as_ref().map(Workspace::target);
         *current = next;
         if changed {
             self.workspace_changed.notify_one();
@@ -407,7 +417,10 @@ impl Runtime {
             let workspace = self.workspace.read().unwrap();
             let workspace = workspace
                 .as_ref()
-                .filter(|workspace| workspace.id == request.workspace_id)
+                .filter(|workspace| {
+                    workspace.id == request.workspace_id
+                        && workspace.project_id == request.project_id
+                })
                 .ok_or(
                     "conflict: Workspace must be saved on this server before previewing a source",
                 )?;
@@ -533,7 +546,9 @@ impl Runtime {
         if workspace.edit_revision != self.revision_for(&current) {
             return Err("conflict: Workspace changed on the server. Refresh or explicitly resolve your local edits before applying.".into());
         }
-        if let Some(previous) = current.as_ref().filter(|previous| previous.id == workspace.id)
+        if let Some(previous) = current
+            .as_ref()
+            .filter(|previous| previous.same_project(&workspace))
         {
             workspace.executor_rules.clone_from(&previous.executor_rules);
         }
@@ -541,7 +556,7 @@ impl Runtime {
             let old = current
                 .as_ref()
                 .ok_or("conflict: another workspace is running")?;
-            if !activate || old.id != workspace.id {
+            if !activate || !old.same_project(&workspace) {
                 return Err(
                     "conflict: Stop streaming before replacing the server workspace.".into(),
                 );
@@ -553,7 +568,9 @@ impl Runtime {
             }
         }
         let mut inputs = self.inputs.lock().unwrap();
-        let switching = current.as_ref().is_some_and(|old| old.id != workspace.id);
+        let switching = current
+            .as_ref()
+            .is_some_and(|old| !old.same_project(&workspace));
         if (!activate || switching)
             && self.activated.load(Ordering::Acquire)
             && inputs
@@ -604,6 +621,19 @@ impl Runtime {
         Ok(InputChanges { retired, managed })
     }
     async fn apply(&self, workspace: Workspace) -> Result<(), String> {
+        // Switching projects within a workspace requires an explicit import
+        // with the expected current project, even if revisions happen to match.
+        if self
+            .workspace
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|active| {
+                active.id == workspace.id && active.project_id != workspace.project_id
+            })
+        {
+            return Err("conflict: Another project is active in this workspace.".into());
+        }
         self.install(workspace, true).await
     }
 
@@ -795,6 +825,7 @@ mod tests {
         let Json(ack) = save_scene(
             State(runtime.clone()),
             Json(SceneSettingsRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id.clone(),
                 expected_revision: runtime.saved_state().0,
                 scene_id: other,
@@ -816,6 +847,7 @@ mod tests {
         let Json(_) = save_scene(
             State(runtime.clone()),
             Json(SceneSettingsRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id,
                 expected_revision: ack.revision,
                 scene_id: new_scene,
@@ -848,6 +880,7 @@ mod tests {
         *first.cancel.lock().unwrap() = Some(first_connection.clone());
         *second.cancel.lock().unwrap() = Some(second_connection.clone());
         let request = |source_id, edit| SourceSettingsRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             expected_revision: runtime.saved_state().0,
             source_id,
@@ -899,6 +932,7 @@ mod tests {
         let Json(_) = save_source(
             State(runtime.clone()),
             Json(SourceSettingsRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id,
                 expected_revision: runtime.saved_state().0,
                 source_id: 1,
@@ -937,6 +971,7 @@ mod tests {
             change: StripChange::Gain(137),
         };
         let request = |expected_revision, edits| MixerRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             expected_revision,
             edits,
@@ -1118,6 +1153,7 @@ mod tests {
         runtime.install(workspace.clone(), false).await.unwrap();
         runtime
             .renew_source_preview(SourcePreviewRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id.clone(),
                 source_id: 1,
             })
@@ -1130,6 +1166,7 @@ mod tests {
         let Json(_) = save_source(
             State(runtime.clone()),
             Json(SourceSettingsRequest {
+                project_id: workspace.project_id.clone(),
                 workspace_id: workspace.id,
                 expected_revision: runtime.saved_state().0,
                 source_id: 1,
@@ -1150,6 +1187,7 @@ mod tests {
         workspace.add_source();
         runtime.install(workspace.clone(), false).await.unwrap();
         let request = SourcePreviewRequest {
+            project_id: workspace.project_id.clone(),
             workspace_id: workspace.id.clone(),
             source_id: 1,
         };

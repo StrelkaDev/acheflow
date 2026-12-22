@@ -619,26 +619,31 @@ and extension configure/run permissions because it replaces their configuration.
   operators with media management access. `GET /api/media/microphones` lists
   available local audio inputs for the same operators.
 
-- `GET /api/live/status`: owner workspace id, RTMP bind address, source and format/output state; no tokens or destination URLs/keys. Sources report cumulative `received_bytes` and rolling `bitrate_kbps`; outputs report their workspace `index`, `sent_bytes` and `bitrate_kbps`. An output waiting for or making an automatic reconnection reports `state: "starting"` and the one-based `reconnect_attempt`. Input bytes count compressed audio/video payload, output bytes count FFmpeg FLV or MPEG-TS mux bytes. Rates use a two-second rolling window; transport overhead and GUI preview traffic are excluded. Output counters reset when a new encoder starts; input byte counters span publisher reconnects.
+For commands targeting the active project, pass both `workspace_id` and
+`project_id` from the same status snapshot. This also applies to control
+commands and the `acheflow_command` tool. Full workspace payloads use
+`id` and `project_id`. Refresh after a conflict before issuing another edit.
+
+- `GET /api/live/status`: active `workspace_id` and `project_id`, RTMP bind address, source and format/output state; no tokens or destination URLs/keys. Sources report cumulative `received_bytes` and rolling `bitrate_kbps`; outputs report their workspace `index`, `sent_bytes` and `bitrate_kbps`. An output waiting for or making an automatic reconnection reports `state: "starting"` and the one-based `reconnect_attempt`. Input bytes count compressed audio/video payload, output bytes count FFmpeg FLV or MPEG-TS mux bytes. Rates use a two-second rolling window; transport overhead and GUI preview traffic are excluded. Output counters reset when a new encoder starts; input byte counters span publisher reconnects.
 - `PUT /api/live/config`: apply a workspace. Layout/source validation is independent of unfinished output drafts. Running encoding profiles cannot be changed.
 - `GET /api/live/telemetry` returns audio levels, render timing and server load
   without media configuration. Supply `after` with the last load sample's
   timestamp in milliseconds to receive only newer load samples. Server load
   requires the media management permission.
 - `POST /api/live/format/settings` saves one canvas, destination addition, removal
-  or enabled state. It takes a workspace ID, expected edit revision, orientation
+  or enabled state. It takes both IDs, expected edit revision, orientation
   and a tagged edit, and returns the saved revision. The target format must be stopped.
-- `POST /api/live/format/start` starts saved compositions. Send the workspace ID,
+- `POST /api/live/format/start` starts saved compositions. Send both IDs,
   expected edit revision, scene IDs in horizontal/vertical order, a preview-only
   flag and an optional output target. Use `null` for an orientation to leave alone.
-- `POST /api/live/format/stop` takes a workspace ID and orientation and stops that
+- `POST /api/live/format/stop` takes both IDs and orientation and stops that
   format's compositor and outputs.
 - `POST /api/live/start`: `{ "workspace": <workspace>, "formats": ["horizontal", "vertical"] }`. Starts the requested formats. Set `"preview_only": true` to leave all enabled outputs stopped, or set `"output": {"orientation": "horizontal", "index": 0}` to start one output. With neither field, the session starts all enabled outputs in the requested formats.
 - `POST /api/live/output/profile` saves the transport and encoder profile for
   one existing output at the expected workspace revision. The response returns
   the new revision. Running output status reports `restart_required` while
   that encoder uses older settings.
-- `POST /api/live/outputs` requires Media Manage permission. `{ "workspace_id": "<workspace id>", "action": "start" }` starts stopped or failed enabled outputs in the running formats. Use `"action": "restart"` to restart active outputs too. The `output` target uses the same orientation and zero-based index as the start request and is required for `"action": "stop"`. Stop cancels retries for that destination and can be repeated safely. Servers that support stop report `stop_output_supported` in live status. The response reports individual destination errors in each output's status.
+- `POST /api/live/outputs` requires Media Manage permission. `{ "workspace_id": "<workspace id>", "project_id": "<project id>", "action": "start" }` starts stopped or failed enabled outputs in the running formats. Use `"action": "restart"` to restart active outputs too. The `output` target uses the same orientation and zero-based index as the start request and is required for `"action": "stop"`. Stop cancels retries for that destination and can be repeated safely. Servers that support stop report `stop_output_supported` in live status. The response reports individual destination errors in each output's status.
 - `POST /api/live/mixer` validates and saves a batch of track or bus edits for the current workspace revision. The response acknowledges the new revision. A revision conflict preserves the local draft.
 - `POST /api/live/sources` saves an edit for one source at the current workspace
   revision. Capture changes restart only the affected input while active.
@@ -648,11 +653,11 @@ and extension configure/run permissions because it replaces their configuration.
   preserving the mixer and program scene selection. A running program scene
   must be switched away from or stopped before removal.
 - `POST /api/live/take` switches one running format to a saved scene using
-  `workspace_id`, `expected_revision`, `orientation`, and `scene_id`.
+  `workspace_id`, `project_id`, `expected_revision`, `orientation`, and `scene_id`.
   A successful response acknowledges the new revision. Other formats and
   the workspace's source, output and scene settings are preserved.
-- `POST /api/live/output/restart`: `{ "workspace_id": "...", "orientation": "horizontal", "index": 0 }`. Restarts one enabled destination with its applied profile. Index is the original workspace output index, including disabled entries. Owner mismatches return 409; inactive formats or absent/disabled destinations return 422. Other encoders, the compositor and audio mixer continue running.
-- `POST /api/live/stop`: `{ "workspace_id": "..." }`. Idempotent for the matching workspace.
+- `POST /api/live/output/restart`: `{ "workspace_id": "<workspace id>", "project_id": "<project id>", "orientation": "horizontal", "index": 0 }`. Restarts one enabled destination with its applied profile. Index is the original workspace output index, including disabled entries. Owner mismatches return 409; inactive formats or absent/disabled destinations return 422. Other encoders, the compositor and audio mixer continue running.
+- `POST /api/live/stop`: `{ "workspace_id": "<workspace id>", "project_id": "<project id>" }`. Idempotent for the matching project.
 - `DELETE /api/live/config`: same control body; stop and unregister inputs.
 - `GET /api/live/preview/horizontal.jpg` and `vertical.jpg`: composed previews.
   Use the `x-frame-id` response header to tell whether a Program or encoded
@@ -666,7 +671,7 @@ and extension configure/run permissions because it replaces their configuration.
   video. A warming-up encoder returns 202, a full preview pool returns 429,
   and an unsupported profile returns 422.
 - `POST /api/live/source-preview` starts or renews temporary capture of a saved
-  media source. It accepts `workspace_id` and `source_id` and requires media
+  media source. It accepts `workspace_id`, `project_id` and `source_id` and requires media
   management permission. A preview expires after seven seconds without a request.
 - `GET /api/live/source/{id}`: input snapshot. Requires Studio view permission.
 

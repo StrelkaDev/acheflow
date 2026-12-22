@@ -101,6 +101,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
         (
             workspace.id.clone(),
             workspace.server_url.clone(),
+            workspace.project_id.clone(),
             // Retain only the display identity during a transport failure.
             // Media commands still fence against the current session.
             crate::server_access::identity().or_else(|| {
@@ -186,6 +187,7 @@ pub fn use_live_client(project: Signal<Workspace>) -> LiveClient {
                 let active = client.status.peek().as_ref().is_some_and(|s| {
                     s.relay_active
                         || (s.workspace_id.as_deref() == Some(owner.0.as_str())
+                            && s.project_id.as_ref() == Some(&owner.2)
                             && !s.formats.is_empty())
                 });
                 let delay = live_polling_delay(foreground, active, failures);
@@ -229,6 +231,7 @@ impl LiveClient {
         let request = {
             let project = self.project.peek();
             FormatSettingsRequest {
+                project_id: project.project_id.clone(),
                 workspace_id: project.id.clone(),
                 expected_revision: project.edit_revision,
                 orientation,
@@ -299,6 +302,7 @@ impl LiveClient {
         };
         let target = self.project.peek().clone();
         let request = TakeSceneRequest {
+            project_id: target.project_id.clone(),
             workspace_id: target.id.clone(),
             expected_revision: target.edit_revision,
             orientation,
@@ -323,7 +327,7 @@ impl LiveClient {
                 Err(error) => Err(error.to_string().into()),
             };
             if generation != *self.generation.peek()
-                || self.project.peek().id != target.id
+                || !self.project.peek().same_project(&target)
                 || self.project.peek().server_url != target.server_url
                 || crate::server_access::identity() != identity
             {
@@ -394,10 +398,10 @@ impl LiveClient {
     }
 
     pub fn owns(&self) -> bool {
-        self.status
-            .read()
-            .as_ref()
-            .is_some_and(|s| s.workspace_id.as_deref() == Some(self.project.read().id.as_str()))
+        self.status.read().as_ref().is_some_and(|s| {
+            s.workspace_id.as_deref() == Some(self.project.read().id.as_str())
+                && s.project_id.as_ref() == Some(&self.project.read().project_id)
+        })
     }
     pub fn running(&self) -> bool {
         self.owns() && self.live_active()
@@ -497,6 +501,7 @@ impl LiveClient {
         {
             if self.owns() {
                 let request = StartSavedRequest {
+                    project_id: workspace.project_id.clone(),
                     workspace_id: workspace.id.clone(),
                     expected_revision: workspace.edit_revision,
                     scenes,
@@ -528,6 +533,17 @@ impl LiveClient {
             saved_start.is_none() && matches!(action, Action::Apply | Action::Start { .. });
         let target = workspace.clone();
         let identity = crate::server_access::identity();
+        let active = self.status.peek().as_ref().and_then(|s| {
+            Some(ControlRequest {
+                workspace_id: s.workspace_id.clone()?,
+                project_id: s.project_id.clone()?,
+            })
+        });
+        if matches!(action, Action::DeactivateActive) && active.is_none() {
+            self.error
+                .set(Some("No active project on this server.".into()));
+            return;
+        }
         self.busy.set(true);
         self.error.set(None);
         *self.generation.write() += 1;
@@ -568,6 +584,7 @@ impl LiveClient {
                     reqwest::Method::POST,
                     "/api/live/outputs",
                     serde_json::to_value(ManageOutputsRequest {
+                        project_id: workspace.project_id.clone(),
                         workspace_id: workspace.id,
                         action,
                         output,
@@ -577,6 +594,7 @@ impl LiveClient {
                     reqwest::Method::POST,
                     "/api/live/stop",
                     serde_json::to_value(ControlRequest {
+                        project_id: workspace.project_id.clone(),
                         workspace_id: workspace.id,
                     }),
                 ),
@@ -584,6 +602,7 @@ impl LiveClient {
                     reqwest::Method::POST,
                     "/api/live/format/stop",
                     serde_json::to_value(StopFormatRequest {
+                        project_id: workspace.project_id.clone(),
                         workspace_id: workspace.id,
                         orientation,
                     }),
@@ -592,20 +611,14 @@ impl LiveClient {
                     reqwest::Method::DELETE,
                     "/api/live/config",
                     serde_json::to_value(ControlRequest {
+                        project_id: workspace.project_id.clone(),
                         workspace_id: workspace.id,
                     }),
                 ),
                 Action::DeactivateActive => (
                     reqwest::Method::DELETE,
                     "/api/live/config",
-                    serde_json::to_value(ControlRequest {
-                        workspace_id: self
-                            .status
-                            .peek()
-                            .as_ref()
-                            .and_then(|s| s.workspace_id.clone())
-                            .unwrap_or_default(),
-                    }),
+                    serde_json::to_value(active),
                 ),
             };
             let result = match body {
@@ -613,7 +626,7 @@ impl LiveClient {
                 Err(e) => Err(e.to_string().into()),
             };
             if generation != *self.generation.peek()
-                || self.project.peek().id != target.id
+                || !self.project.peek().same_project(&target)
                 || self.project.peek().server_url != target.server_url
                 || crate::server_access::identity() != identity
             {
@@ -630,6 +643,7 @@ impl LiveClient {
                     }
                     if applies_workspace
                         && status.workspace_id.as_deref() == Some(target.id.as_str())
+                        && status.project_id.as_ref() == Some(&target.project_id)
                     {
                         if let Action::Start { scenes, .. } = action {
                             let mut project = self.project.write();
@@ -721,6 +735,7 @@ pub(crate) async fn renew_source_preview(
     source_id: u32,
 ) -> Result<(), String> {
     let body = serde_json::to_value(SourcePreviewRequest {
+        project_id: workspace.project_id.clone(),
         workspace_id: workspace.id.clone(),
         source_id,
     })

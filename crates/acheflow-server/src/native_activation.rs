@@ -144,6 +144,7 @@ fn request(host: &ControlHost, url: &str) -> Result<ControlRequest, ActivationEr
         .and_then(|status| status.instance_id.clone())
         .ok_or(ActivationError::NotReady)?;
     Ok(ControlRequest {
+        project_id: state.project_id.ok_or(ActivationError::NotReady)?,
         workspace_id,
         expected_revision: state.revision,
         request_id: format!(
