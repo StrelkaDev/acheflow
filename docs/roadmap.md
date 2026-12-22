@@ -493,6 +493,41 @@ placement. Each step includes regression coverage for single-server operation.
   without duplicate effects. Include NET-12, remote moderation and the quorum
   checks below. Update guides with setup and recovery steps for the current format.
 
+### Extension registration across Acheflow
+
+- [ ] **SRC-01 — Let extensions register new types at every extension point after DIST-08.**
+  Inventory all extensible areas, including sources, settings, channels,
+  capabilities, events, commands and actions. For each area, define how an
+  extension declares its own entries through its v2 client or server manifest
+  and supplies behavior through the domain API. Use stable namespaced IDs and
+  versioned descriptors for built-in and extension entries. Resolve them
+  consistently in Studio, server routing, validation, storage and project transfer.
+  Keep permissions and contract validation under host control. Reject conflicting
+  registrations. Activate entries only for enabled instances in their workspace
+  and withdraw them on disable or unload without losing saved configuration.
+
+  Give each extension its own semantic release version in the package manifest.
+  Use the extension package as the single source of truth for builds, discovery,
+  client and server inventories, and Studio. Keep this version independent of
+  the Acheflow release, `api_version`, `parts_version` and descriptor schemas.
+  Show legacy packages with no declared version as unversioned. Verify that
+  upgrading one extension leaves all other versions unchanged and that releasing
+  Acheflow alone never changes an extension's version.
+
+  Start with sources. Replace
+  parallel variants in `SourceKind`, `SharedSourceKind` and `ProjectSourceType`
+  with descriptor lookups. Describe
+  display names, audio and video capabilities, validated settings, portable
+  fields and local bindings once. Use those descriptors in Studio, the mixer and
+  project export, import and binding checks. Keep rendering and capture in the
+  source implementations and reuse the v2 manifest for extension sources.
+  Verify that existing workspaces and shared projects round-trip without
+  exporting secrets or device bindings. Preserve unavailable source data and
+  show its status. For each extension point, verify that two independent WASM
+  extensions can add entries without changing host enums, UI branches or
+  transfer mappings. Test disabling and re-enabling one while the other stays
+  active and check isolation across workspaces.
+
 ### Network roles and workspace selection
 
 - [ ] **NET-01** Diagnose the reported native crash when returning from an empty draft
