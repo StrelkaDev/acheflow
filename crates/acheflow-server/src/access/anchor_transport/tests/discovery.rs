@@ -57,11 +57,25 @@ async fn discover(origin: &Arc<Access>, token: &str, a: &Arc<Access>, b: &Arc<Ac
 
 #[tokio::test]
 async fn discovery_across_hosts() {
-    let ([(_dir, _anchor), (_ad, a), (_bd, b), (od, origin)], anchor_task) =
+    network(false).await
+}
+
+#[tokio::test]
+async fn routed_wasm_event_survives_leader_handoff() {
+    network(true).await
+}
+
+async fn network(routes: bool) {
+    let ([(_dir, _anchor), (ad, a), (bd, b), (od, origin)], anchor_task) =
         workspace_network().await;
     let stop = tokio_util::sync::CancellationToken::new();
-    let raft =
-        [&a, &b].map(|peer| tokio::spawn(workspace_quorum::sync(peer.clone(), stop.clone())));
+    let voters = [stop.child_token(), stop.child_token()];
+    let raft = [0, 1].map(|i| {
+        tokio::spawn(workspace_quorum::sync(
+            [&a, &b][i].clone(),
+            voters[i].clone(),
+        ))
+    });
     let grants = ["alpha", "beta"].map(|id| CapabilityGrant {
         provider: id.into(),
         account_id: "bot".into(),
@@ -158,6 +172,18 @@ async fn discovery_across_hosts() {
         )
         .is_some()
     };
+    if routes {
+        exercise_routes(&a, &b, &ad, &bd, &first, &voters).await;
+        stop.cancel();
+        for task in raft {
+            task.await.unwrap();
+        }
+        for peer in [&a, &b] {
+            peer.host.providers.suspend(&peer.host).await;
+        }
+        anchor_task.abort();
+        return;
+    }
     assert!(selected(&first, now()));
     assert!(!selected(&first, alpha.expires_at_ms));
     a.host
@@ -266,4 +292,209 @@ async fn discovery_across_hosts() {
         task.await.unwrap();
     }
     anchor_task.abort();
+}
+async fn exercise_routes(
+    a: &Arc<Access>,
+    b: &Arc<Access>,
+    ad: &Directory,
+    bd: &Directory,
+    page: &Snapshot,
+    voters: &[tokio_util::sync::CancellationToken; 2],
+) {
+    use crate::access::{remote_chat, routing};
+    use acheflow_extension_api::client_execution::InstructionState;
+    let (leader, dir, successor, next_dir) = if workspace_quorum::writable(a) == Some(true) {
+        (a, ad, b, bd)
+    } else {
+        (b, bd, a, ad)
+    };
+    let token = dir.owner();
+    let app = leader.protect(leader.routes());
+    let endpoint = |provider: &str, op: &str| {
+        let i = page
+            .instances
+            .iter()
+            .find(|i| i.extension_id == provider)
+            .unwrap();
+        json!({"host_id":i.host_id,"instance_id":i.instance_id,"generation":i.generation,"operation":i.operations.iter().find(|d|d.id==op).unwrap()})
+    };
+    let mut input = json!({"subscription":{"stream":{"workspace_id":"live","project_id":test_project(),"origin":endpoint("beta","audience.sample")}}});
+    let post = |body| request(&app, Method::POST, routing::PATH, body, Some(&token));
+    let poll = async {
+        loop {
+            for peer in [a, b] {
+                poll_inbox(peer).await;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    };
+    let run = async {
+        for peer in [a, b, leader] {
+            remote_chat::refresh(peer).await;
+        }
+        let mut wrong = input.clone();
+        wrong["subscription"]["stream"]["project_id"] = json!("b".repeat(64));
+        assert_eq!(post(wrong).await.status(), 403);
+        let mut stale = input.clone();
+        stale["subscription"]["stream"]["origin"]["generation"] = json!("revoked");
+        assert_eq!(post(stale).await.status(), 403);
+        let action = json!({"id":"rule","action_id":"send","target":endpoint("alpha","chat.send"),"text":"Observed"});
+        let mut echo = input.clone();
+        echo["subscription"]["stream"]["origin"] = endpoint("alpha", "chat.message");
+        echo["rule"] = action.clone();
+        assert_eq!(post(echo).await.status(), 403);
+        let response = post(input.clone()).await;
+        assert_eq!(response.status(), 200);
+        let page = read(response).await;
+        input["subscription"]["cursor"] = page["page"]["cursor"].clone();
+        input["rule"] = action;
+        let first = loop {
+            let reply = post(input.clone()).await;
+            assert_eq!(reply.status(), 200);
+            let result = read(reply).await;
+            if !result["commands"][0].is_null() {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(first["page"]["events"][0]["payload"]["concurrent"], 7);
+        let retry = read(post(input.clone()).await).await;
+        assert_eq!(first["commands"][0]["id"], retry["commands"][0]["id"]);
+        // The second action belongs to a different device. Revoke its grant
+        // after admission but before the leader hands anything to the worker.
+        let owner = leader.registry.authenticate(&token, now()).unwrap();
+        let pair = |permissions, name: &str| {
+            let invite = leader.registry.invite(&owner, permissions, now()).unwrap();
+            leader
+                .registry
+                .pair(&invite.code, name, name, now())
+                .unwrap()
+                .token
+                .unwrap()
+        };
+        let viewer = pair([P::InteractiveView].into(), "viewer");
+        assert_eq!(
+            request(
+                &app,
+                Method::POST,
+                routing::PATH,
+                input.clone(),
+                Some(&viewer)
+            )
+            .await
+            .status(),
+            403
+        );
+        let operator = pair(
+            [P::InteractiveView, P::InteractiveManage, P::ServerChatSend].into(),
+            "operator",
+        );
+        let mut second = input.clone();
+        second["rule"]["action_id"] = json!("withdrawn");
+        let admitted = request(&app, Method::POST, routing::PATH, second, Some(&operator)).await;
+        assert_eq!(admitted.status(), 200);
+        let withdrawn = read(admitted).await;
+        let device = leader
+            .registry
+            .authenticate(&operator, now())
+            .unwrap()
+            .device;
+        leader.registry.revoke(&owner, &device.id, now()).unwrap();
+        for _ in 0..5 {
+            for peer in [leader, a, b] {
+                remote_chat::refresh(peer).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let query = json!({
+          "workspace_id":"live",
+          "project_id":test_project(),
+          "delivery_id":first["commands"][0]["delivery_id"]
+        });
+        let receipt = read(
+            request(
+                &app,
+                Method::POST,
+                routing::RECEIPT,
+                query.clone(),
+                Some(&token),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(receipt["outcome"]["state"], "sent", "{receipt}");
+        let mut rejected = query.clone();
+        rejected["delivery_id"] = withdrawn["commands"][0]["delivery_id"].clone();
+        let revoked =
+            read(request(&app, Method::POST, routing::RECEIPT, rejected, Some(&token)).await).await;
+        assert_eq!(revoked["outcome"]["state"], "rejected", "{revoked}");
+        let next = successor.protect(successor.routes());
+        let next_token = next_dir.owner();
+        assert_ne!(
+            request(
+                &next,
+                Method::POST,
+                routing::PATH,
+                input.clone(),
+                Some(&next_token)
+            )
+            .await
+            .status(),
+            200
+        );
+        let revision = workspace_quorum::current_voters(leader).unwrap().1.revision;
+        workspace_quorum::transfer_leadership(
+            leader,
+            "live",
+            acheflow_media_api::server_membership::TransferWorkspaceLeadership {
+                expected_revision: revision,
+                server_id: successor.server_id(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_ne!(post(input.clone()).await.status(), 200);
+        let recovered = read(
+            request(
+                &next,
+                Method::POST,
+                routing::RECEIPT,
+                query,
+                Some(&next_token),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(receipt, recovered);
+        let replay = read(
+            request(
+                &next,
+                Method::POST,
+                routing::PATH,
+                input.clone(),
+                Some(&next_token),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(replay["commands"][0]["outcome"], receipt["outcome"]);
+        // Isolate the new leader from the second voter, leaving anchor
+        // subscriptions reachable. A fresh action still requires ReadIndex.
+        voters[usize::from(Arc::ptr_eq(leader, b))].cancel();
+        while workspace_quorum::running(leader) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        input["rule"]["action_id"] = json!("isolated");
+        let isolated = request(&next, Method::POST, routing::PATH, input, Some(&next_token)).await;
+        assert_ne!(isolated.status(), 200);
+        let instructions = a
+            .host
+            .client_execution
+            .lock()
+            .unwrap()
+            .instructions("live", now());
+        assert_eq!(instructions.len(), 1, "{instructions:?}");
+        assert_eq!(instructions[0].state, InstructionState::Sent);
+    };
+    tokio::select! {_=run=>{},_=poll=>unreachable!(),_=tokio::time::sleep(Duration::from_secs(32))=>panic!("route timed out")}
 }

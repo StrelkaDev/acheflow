@@ -1,4 +1,3 @@
-use acheflow_media_api::server_workspace::ProjectId;
 use super::{
     anchor_transport::chat::{self, Request as AnchorRequest, Response as AnchorResponse},
     server_membership::{bearer, read_limited_reply},
@@ -8,6 +7,7 @@ use acheflow_extension_api::{
     client_execution::{Capability, InstructionState},
     integration::{valid_id, valid_provider_id},
 };
+use acheflow_media_api::server_workspace::ProjectId;
 use acheflow_media_api::{
     control::{ChatSender, ControlAction},
     remote_chat::{
@@ -84,6 +84,8 @@ struct Awaiting {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct OriginEntry {
+    #[serde(default)]
+    authorization: Option<routing::Authorization>,
     send: WorkspaceCommand,
     expires_at_ms: u64,
     outcome: Option<SendOutcome>,
@@ -352,11 +354,12 @@ fn validate_exchange(actor: &str, request: &Exchange, replicated: bool) -> Resul
                             || !valid_ref(&send.sender)
                             || send.text.trim().is_empty()
                             || send.text.len() > 8192
-                            || send
-                                .sender
-                                .route
-                                .as_ref()
-                                .is_some_and(|route| route.server_id == actor)
+                            || (!replicated || !routed(&send.request_id))
+                                && send
+                                    .sender
+                                    .route
+                                    .as_ref()
+                                    .is_some_and(|route| route.server_id == actor)
                     }
                     WorkspaceCommand::Interaction(request) => {
                         !replicated
@@ -496,11 +499,111 @@ pub(super) fn interaction_directory(
         .collect()
 }
 
+fn delivery_key(id: &str) -> Option<&str> {
+    id.split_once(':')?.1.strip_prefix("route-")
+}
+
+fn routed(id: &str) -> bool {
+    delivery_key(id).is_some()
+}
+
+pub(super) fn route(
+    a: &Access,
+    auth: routing::Authorization,
+    id: String,
+    text: String,
+) -> Result<Option<SendOutcome>, Error> {
+    let w = &auth.stream.workspace_id;
+    let project = auth.stream.project_id.as_ref().ok_or_else(denied)?;
+    if !auth.current(a) {
+        return Err(denied());
+    }
+    {
+        let node = a.remote_chat.node.lock().unwrap();
+        if node.workspace == *w
+            && node.project_id == *project
+            && let Some(old) = node.history.iter().find(|e| e.send.request_id() == id)
+        {
+            if old
+                .authorization
+                .as_ref()
+                .is_none_or(|x| x.target != auth.target || x.stream != auth.stream)
+                || !matches!(&old.send,WorkspaceCommand::Chat(send) if send.text==text)
+            {
+                return Err(Error(409, "Delivery already bound."));
+            }
+            return Ok(old.outcome.clone());
+        }
+    }
+    let sender = a
+        .remote_chat
+        .broker
+        .lock()
+        .unwrap()
+        .route_sender(w, project, &auth)
+        .ok_or(Error(409, "Action instance unavailable."))?;
+    let send = SendRequest {
+        request_id: id,
+        target: sender.target,
+        sender: sender.sender,
+        text,
+    };
+    enqueue(a, w, project, send.into(), Some(auth.clone()))
+        .map_err(|_| Error(409, "Cannot queue action."))?;
+    Ok(None)
+}
+
+pub(super) async fn verify_route(
+    a: &Access,
+    w: &str,
+    project: &ProjectId,
+    worker: &str,
+    revision: u64,
+    send: &SendRequest,
+) -> Option<routing::Authorization> {
+    let d = workspace_quorum::chat_dispatch(a, w).await.ok()?;
+    if d.project_id != *project
+        || d.revision != revision
+        || d.assigned_server.as_ref().is_some_and(|id| id != worker)
+        || send.sender.route.as_ref()?.server_id != worker
+        || !d.ledger.issued(&a.server_id(), send, now())
+    {
+        return None;
+    }
+    let auth = {
+        let node = a.remote_chat.node.lock().unwrap();
+        if node.workspace != w || node.project_id != *project {
+            return None;
+        }
+        node.history
+            .iter()
+            .find(|e| {
+                e.outcome.is_none()
+                    && matches!(&e.send,WorkspaceCommand::Chat(request) if request==send)
+            })?
+            .authorization
+            .clone()?
+    };
+    (auth.term == d.scope.1 && auth.current(a)).then_some(auth)
+}
+
 fn queue_command(
     access: &Access,
     workspace: &str,
     project: &ProjectId,
     send: WorkspaceCommand,
+) -> Result<bool, String> {
+    if routed(send.request_id()) {
+        return Err("invalid_argument: reserved delivery id".into());
+    }
+    enqueue(access, workspace, project, send, None)
+}
+fn enqueue(
+    access: &Access,
+    workspace: &str,
+    project: &ProjectId,
+    send: WorkspaceCommand,
+    authorization: Option<routing::Authorization>,
 ) -> Result<bool, String> {
     if !active(access, workspace, project) {
         return Err("conflict: inactive project".into());
@@ -525,20 +628,21 @@ fn queue_command(
     }
     if !target_matches
         || !in_scope(&send, coordinator.as_deref())
-        || !node.directory.as_ref().is_some_and(|(until, senders)| {
-            *until > Instant::now()
-                && match &send {
-                    WorkspaceCommand::Chat(send) => senders
-                        .iter()
-                        .any(|sender| sender.target == send.target && sender.sender == send.sender),
-                    WorkspaceCommand::Interaction(request) => {
-                        node.interaction_directory.iter().any(|offer| {
-                            offer.target == request.executor
-                                && offer.supports(&request.interaction_id)
-                        })
+        || authorization.is_none()
+            && !node.directory.as_ref().is_some_and(|(until, senders)| {
+                *until > Instant::now()
+                    && match &send {
+                        WorkspaceCommand::Chat(send) => senders.iter().any(|sender| {
+                            sender.target == send.target && sender.sender == send.sender
+                        }),
+                        WorkspaceCommand::Interaction(request) => {
+                            node.interaction_directory.iter().any(|offer| {
+                                offer.target == request.executor
+                                    && offer.supports(&request.interaction_id)
+                            })
+                        }
                     }
-                }
-        })
+            })
     {
         return Err("unavailable: selected remote executor is no longer available".into());
     }
@@ -560,6 +664,7 @@ fn queue_command(
         next.remove(oldest);
     }
     next.push_back(OriginEntry {
+        authorization,
         send,
         expires_at_ms: now().saturating_add(broker::COMMAND_MS + 5_000),
         outcome: None,
@@ -1086,6 +1191,7 @@ async fn accept(
         return;
     };
     let interaction = matches!(&send, WorkspaceCommand::Interaction(_));
+    let mut deadline = assigned.expires_at_ms;
     let verified = match (leader, assigned.assignment_revision) {
         (Some(leader), Some(revision))
             if route.coordinator_id == leader
@@ -1093,20 +1199,44 @@ async fn accept(
                 && route.node_epoch == access.remote_chat.epoch
                 && now() < assigned.expires_at_ms =>
         {
-            matches!(
-                chat::call(
+            if let WorkspaceCommand::Chat(command) = &send
+                && routed(&command.request_id)
+            {
+                if let Ok(AnchorResponse::Authorized { authorization }) = chat::call(
                     access,
                     workspace,
                     leader,
-                    AnchorRequest::Verify {
+                    AnchorRequest::Authorize {
                         project_id: assigned.project_id.clone(),
                         revision,
-                        interaction
-                    }
+                        send: Box::new(command.clone()),
+                    },
                 )
-                .await,
-                Ok(AnchorResponse::Verified { current: true }),
-            )
+                .await
+                {
+                    deadline = deadline.min(authorization.expires_at_ms);
+                    authorization.stream.workspace_id == workspace
+                        && authorization.stream.project_id.as_ref() == Some(&assigned.project_id)
+                        && authorization.accepts(access, command).await
+                } else {
+                    false
+                }
+            } else {
+                matches!(
+                    chat::call(
+                        access,
+                        workspace,
+                        leader,
+                        AnchorRequest::Verify {
+                            project_id: assigned.project_id.clone(),
+                            revision,
+                            interaction
+                        }
+                    )
+                    .await,
+                    Ok(AnchorResponse::Verified { current: true }),
+                )
+            }
         }
         _ => false,
     };
@@ -1121,7 +1251,8 @@ async fn accept(
     let current_link = if access.registry.workspace_group(workspace).is_some() {
         verified
     } else {
-        assigned.assignment_revision.is_none()
+        !routed(send.request_id())
+            && assigned.assignment_revision.is_none()
             && leader.is_none()
             && legacy_coordinator(access).as_deref() == Some(route.coordinator_id.as_str())
             && match (token, access.registry.upstream()) {
@@ -1139,12 +1270,16 @@ async fn accept(
     };
     let result = if current_link
         && host.owns(workspace)
-        && now < assigned.expires_at_ms
+        && now < deadline
         && route.server_id == access.server_id()
         && route.node_epoch == access.remote_chat.epoch
     {
         let snapshot = host.snapshot(0, 0);
-        let request_id = format!("{now}:peer-{}", assigned.id);
+        let request_id = if routed(send.request_id()) {
+            send.request_id().to_owned()
+        } else {
+            format!("{now}:peer-{}", assigned.id)
+        };
         match &send {
             WorkspaceCommand::Chat(send) => snapshot
                 .channels
@@ -1174,7 +1309,7 @@ async fn accept(
                         &channel,
                         &send.text,
                         Some(&send.sender),
-                        Some(assigned.expires_at_ms),
+                        Some(deadline),
                     )
                     .ok()
                 })

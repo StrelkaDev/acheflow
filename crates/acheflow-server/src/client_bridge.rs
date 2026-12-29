@@ -334,7 +334,11 @@ async fn call_inner(
                     json!({"type":"delete","platform":connection.provider,"channel_id":connection.channel_id,"message_id":message_id,"all":false})
                 }
             };
+            let routed = server_provider.map(|_| effect.clone());
             host.publish_inner(workspace, &connection.provider, "", effect, 0, true)?;
+            if let Some(effect) = routed {
+                host.providers.record_event(&connection.provider, &actor.id, &connection_id, &effect, now_ms());
+            }
             Ok(json!({"ok":true}))
         }
     }

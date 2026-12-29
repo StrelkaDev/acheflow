@@ -61,8 +61,76 @@ extension. Revalidate the generation and exact descriptor with
 Discard expired entries even while offline. A lease lasts at most 15 seconds
 and ends sooner if the registration or device expires. Restarting or replacing
 a guest invalidates its old generation. Discovery supplies metadata only.
-Cross-host event delivery and action execution are tracked in
-[the roadmap](roadmap.md) under DIST-04.
+
+## Route live events and commands
+
+Use the authenticated peer subscription endpoint
+`POST /api/server-membership/subscriptions/extensions`. The
+[wire types](../crates/acheflow-media-api/src/routes.rs) define the body.
+Copy the host, instance, generation and exact operation from discovery.
+For example, to read a provider's audience journal, send
+
+```json
+{
+  "subscription": {
+    "stream": {
+      "workspace_id": "<workspace-id>",
+      "project_id": "<project-id>",
+      "origin": {
+        "host_id": "<publisher-host>",
+        "instance_id": "provider.<extension-id>",
+        "generation": "<connection-id>",
+        "operation": {
+          "kind": "event",
+          "id": "audience.sample",
+          "schema_version": 1,
+          "capability": "audience.read"
+        }
+      }
+    },
+    "cursor": null
+  }
+}
+```
+
+The current provider streams require the active project. Never drop a project ID
+to widen a subscription. Only accepted publications from a server guest enter
+the journal. The live channel lease, local grants and shared rules govern
+publication. Both peers check the device's ChatRead for `chat.message` or
+InteractiveView for `audience.sample`. Both schemas use version 1. The source
+reads its own journal directly. Imported events never enter that journal.
+
+Each response contains `page` and `commands`. Save `page.cursor` after processing
+the page and pass it back unchanged. Poll again while `more` is true. Each
+generation and operation has a separate sequence, up to 256 events and four
+events per read. Events expire after 30 seconds. A missing range, including
+an oversized payload above 12,000 serialized bytes, sets `gap`. Acknowledge
+the discontinuity before advancing. Rules skip a page with a gap. Rediscover
+after replacement and begin a new cursor. There is no cross-host takeover
+of source history.
+
+For a pull-driven rule, send the same request to the workspace leader with
+a top-level `rule` containing stable `id` and `action_id`, a literal `text` and
+a `target` shaped like `origin` with the selected action descriptor. The
+first binding accepts `audience.sample` and invokes `chat.send` version 1.
+Chat echoes cannot trigger another send. Each poll evaluates at most one
+event. Polling owns the lifetime of the rule. InteractiveManage and
+ServerChatSend are required in addition to the event permission.
+
+The leader confirms its term through quorum. The broker commits the handoff
+before releasing work. The worker checks the assignment, issuing device,
+source event and live destination generation before enqueueing. An expired
+event, missing quorum or withdrawn permission prevents new execution.
+The command carries the event ID as its correlation ID. The stable
+`delivery_id` binds workspace, project, event, rule and action across leader
+changes. Use a distinct action ID for each independent effect.
+
+For an uncertain result, send only `workspace_id`, `project_id` and
+`delivery_id` to `POST /api/server-membership/subscriptions/extensions/receipt`
+on the current leader. A null outcome means pending. The terminal states are
+`sent` and `rejected`. An `unknown` result can still resolve through a late
+receipt while the broker retains the job. Never issue a replacement action
+to recover a missing acknowledgment.
 
 ## Package parts and compatibility
 

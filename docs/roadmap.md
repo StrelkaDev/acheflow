@@ -416,7 +416,7 @@ coordinator remains free of extension and media work.
 | --- | --- |
 | [Workspace model](../crates/acheflow-media-api/src/workspace.rs) and [project copies](server-access.md) | One record mixes project data, server URL, grants and extension settings. Copy and apply is a manual transfer with local bindings. |
 | Membership, anchors, workspace voters and OpenRaft assignments described below | Directory authority and execution placement are separate. Replicated assignments do not provide a replicated project catalog or full event history. |
-| [Project events](../crates/acheflow-server/src/access/project_events.rs), subscriptions, journals and anchor delivery | Existing typed feeds cover specific domains. Extensions need a versioned way to publish and subscribe across hosts. |
+| [Project events](../crates/acheflow-server/src/access/project_events.rs), subscriptions, journals and anchor delivery | Typed feeds and live provider subscriptions cover specific domains. Taking over a disconnected publisher’s history still requires journal ownership. |
 | [Workspace commands](../crates/acheflow-media-api/src/remote_chat.rs), [executor registry](../crates/acheflow-control/src/client_execution.rs) and [client runtime](../crates/acheflow-client/src/runtime.rs) | Chat and interaction targets already span servers and clients. Provider-bound interaction IDs do not describe arbitrary instance inputs, outputs or local OS permissions. |
 | [Dashboard](../crates/acheflow-ui/src/dashboard.rs), [Live](../crates/acheflow-server/src/live/commands.rs) and [Relay](../crates/acheflow-server/src/relay.rs) | Moderation can already be selected independently. Active media influences view selection and the server rejects concurrent Live and Relay starts. |
 | [Telemetry polling](../crates/acheflow-ui/src/live_client/telemetry.rs) and [server filtering](../crates/acheflow-server/src/live.rs) | Overview follows the workspace endpoint. Load requires MediaManage. The graph needs an explicit host identity and per-host authorization. |
@@ -449,15 +449,14 @@ placement. Each step includes regression coverage for single-server operation.
   generations, expiring leases and grant-filtered operations. Tests cover two
   distinct WASM providers on different hosts, duplicate installations, disable,
   package replacement, expiry and revocation.
-- [ ] **DIST-04 — Route events and commands.** Extend existing peer subscriptions,
-  journals and command receipts. Scope envelopes by workspace, optional project,
-  origin instance, schema version, event or command ID, correlation and expiry.
-  Authorize publish, subscribe and execute separately at both ends. Use bounded
-  queues, per-source ordering, replay cursors, duplicate suppression and explicit
-  gap reporting. Give each rule one active evaluator and each action a stable
-  delivery ID. Reject stale generations and late actions. Retry receipts only
-  after uncertain side effects. Test duplicate events, loops, partitions,
-  leader handoff and cross-project denial. Keep history takeover dependent on
+- [x] **DIST-04 — Route events and commands.** [Live subscriptions and
+  rule actions](extension-contract.md#route-live-events-and-commands) use
+  authenticated anchors and generation-bound, versioned project streams.
+  Bounded journals expose ordered replay, expiry, duplicate suppression and
+  explicit gaps. The workspace leader evaluates pull-driven rules. Stable
+  delivery IDs and replicated receipts survive handoff. Tests cover two WASM
+  providers, duplicate delivery, loops, stale instances, cross-project denial,
+  revocation, partitions and leader transfer. History takeover remains with
   the journal ownership work below.
 - [ ] **DIST-05 — Prove desktop interaction end to end.** Bind a remote reward
   event to a named action exposed by a local extension and a separate scene

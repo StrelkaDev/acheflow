@@ -25,7 +25,7 @@ pub(super) fn allowed(p: &Principal) -> bool {
     ])
 }
 
-fn visible(p: &Principal, d: &Descriptor) -> bool {
+pub(super) fn visible(p: &Principal, d: &Descriptor) -> bool {
     match (d.kind, d.capability) {
         (Kind::Event, Some(C::ChatRead)) => p.allows(P::ChatRead),
         (Kind::Event, Some(C::AudienceRead)) => p.allows(P::InteractiveView),

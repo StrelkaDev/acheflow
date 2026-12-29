@@ -27,6 +27,7 @@ struct Spec {
     policy: Option<BTreeSet<Capability>>,
 }
 struct Entry {
+    journal: journal::Journal,
     spec: Spec,
     actor: String,
     generation: u64,
@@ -35,6 +36,7 @@ struct Entry {
     setting_options: BTreeMap<String, Vec<acheflow_extension_api::SettingOption>>,
 }
 mod discovery;
+mod journal;
 struct Running {
     descriptors: Vec<acheflow_extension_api::discovery::Descriptor>,
     spec: Spec,
@@ -312,6 +314,7 @@ impl Manager {
             self.states.lock().unwrap().insert(
                 provider.clone(),
                 Entry {
+                    journal: Default::default(),
                     spec: spec.clone(),
                     actor: actor.clone(),
                     generation: 0,

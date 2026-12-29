@@ -12,6 +12,10 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Request {
+    Subscribe {
+        actor: Box<acheflow_media_api::access::Session>,
+        query: Box<acheflow_media_api::routes::Subscription>,
+    },
     Discover {
         actor: Box<acheflow_media_api::access::Session>,
     },
@@ -21,6 +25,14 @@ pub(in crate::access) enum Request {
     },
     Exchange {
         exchange: Exchange,
+    },
+    Published {
+        authorization: Box<routing::Authorization>,
+    },
+    Authorize {
+        project_id: acheflow_media_api::server_workspace::ProjectId,
+        revision: u64,
+        send: Box<acheflow_media_api::remote_chat::SendRequest>,
     },
     Verify {
         project_id: acheflow_media_api::server_workspace::ProjectId,
@@ -33,6 +45,9 @@ pub(in crate::access) enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Response {
+    Events {
+        page: acheflow_media_api::routes::Page,
+    },
     Instances {
         directory: acheflow_media_api::discovery::Directory,
     },
@@ -44,6 +59,9 @@ pub(in crate::access) enum Response {
     },
     Page {
         page: ExchangePage,
+    },
+    Authorized {
+        authorization: Box<routing::Authorization>,
     },
     Verified {
         current: bool,
@@ -215,6 +233,22 @@ async fn apply(
         return Response::Unavailable;
     }
     match request {
+        Request::Subscribe {
+            actor: session,
+            query,
+        } => {
+            if session.server_id != actor
+                || session.user.id != session.device.user_id
+                || session.device.expires_at_ms <= now()
+                || query.stream.workspace_id != workspace
+            {
+                return Response::Rejected { status: 403 };
+            }
+            match routing::serve(access, &Principal(*session), &query).await {
+                Some(page) => Response::Events { page },
+                None => Response::Rejected { status: 403 },
+            }
+        }
         Request::Discover { actor: session } => {
             if session.server_id != actor
                 || session.user.id != session.device.user_id
@@ -267,6 +301,25 @@ async fn apply(
             {
                 Ok(page) => Response::Page { page },
                 Err(_) => Response::Unavailable,
+            }
+        }
+        Request::Published { authorization } => Response::Verified {
+            current: authorization.target.host_id == actor
+                && authorization.stream.workspace_id == workspace
+                && authorization.published(access).await,
+        },
+        Request::Authorize {
+            project_id,
+            revision,
+            send,
+        } => {
+            match remote_chat::verify_route(access, workspace, &project_id, actor, revision, &send)
+                .await
+            {
+                Some(auth) => Response::Authorized {
+                    authorization: Box::new(auth),
+                },
+                None => Response::Rejected { status: 403 },
             }
         }
         Request::Verify {

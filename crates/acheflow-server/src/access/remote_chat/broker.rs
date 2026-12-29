@@ -1,5 +1,5 @@
-use super::{ProjectId, storage_key};
 use super::*;
+use super::{ProjectId, storage_key};
 use acheflow_media_api::{
     control::RemoteChatRoute, server_membership::ServerRoster,
     server_workspace::SharedExecutorRules,
@@ -146,6 +146,35 @@ pub(in crate::access) struct LedgerChange {
 }
 
 impl Ledger {
+    pub(super) fn issued(&self, leader: &str, send: &SendRequest, time: u64) -> bool {
+        self.jobs
+            .get(&work_id(leader, &send.request_id))
+            .is_some_and(|(source, job)| {
+                source == leader
+                    && matches!(job.state, JobState::Taken)
+                    && job.expires > time
+                    && job.fingerprint == send_fingerprint(&WorkspaceCommand::Chat(send.clone()))
+            })
+    }
+
+    // The issuing leader and transport timestamp can change on replay.
+    // The replicated job remains the authority even after its local outbox is gone.
+    pub(in crate::access) fn receipt(
+        &self,
+        delivery: &str,
+        time: u64,
+    ) -> Option<Option<SendOutcome>> {
+        let (_, job) = self
+            .jobs
+            .values()
+            .find(|(_, j)| delivery_key(&j.request_id) == Some(delivery))?;
+        Some(match &job.state {
+            JobState::Done(result) => Some(result.clone()),
+            _ if time >= job.expires => Some(SendOutcome::Unknown {}),
+            _ => None,
+        })
+    }
+
     pub fn validates(&self, changes: &[LedgerChange]) -> bool {
         let mut ids = BTreeSet::new();
         let mut size = self.jobs.len();
@@ -191,6 +220,33 @@ impl Ledger {
 }
 
 impl Broker {
+    pub(super) fn route_sender(
+        &self,
+        w: &str,
+        project: &ProjectId,
+        auth: &routing::Authorization,
+    ) -> Option<ChatSender> {
+        if self.workspace != w
+            || self.project_id != *project
+            || self.raft_scope.as_ref()?.1 != auth.term
+        {
+            return None;
+        }
+        let ad = self.ads.get(&auth.target.host_id)?;
+        let provider = auth.target.instance_id.strip_prefix("provider.")?;
+        ad.senders
+            .iter()
+            .find(|s| {
+                ad.expires > now()
+                    && s.server_owned
+                    && s.sender.connection_id == auth.target.generation
+                    && s.target
+                        .split_once(':')
+                        .is_some_and(|(id, _)| id == provider)
+            })
+            .cloned()
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -470,7 +526,15 @@ impl Broker {
         let mut results = Vec::new();
         for send in request.outgoing {
             let key = (actor.to_owned(), send.request_id().to_owned());
-            let existing = self.jobs.get(&key);
+            let existing = self.jobs.get(&key).or_else(|| {
+                // Rule identity survives a change of leader and publisher reconnect.
+                if !routed(send.request_id()) {
+                    return None;
+                }
+                self.jobs
+                    .values()
+                    .find(|j| delivery_key(&j.request_id) == delivery_key(send.request_id()))
+            });
             let request_id = send.request_id().to_owned();
             let interaction = matches!(&send, WorkspaceCommand::Interaction(_));
             let expires = send
@@ -497,6 +561,7 @@ impl Broker {
                 && route.coordinator_epoch == self.epoch
             {
                 if let Some(expires) = expires
+                    && (!routed(&request_id) || replicated && actor == roster.coordinator_id)
                     && self.jobs.len() < MAX_JOBS
                     && policy.allows_server(&route.server_id, interaction)
                     && policy.allows_command(&self.ads, &send)
@@ -1142,7 +1207,7 @@ mod tests {
             1_000,
         );
         let send = SendRequest {
-            request_id: "1000:replicated".into(),
+            request_id: format!("1000:route-{}", "f".repeat(64)),
             target: worker().target,
             sender: directory.senders[0].sender.clone(),
             text: "plaintext stays at the issuing server".into(),
@@ -1205,6 +1270,22 @@ mod tests {
             JobState::Accepted
         ));
 
+        let delivery = "f".repeat(64);
+        assert_eq!(ledger.receipt(&delivery, 1004), Some(None));
+        let mut duplicate = send.clone();
+        duplicate.request_id = format!("1004:route-{delivery}");
+        let route = duplicate.sender.route.as_mut().unwrap();
+        route.coordinator_id = "successor".into();
+        route.coordinator_epoch = successor.epoch.clone();
+        let replay = successor.exchange(
+            "successor",
+            &roster,
+            request(vec![], vec![duplicate], vec![]),
+            policy,
+            1004,
+        );
+        assert_eq!(replay.results[0].outcome, SendOutcome::Unknown {});
+        assert_eq!(successor.jobs.len(), 1);
         let lookup = || Exchange {
             lookup: vec![send.request_id.clone()],
             ..request(vec![], vec![], vec![])
