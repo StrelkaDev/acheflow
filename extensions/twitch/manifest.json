@@ -9,6 +9,7 @@
       "capabilities": [
         "http",
         "chat",
+        "reward",
         "audience",
         "delete",
         "delivery",
@@ -189,6 +190,7 @@
     },
     "server": {
       "descriptors": [
+        {"kind":"event","id":"reward.redeemed","schema_version":1,"capability":"chat.read"},
         {"kind":"event","id":"chat.message","schema_version":1,"capability":"chat.read"},
         {"kind":"event","id":"audience.sample","schema_version":1,"capability":"audience.read"},
         {"kind":"action","id":"chat.send","schema_version":1,"capability":"chat.send"},
@@ -199,6 +201,7 @@
         "http",
         "websocket",
         "chat",
+        "reward",
         "audience",
         "delete",
         "delivery",

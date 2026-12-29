@@ -278,6 +278,8 @@ impl GuestManifest {
                         | "audience"
                         | "delete"
                         | "delivery"
+                        | "device_action"
+                        | "reward"
                         | "failure"
                         | "panel"
                         | "scene"

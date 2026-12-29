@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 struct Harness {
+    cue: Option<std::path::PathBuf>,
     endpoint: String,
     personal: std::cell::Cell<Option<Signal<bool>>>,
 }
@@ -97,6 +98,10 @@ fn app() -> Element {
     let catalog = use_hook(|| {
         let mut c = ClientCatalog::default();
         c.installed.insert("alpha".into(), installation());
+        c.installed.insert(
+            "cue".into(),
+            ClientCatalog::bundled().installed.remove("cue").unwrap(),
+        );
         Rc::new(c)
     });
     use_context_provider(|| catalog);
@@ -129,6 +134,9 @@ fn app() -> Element {
         )])
     });
     use_context_provider(|| sessions);
+    if let Some(path) = harness.cue.clone() {
+        return rsx! {crate::client_authorization::device::DeviceConsent{id:"cue".to_owned(),journal:path}};
+    }
     rsx! {if !personal(){ClientExecutionPanel{id:"alpha"}}}
 }
 fn settle(doc: &mut DioxusDocument) {
@@ -177,6 +185,7 @@ async fn personal_mode_does_not_collect_and_studio_mode_connects_automatically()
     });
     let harness = Rc::new(Harness {
         endpoint,
+        cue: None,
         personal: Default::default(),
     });
     let mut doc = DioxusDocument::new(
@@ -215,4 +224,178 @@ async fn personal_mode_does_not_collect_and_studio_mode_connects_automatically()
     }
     assert_eq!(count.load(Ordering::SeqCst), stopped);
     task.abort();
+}
+
+use blitz_traits::{
+    events::{
+        BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords,
+        UiEvent,
+    },
+    shell::Viewport,
+};
+fn click(doc: &mut DioxusDocument, selector: &str) {
+    let point = {
+        let document = doc.inner.borrow();
+        let id = document.query_selector(selector).unwrap().unwrap();
+        document.get_node(id).unwrap().absolute_position(8., 8.)
+    };
+    let pointer = |pressed| BlitzPointerEvent {
+        id: BlitzPointerId::Mouse,
+        is_primary: true,
+        coords: PointerCoords {
+            page_x: point.x,
+            page_y: point.y,
+            screen_x: point.x,
+            screen_y: point.y,
+            client_x: point.x,
+            client_y: point.y,
+        },
+        button: MouseEventButton::Main,
+        buttons: if pressed {
+            MouseEventButtons::Primary
+        } else {
+            MouseEventButtons::None
+        },
+        mods: Modifiers::empty(),
+        details: Default::default(),
+        element: Default::default(),
+        active_pointers: Default::default(),
+    };
+    doc.handle_ui_event(UiEvent::PointerMove(pointer(false)));
+    doc.handle_ui_event(UiEvent::PointerDown(pointer(true)));
+    doc.handle_ui_event(UiEvent::PointerUp(pointer(false)));
+    settle(doc);
+}
+
+#[tokio::test]
+async fn desktop_consent_gates_one_visible_wasm_pulse() {
+    use acheflow_media_api::control::StudioExecutorRequest;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let reports = Arc::new(AtomicUsize::new(0));
+    let received = reports.clone();
+    let connection = Arc::new(std::sync::Mutex::new(None::<Connection>));
+    let registered = connection.clone();
+    let time = now();
+    let task = tokio::spawn(async move {
+        let app = axum::Router::new()
+            .route(
+                "/api/control/state",
+                axum::routing::get(|| async {
+                    let mut value = snapshot();
+                    value.client_capabilities = vec![CapabilityGrant {
+                        provider: "cue".into(),
+                        account_id: "device".into(),
+                        channel_id: "pulse".into(),
+                        capabilities: [Capability::InteractionTrigger].into(),
+                    }];
+                    axum::Json(value)
+                }),
+            )
+            .route(
+                "/api/control/executor",
+                axum::routing::post(
+                    move |axum::Json(request): axum::Json<StudioExecutorRequest>| {
+                        let received = received.clone();
+                        let registered = registered.clone();
+                        async move {
+                            axum::Json(match request.operation {
+                                ExecutorRequest::Register { registration } => {
+                                    *registered.lock().unwrap() =
+                                        Some(registration.connections[0].clone());
+                                    json!(ExecutorStatus {
+                                        client_id: request.client_id,
+                                        generation: registration.generation,
+                                        connections: registration.connections,
+                                        expires_at_ms: time + 30000
+                                    })
+                                }
+                                ExecutorRequest::Claim { generation, .. }
+                                    if received.load(Ordering::SeqCst) < 2 =>
+                                {
+                                    let c = registered.lock().unwrap().clone().unwrap();
+                                    json!([ClaimedInstruction {
+                                        lease: 1,
+                                        instruction: Instruction {
+                                            workspace_id: "workspace".into(),
+                                            client_id: request.client_id,
+                                            connection_id: c.id.clone(),
+                                            connection: c,
+                                            generation,
+                                            id: format!("{time}:pulse"),
+                                            request_id: None,
+                                            action: ClientAction::TriggerInteraction {
+                                                id: "cue:pulse".into()
+                                            },
+                                            state: InstructionState::InFlight,
+                                            created_at_ms: time,
+                                            expires_at_ms: time + 30000,
+                                            external_id: None
+                                        }
+                                    }])
+                                }
+                                ExecutorRequest::Report { receipt, .. } => {
+                                    assert_eq!(receipt.outcome, ExecutionOutcome::Sent);
+                                    received.fetch_add(1, Ordering::SeqCst);
+                                    json!({})
+                                }
+                                ExecutorRequest::Unregister { .. } => {
+                                    *registered.lock().unwrap() = None;
+                                    json!({})
+                                }
+                                _ => json!([]),
+                            })
+                        }
+                    },
+                ),
+            );
+        axum::serve(listener, app).await.unwrap();
+    });
+    let path = std::env::temp_dir().join(format!("acheflow-cue-{}", crate::project::new_token()));
+    let harness = Rc::new(Harness {
+        cue: Some(path.clone()),
+        endpoint,
+        personal: Default::default(),
+    });
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(harness),
+        DocumentConfig {
+            font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
+                "../../../assets/DejaVuSans.woff2"
+            ))),
+            ..Default::default()
+        },
+    );
+    doc.initial_build();
+    doc.inner.borrow_mut().set_viewport(Viewport {
+        window_size: (720, 480),
+        ..Default::default()
+    });
+    settle(&mut doc);
+    assert!(connection.lock().unwrap().is_none());
+    click(&mut doc, "button");
+    for _ in 0..400 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        settle(&mut doc);
+        if reports.load(Ordering::SeqCst) == 2 {
+            break;
+        }
+    }
+    let html = doc.inner.borrow().root_element().outer_html();
+    assert_eq!(reports.load(Ordering::SeqCst), 2, "{html}");
+    assert!(
+        html.contains("received: 1") || html.contains("устройстве: 1"),
+        "{html}"
+    );
+    click(&mut doc, "button");
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        settle(&mut doc);
+        if connection.lock().unwrap().is_none() {
+            break;
+        }
+    }
+    assert!(connection.lock().unwrap().is_none());
+    task.abort();
+    std::fs::remove_dir_all(path).unwrap();
 }

@@ -11,6 +11,8 @@ use tokio_tungstenite::{
 };
 
 mod journal;
+mod device;
+pub use device::PulseCounter;
 
 pub fn journal_error(error: &str) -> bool {
     matches!(error, journal::INVALID | journal::IO)
@@ -43,6 +45,7 @@ pub struct ProviderRuntime {
     pub(crate) journal: journal::Journal,
     account_sink: Option<AccountSink>,
     account_fault: bool,
+    pulse: std::sync::Weak<PulseCounter>,
     action_phase: u8,
     action_writes: usize,
 }
@@ -69,6 +72,14 @@ impl ProviderRuntime {
         host: acheflow_extension_api::parts::ExecutionHost,
     ) -> Result<Self, String> {
         manifest.require_host(host)?;
+        if manifest.capabilities.iter().any(|c|c=="device_action")
+            && (host!=acheflow_extension_api::parts::ExecutionHost::Client
+                || manifest.selected_host()!=Some(host)
+                || !manifest.services.is_empty()
+                || manifest.capabilities.iter().any(|c|!matches!(c.as_str(),"channel"|"device_action"))
+                || !manifest.descriptors.iter().any(|d| d.kind==acheflow_extension_api::discovery::Kind::Action && d.id=="interaction.trigger" && d.schema_version==1)){
+            return Err("Invalid local cue declaration".into());
+        }
         manifest.validate()?;
         let config = manifest.settings_config(&config);
         if manifest.execution_side != ExecutionSide::Client
@@ -91,6 +102,7 @@ impl ProviderRuntime {
             journal: Default::default(),
             account_sink: None,
             account_fault: false,
+            pulse: Default::default(),
             action_phase: 0,
             action_writes: 0,
         })
@@ -169,6 +181,7 @@ impl ProviderRuntime {
             return Err("provider identity mismatch".into());
         }
         self.journal.reset_session();
+        self.pulse = Default::default();
         self.identity.connection = connection;
         self.identity.generation = self
             .identity
@@ -450,6 +463,7 @@ impl ProviderRuntime {
         claim: ClaimedInstruction,
         now: u64,
     ) -> Result<(ExecutionReceipt, Vec<Value>), String> {
+        let started = std::time::Instant::now();
         let i = &claim.instruction;
         self.load_journal(now)?;
         if let Some(receipt) = self.journal.replay(&claim)? {
@@ -501,6 +515,11 @@ impl ProviderRuntime {
             Ok(Ok(output)) => output,
             _ => return Ok((receipt, vec![])),
         };
+        if self.manifest.capabilities.iter().any(|c| c == "device_action") {
+            receipt.outcome = self.apply_pulse(&claim, &output, started.elapsed(), remaining);
+            self.journal.finish(&receipt)?;
+            return Ok((receipt, vec![]));
+        }
         if let Some(effect) = output.iter().find(|e| {
             e["type"] == "delivery"
                 && e["request_id"] == i.id

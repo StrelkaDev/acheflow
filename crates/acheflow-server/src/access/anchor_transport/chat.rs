@@ -32,7 +32,7 @@ pub(in crate::access) enum Request {
     Authorize {
         project_id: acheflow_media_api::server_workspace::ProjectId,
         revision: u64,
-        send: Box<acheflow_media_api::remote_chat::SendRequest>,
+        send: Box<acheflow_media_api::remote_chat::WorkspaceCommand>,
     },
     Verify {
         project_id: acheflow_media_api::server_workspace::ProjectId,

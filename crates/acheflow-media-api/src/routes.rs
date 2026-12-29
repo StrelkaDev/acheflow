@@ -61,6 +61,7 @@ pub struct Rule {
 pub struct Poll {
     pub subscription: Subscription,
     pub rule: Option<Rule>,
+    pub reward: Option<RewardBinding>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -69,4 +70,20 @@ pub struct ReceiptQuery {
     pub workspace_id: String,
     pub project_id: ProjectId,
     pub delivery_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RewardBinding {
+    pub id: String,
+    pub reward_id: String,
+    pub device: NamedAction,
+    pub scene: NamedAction,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedAction {
+    pub interaction_id: String,
+    pub executor: crate::remote_chat::InteractionTarget,
 }

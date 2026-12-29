@@ -1,4 +1,5 @@
 mod permissions;
+mod rewards;
 mod personal_chat;
 use crate::localization::{tr, tr_text, trf};
 use crate::{
@@ -366,6 +367,9 @@ pub fn InteractivePage(#[props(default)] relay_mode: bool, #[props(default)] rea
                     }
                 }
             } else if can_edit_rules {
+                if state.workspace_command_routing && crate::server_access::allows_all(&[P::ChatRead,P::InteractiveManage,P::ScenesManage]){
+                    rewards::Rewards{key:"{client.project.read().id}:{client.project.read().project_id.as_str()}:{client.project.read().server_url}"}
+                }
                 CommandEditor{channel:state.channels.iter().find(|c|c.capabilities.iter().any(|s|s=="chat.send")).map(|c|c.key()).unwrap_or_default()}
             } else if read_only && !state.interactions.is_empty() {
                 section {class:"panel",
@@ -775,6 +779,7 @@ fn ClientIntegrationCard(id: String, name: String) -> Element {
     let mut client = use_context::<ControlClient>();
     let catalog = use_context::<Rc<ClientCatalog>>();
     let manifest = &catalog.installed[&id].manifest;
+    let device_action=manifest.capabilities.iter().any(|cap|cap=="device_action");
     let enabled = client
         .project
         .read()
@@ -786,9 +791,9 @@ fn ClientIntegrationCard(id: String, name: String) -> Element {
     rsx! {
         section{class:if enabled{"panel extension-card enabled client-integration"}else{"panel extension-card client-integration"},
             div{class:"panel-heading",
-                div{class:"extension-identity",h2{"{name}"}if enabled{crate::client_authorization::AccountSummary{id:id.clone()}}else{span{class:"badge",{tr("Disabled")}}}}
+                div{class:"extension-identity",h2{{tr_text(&name)}}if enabled{if device_action{span{class:"badge",{tr("Device action")}}}else{crate::client_authorization::AccountSummary{id:id.clone()}}}else{span{class:"badge",{tr("Disabled")}}}}
                 div{class:"extension-card-actions",
-                if enabled{crate::server_settings::ActionButton{id:format!("client-settings-{id}"),expanded:Some(expanded()),onclick:move |_|expanded.set(!expanded()),if expanded(){{tr("Close settings")}}else{{tr("Account & settings")}}}}
+                if enabled{crate::server_settings::ActionButton{id:format!("client-settings-{id}"),expanded:Some(expanded()),onclick:move |_|expanded.set(!expanded()),if expanded(){{tr("Close settings")}}else if device_action{{tr("Local consent")}}else{{tr("Account & settings")}}}}
                 button{class:if enabled{"extension-toggle selected"}else{"extension-toggle"},role:"switch","aria-label":trf("Enable {0} locally for this workspace", &[&name]),"aria-checked":enabled.to_string(),"aria-controls":"client-extension-{id}",
                     onclick:move |_|{client.project.write().client_extensions.entry(toggle_id.clone()).or_default().enabled = !enabled;},
                     onkeydown:move |event|{if event.key()==Key::Named(NamedKey::Enter)||event.key()==Key::Character(" ".into()){event.prevent_default();client.project.write().client_extensions.entry(key_id.clone()).or_default().enabled = !enabled;}},
@@ -799,7 +804,11 @@ fn ClientIntegrationCard(id: String, name: String) -> Element {
             if enabled{div{class:"padded extension-settings",hidden:!expanded(),id:"client-extension-{id}",
                 div{class:"extension-fields",for setting in manifest.settings.iter().filter(|s|!s.secret && !s.toggle && !manifest.application_setup.as_ref().is_some_and(|setup|setup.settings.contains(&s.id))).cloned(){ExtensionSetting{key:"{setting.id}",extension:id.clone(),setting,local:true}}}
                 div{class:"extension-functions",for setting in manifest.settings.iter().filter(|s|!s.secret && s.toggle).cloned(){ExtensionSetting{key:"{setting.id}",extension:id.clone(),setting,local:true}}}
-                crate::client_authorization::ClientAuthorization{key:"{client.project.read().id}:{id}",id:id.clone(),name:name.clone()}
+                if device_action{
+                    if expanded(){{local_device(id.clone(),client)}}
+                }else{
+                    crate::client_authorization::ClientAuthorization{key:"{client.project.read().id}:{id}",id:id.clone(),name:name.clone()}
+                }
             }}
         }
     }
@@ -817,4 +826,17 @@ pub(crate) fn money(amount: u64, places: u8) -> String {
             width = usize::from(places.min(6))
         )
     }
+}
+
+#[cfg(not(target_arch="wasm32"))]
+fn local_device(id:String,client:ControlClient)->Element{
+ let w=client.project.read();
+ let identity=crate::server_access::identity().unwrap_or_default();
+ let key=format!("{}:{}:{}:{}:{}",w.id,w.project_id.as_str(),w.server_url,identity,id);
+ let Ok(path)=crate::workspaces::storage_path() else{return rsx!{p{role:"alert",{tr("Execution journal unavailable. Provider actions suspended.")}}}};
+ rsx!{crate::client_authorization::device::DeviceConsent{key:"{key}",id,journal:path.with_extension("executions")}}
+}
+#[cfg(target_arch="wasm32")]
+fn local_device(_:String,_:ControlClient)->Element{
+ rsx!{p{class:"form-help",{tr("Local cues require the desktop app.")}}}
 }

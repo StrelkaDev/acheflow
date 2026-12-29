@@ -458,15 +458,13 @@ placement. Each step includes regression coverage for single-server operation.
   providers, duplicate delivery, loops, stale instances, cross-project denial,
   revocation, partitions and leader transfer. History takeover remains with
   the journal ownership work below.
-- [ ] **DIST-05 — Prove desktop interaction end to end.** Bind a remote reward
-  event to a named action exposed by a local extension and a separate scene
-  effect. Use a host adapter in the interactive desktop session with explicit
-  local consent, validated arguments and an allowlist. Never accept remote
-  shell text or infer OS access from workspace administration. Show each
-  action's result independently. Verify one observed action after duplicate
-  delivery, no action after withdrawal or expiry, no execution on a replacement
-  device, and an unknown outcome after a lost acknowledgment. Exercise a
-  headless device action using the same contract without desktop dependencies.
+- [x] **DIST-05 — Prove desktop interaction end to end.** A remote
+  [chat reward](extension-contract.md#bind-a-reward-to-a-device-and-a-scene)
+  drives a locally approved WASM cue and an independent scene rotation.
+  Studio shows separate receipts. The desktop and headless adapters share
+  a typed pulse with fixed arguments. Device consent ends on withdrawal or
+  session replacement. Tests cover duplicate delivery, expiry, a lost
+  acknowledgment, a stale device and independent scene success.
 - [ ] **DIST-06 — Assign independent jobs and media routes.** Give collection,
   rule evaluation, rendering, publishing and relay separate start, stop,
   health and ownership records. Preserve exclusive collectors and fence old

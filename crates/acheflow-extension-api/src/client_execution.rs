@@ -199,6 +199,13 @@ pub struct ExecutionReceipt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientEvent {
+    Reward {
+        platform: String,
+        channel_id: String,
+        reward_id: String,
+        redemption_id: String,
+        occurred_at_ms: u64,
+    },
     Chat {
         message: crate::interaction::ChatMessage,
     },
@@ -213,7 +220,7 @@ pub enum ClientEvent {
 impl ClientEvent {
     pub fn capability(&self) -> Capability {
         match self {
-            Self::Chat { .. } | Self::Delete { .. } | Self::ClearChat { .. } => {
+            Self::Reward { .. } | Self::Chat { .. } | Self::Delete { .. } | Self::ClearChat { .. } => {
                 Capability::ChatRead
             }
             Self::Audience { .. } => Capability::AudienceRead,

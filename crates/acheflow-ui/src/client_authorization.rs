@@ -827,3 +827,6 @@ use native::drive;
 // mount a reader/reactor; shared chat is delivered by the server.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod execution;
+
+#[cfg(not(target_arch="wasm32"))]
+pub(crate) mod device;

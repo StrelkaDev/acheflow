@@ -1,12 +1,9 @@
 //! Persistent native execution for enabled, locally authorized guest installations.
 use super::*;
 use crate::localization::{tr, tr_text};
-use acheflow_client::{
-    bridge::ExecutorConnection,
-    runtime::{Identity, ProviderRuntime},
-};
+use acheflow_client::runtime::{Identity, ProviderRuntime};
 use acheflow_extension_api::client_execution::*;
-use acheflow_media_api::control::{ControlAction, ControlRequest};
+use super::device::{Registration, authorize};
 
 #[component]
 pub(crate) fn ClientExecutionPanel(id: String) -> Element {
@@ -211,42 +208,6 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
     }}
 }
 
-struct Registration {
-    endpoint: String,
-    workspace: acheflow_media_api::server_workspace::ProjectTarget,
-    actor: String,
-    generation: Option<u64>,
-}
-impl Registration {
-    fn bridge(&self) -> Result<ExecutorConnection, String> {
-        ExecutorConnection::studio(
-            self.endpoint.clone(),
-            self.workspace.clone(),
-            self.actor.clone(),
-        )
-    }
-    async fn withdraw(&mut self) -> Result<(), String> {
-        if let Some(generation) = self.generation.take() {
-            self.bridge()?.disconnect(generation).await?;
-        }
-        Ok(())
-    }
-}
-impl Drop for Registration {
-    fn drop(&mut self) {
-        if let Some(generation) = self.generation.take()
-            && let Ok(bridge) = self.bridge()
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            // Scope/task cancellation drops provider I/O immediately; revoke server
-            // authority independently. A failed unregister expires under the TTL.
-            handle.spawn(async move {
-                let _ = bridge.disconnect(generation).await;
-            });
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct ExecutionSignals {
     pub(super) client: crate::control_client::ControlClient,
@@ -411,56 +372,6 @@ pub(super) async fn run(
             output = runtime.turn(event, now()).await?;
         }
     }
-}
-
-async fn authorize(
-    client: crate::control_client::ControlClient,
-    workspace: &crate::project::Workspace,
-    connection: &Connection,
-    mut permissions: Signal<std::collections::BTreeSet<String>>,
-) -> Result<(), String> {
-    let snapshot = crate::control_client::fetch(workspace, None).await?;
-    if snapshot.workspace_id.as_deref() != Some(workspace.id.as_str())
-        || snapshot.project_id.as_ref() != Some(&workspace.project_id)
-    {
-        return Err("Apply this workspace to its server to connect live chat.".into());
-    }
-    let key = serde_json::to_string(&(
-        workspace.id.as_str(),
-        workspace.server_url.as_str(),
-        connection.account_id.as_str(),
-        connection.channel_id.as_str(),
-    ))
-    .map_err(|_| "Invalid permission identity")?;
-    let mut grants = snapshot.client_capabilities.clone();
-    if !grants.iter().any(|g| {
-        g.provider == connection.provider
-            && g.account_id == connection.account_id
-            && g.channel_id == connection.channel_id
-    }) {
-        if permissions.peek().contains(&key) {
-            return Err("This channel's workspace permissions were revoked. Re-enable the local integration to reconnect.".into());
-        }
-        // Explicitly starting local collection with its guest-declared functions is the
-        // Studio operator's grant. Existing (possibly narrower) policy is preserved.
-        grants.push(CapabilityGrant {
-            provider: connection.provider.clone(),
-            account_id: connection.account_id.clone(),
-            channel_id: connection.channel_id.clone(),
-            capabilities: connection.capabilities.clone(),
-        });
-        let request = ControlRequest {
-            project_id: workspace.project_id.clone(),
-            workspace_id: workspace.id.clone(),
-            request_id: format!("{}:{}", now(), crate::project::new_token()),
-            expected_revision: snapshot.revision,
-            action: ControlAction::SetClientCapabilities { grants },
-        };
-        let snapshot = crate::control_client::fetch(workspace, Some(request)).await?;
-        client.accept(snapshot);
-    }
-    permissions.write().insert(key);
-    Ok(())
 }
 
 fn widget_view(widget: PanelWidget, action: Callback<Value>) -> Element {

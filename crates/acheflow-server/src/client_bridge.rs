@@ -308,6 +308,15 @@ async fn call_inner(
                 return Err("forbidden: event capability is not granted".into());
             }
             let effect = match event {
+                ClientEvent::Reward {platform,channel_id,reward_id,redemption_id,occurred_at_ms} => {
+                    if server_provider!=Some(platform.as_str()) || platform!=connection.provider || channel_id!=connection.channel_id ||
+                    ![&reward_id,&redemption_id].iter().all(|v|acheflow_extension_api::integration::valid_id(v,128)) {
+                        return Err("forbidden: invalid reward source".into());
+                    }
+                    let payload=json!({"platform":platform,"channel_id":channel_id,"reward_id":reward_id,"redemption_id":redemption_id,"occurred_at_ms":occurred_at_ms});
+                    host.providers.record_event(&connection.provider,&actor.id,&connection_id,&json!({"type":"reward","reward":payload}),now_ms());
+                    return Ok(json!({"ok":true}));
+                }
                 ClientEvent::Chat { message } => {
                     if message.platform != connection.provider
                         || message.channel_id != connection.channel_id

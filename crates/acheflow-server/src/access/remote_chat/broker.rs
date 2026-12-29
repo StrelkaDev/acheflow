@@ -146,14 +146,20 @@ pub(in crate::access) struct LedgerChange {
 }
 
 impl Ledger {
-    pub(super) fn issued(&self, leader: &str, send: &SendRequest, time: u64) -> bool {
+    pub(in crate::access) fn is_interaction(&self, delivery: &str) -> Option<bool> {
         self.jobs
-            .get(&work_id(leader, &send.request_id))
+            .values()
+            .find(|(_, j)| delivery_key(&j.request_id) == Some(delivery))
+            .map(|(_, j)| j.interaction)
+    }
+    pub(super) fn issued(&self, leader: &str, send: &WorkspaceCommand, time: u64) -> bool {
+        self.jobs
+            .get(&work_id(leader, send.request_id()))
             .is_some_and(|(source, job)| {
                 source == leader
                     && matches!(job.state, JobState::Taken)
                     && job.expires > time
-                    && job.fingerprint == send_fingerprint(&WorkspaceCommand::Chat(send.clone()))
+                    && job.fingerprint == send_fingerprint(send)
             })
     }
 

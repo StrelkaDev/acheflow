@@ -2,7 +2,11 @@ use super::*;
 use acheflow_extension_api::{
     client_execution::Capability as C, discovery::Kind, integration::valid_id,
 };
-use acheflow_media_api::{access::Session, remote_chat::SendRequest, routes::*};
+use acheflow_media_api::{
+    access::Session,
+    remote_chat::{InteractionRequest, SendOutcome, WorkspaceCommand},
+    routes::*,
+};
 use anchor_transport::chat::{self, Request, Response};
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +25,8 @@ fn readable(p: &Principal, q: &Subscription) -> bool {
         && op.schema_version == 1
         && matches!(
             (op.id.as_str(), op.capability),
-            ("chat.message", Some(C::ChatRead)) | ("audience.sample", Some(C::AudienceRead))
+            ("chat.message" | "reward.redeemed", Some(C::ChatRead))
+                | ("audience.sample", Some(C::AudienceRead))
         )
         && discovery::visible(p, op)
 }
@@ -29,6 +34,15 @@ fn valid_payload(s: &Stream, e: &Event) -> bool {
     let Some(provider) = s.origin.instance_id.strip_prefix("provider.") else {
         return false;
     };
+    if s.origin.operation.id == "reward.redeemed" {
+        return e.payload["platform"] == provider
+            && ["channel_id", "reward_id", "redemption_id"]
+                .iter()
+                .all(|k| e.payload[k].as_str().is_some_and(|v| valid_id(v, 128)))
+            && e.payload["occurred_at_ms"]
+                .as_u64()
+                .is_some_and(|t| t.abs_diff(e.published_at_ms) <= 10000);
+    }
     match s.origin.operation.capability {
         Some(C::ChatRead) => serde_json::from_value::<
             acheflow_extension_api::interaction::ChatMessage,
@@ -68,7 +82,41 @@ pub(super) async fn serve(a: &Access, p: &Principal, q: &Subscription) -> Option
     }
     a.host.providers.event_page(q, now())
 }
+fn reward_permission(p: &Principal) -> bool {
+    p.all(&[P::ChatRead, P::InteractiveManage, P::ScenesManage])
+}
+
+fn endpoint(action: &NamedAction) -> Option<Endpoint> {
+    let route = action.executor.route.as_ref()?;
+    let (provider, _) = action.interaction_id.split_once(':')?;
+    if !remote_chat::valid_interaction_id(&action.interaction_id) {
+        return None;
+    }
+    let (instance_id, generation) = match &action.executor.client {
+        Some(client) => (format!("device.{provider}"), client.connection_id.clone()),
+        None => (format!("scene.{provider}"), route.node_epoch.clone()),
+    };
+    Some(Endpoint {
+        host_id: route.server_id.clone(),
+        instance_id,
+        generation,
+        operation: acheflow_extension_api::discovery::Descriptor {
+            kind: Kind::Action,
+            id: "interaction.trigger".into(),
+            schema_version: 1,
+            capability: Some(C::InteractionTrigger),
+        },
+    })
+}
+
 fn executable(p: &Principal, s: &Stream, target: &Endpoint) -> bool {
+    if s.origin.operation.id == "reward.redeemed" {
+        return reward_permission(p)
+            && target.operation.id == "interaction.trigger"
+            && target.operation.schema_version == 1
+            && target.operation.kind == Kind::Action
+            && target.operation.capability == Some(C::InteractionTrigger);
+    }
     // Only telemetry can drive chat. A chat echo cannot become another command.
     s.origin.operation.capability == Some(C::AudienceRead)
         && p.all(&[P::InteractiveManage, P::InteractiveView, P::ServerChatSend])
@@ -120,12 +168,11 @@ impl Authorization {
                     })
             })
     }
-    pub(super) async fn accepts(&self, a: &Access, send: &SendRequest) -> bool {
+    pub(super) async fn accepts(&self, a: &Access, send: &WorkspaceCommand) -> bool {
         let p = Principal(self.actor.clone());
         self.actor.device.expires_at_ms > now()
             && self.expires_at_ms > now()
-            && self.target.generation == send.sender.connection_id
-            && send.sender.route.as_ref().is_some_and(|r| {
+            && send.route().is_some_and(|r| {
                 r.coordinator_id == self.actor.server_id && r.server_id == self.target.host_id
             })
             && executable(&p, &self.stream, &self.target)
@@ -141,13 +188,26 @@ impl Authorization {
                 .await,
                 Ok(Response::Verified { current: true })
             )
-            && live(a, &p, &self.stream, &self.target).await
+            && match send {
+                WorkspaceCommand::Chat(chat) => {
+                    self.target.generation == chat.sender.connection_id
+                        && live(a, &p, &self.stream, &self.target).await
+                }
+                WorkspaceCommand::Interaction(i) => {
+                    active(a, &self.stream)
+                        && endpoint(&NamedAction {
+                            executor: i.executor.clone(),
+                            interaction_id: i.interaction_id.clone(),
+                        })
+                        .as_ref()
+                            == Some(&self.target)
+                }
+            }
     }
 }
 
-fn delivery(s: &Stream, e: &Event, r: &Rule) -> String {
-    let bytes =
-        serde_json::to_vec(&(&s.workspace_id, &s.project_id, &e.id, &r.id, &r.action_id)).unwrap();
+fn delivery(s: &Stream, e: &Event, rule: &str, action: &str) -> String {
+    let bytes = serde_json::to_vec(&(&s.workspace_id, &s.project_id, &e.id, rule, action)).unwrap();
     openssl::sha::sha256(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -168,10 +228,14 @@ pub(super) async fn handle(
             .filter(|p| {
                 active(&a, s)
                     && readable(p, q)
-                    && input
-                        .rule
-                        .as_ref()
-                        .is_none_or(|r| executable(p, s, &r.target))
+                    && input.reward.as_ref().is_none_or(|_| {
+                        input.rule.is_none()
+                            && s.origin.operation.id == "reward.redeemed"
+                            && reward_permission(p)
+                    })
+                    && input.rule.as_ref().is_none_or(|r| {
+                        s.origin.operation.id == "audience.sample" && executable(p, s, &r.target)
+                    })
             })
             .ok_or_else(denied)
     };
@@ -219,18 +283,29 @@ pub(super) async fn handle(
         return Err(denied());
     }
     let mut commands = Vec::new();
-    if let Some(rule) = input.rule.as_ref() {
+    if input.rule.is_some() || input.reward.is_some() {
         if page.events.len() > 1 {
             page.events.truncate(1);
             page.cursor.after = page.events[0].position;
             page.more = true;
         }
-        if !valid_id(&rule.id, 96)
-            || !valid_id(&rule.action_id, 96)
-            || rule.text.trim().is_empty()
-            || rule.text.len() > 8192
+        if let Some(rule) = &input.rule
+            && (!valid_id(&rule.id, 96)
+                || !valid_id(&rule.action_id, 96)
+                || rule.text.trim().is_empty()
+                || rule.text.len() > 8192)
         {
             return Err(Error(422, "Invalid route action."));
+        }
+        if let Some(binding) = &input.reward
+            && (!valid_id(&binding.id, 96)
+                || !valid_id(&binding.reward_id, 128)
+                || binding.device.executor.client.is_none()
+                || binding.scene.executor.client.is_some()
+                || endpoint(&binding.device).is_none()
+                || endpoint(&binding.scene).is_none())
+        {
+            return Err(Error(422, "Invalid reward binding."));
         }
         let dispatch = workspace_quorum::chat_dispatch(&a, w).await?;
         if dispatch.project_id != *project || dispatch.scope.0 != group.network_id {
@@ -239,16 +314,40 @@ pub(super) async fn handle(
         let p = authorize()?;
         if !page.gap {
             for event in &page.events {
-                let auth = Authorization {
+                let auth = |target| Authorization {
                     actor: p.0.clone(),
                     stream: s.clone(),
-                    target: rule.target.clone(),
+                    target,
                     correlation_id: event.id.clone(),
                     position: event.position,
                     expires_at_ms: event.expires_at_ms.min(p.0.device.expires_at_ms),
                     term: dispatch.scope.1,
                 };
-                let delivery_id = delivery(s, event, rule);
+                if let Some(binding) = &input.reward {
+                    if event.payload["reward_id"] != binding.reward_id {
+                        continue;
+                    }
+                    for (name, action) in [("device", &binding.device), ("scene", &binding.scene)] {
+                        let target = endpoint(action).ok_or_else(denied)?;
+                        let delivery_id = delivery(s, event, &binding.id, name);
+                        let id = format!("{}:route-{delivery_id}", event.published_at_ms);
+                        let command = InteractionRequest {
+                            request_id: id.clone(),
+                            executor: action.executor.clone(),
+                            interaction_id: action.interaction_id.clone(),
+                        };
+                        let outcome = match dispatch.ledger.receipt(&delivery_id, now()) {
+                            Some(status) => status,
+                            None => remote_chat::route_interaction(&a, auth(target), command)
+                                .unwrap_or(Some(SendOutcome::Rejected {})),
+                        };
+                        commands.push(serde_json::json!({"action":name,"id":id,"delivery_id":delivery_id,"correlation_id":event.id,"expires_at_ms":event.expires_at_ms.min(p.0.device.expires_at_ms),"target":action,"outcome":outcome}));
+                    }
+                    continue;
+                }
+                let Some(rule) = &input.rule else { continue };
+                let auth = auth(rule.target.clone());
+                let delivery_id = delivery(s, event, &rule.id, &rule.action_id);
                 let id = format!("{}:route-{delivery_id}", event.published_at_ms);
                 let status = match dispatch.ledger.receipt(&delivery_id, now()) {
                     Some(status) => status,
@@ -277,10 +376,10 @@ pub(super) async fn receipt(
     Json(q): Json<ReceiptQuery>,
 ) -> Result<Json<serde_json::Value>, Error> {
     let check = || {
-        grant
-            .current()
-            .is_some_and(|p| p.all(&[P::InteractiveManage, P::InteractiveView, P::ServerChatSend]))
-            && a.host.active_project_id(&q.workspace_id).as_ref() == Some(&q.project_id)
+        grant.current().is_some_and(|p| {
+            reward_permission(&p)
+                || p.all(&[P::InteractiveManage, P::InteractiveView, P::ServerChatSend])
+        }) && a.host.active_project_id(&q.workspace_id).as_ref() == Some(&q.project_id)
     };
     if !check()
         || q.delivery_id.len() != 64
@@ -290,6 +389,17 @@ pub(super) async fn receipt(
     }
     let d = workspace_quorum::chat_dispatch(&a, &q.workspace_id).await?;
     if !check() || d.project_id != q.project_id {
+        return Err(denied());
+    }
+    if let Some(interaction) = d.ledger.is_interaction(&q.delivery_id)
+        && !grant.current().is_some_and(|p| {
+            if interaction {
+                reward_permission(&p)
+            } else {
+                p.all(&[P::InteractiveManage, P::InteractiveView, P::ServerChatSend])
+            }
+        })
+    {
         return Err(denied());
     }
     let outcome = d.ledger.receipt(&q.delivery_id, now()).unwrap_or(Some(

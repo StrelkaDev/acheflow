@@ -68,10 +68,13 @@ fn settle(doc: &mut DioxusDocument) {
     panic!("extension UI did not settle");
 }
 fn toggle(doc: &mut DioxusDocument) {
+    toggle_selected(doc, "[role='tabpanel']:not([hidden]) button[role='switch']");
+}
+fn toggle_selected(doc: &mut DioxusDocument, selector:&str) {
     let id = doc
         .inner
         .borrow()
-        .query_selector("[role='tabpanel']:not([hidden]) button[role='switch']")
+        .query_selector(selector)
         .unwrap()
         .unwrap();
     doc.inner.borrow_mut().set_focus_to(id);
@@ -761,9 +764,9 @@ async fn client_installations_are_editable_offline_and_never_mutate_server_setti
     let mut client = harness.client.get().unwrap();
     assert!(exists(&doc, ".client-integration"));
     assert!(client.state.read().is_none());
-    toggle(&mut doc);
+    toggle_selected(&mut doc, "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']");
     let catalog = acheflow_client::catalog::ClientCatalog::bundled();
-    let id = catalog.installed.keys().next().unwrap();
+    let id = "twitch";
     assert!(client.project.read().client_extensions[id].enabled);
     assert!(client.project.read().extensions.is_empty());
     assert!(!(client.busy)());
@@ -814,7 +817,7 @@ async fn local_guest_panel_keeps_manual_tokens_out_of_workspace_and_server_paylo
     );
     doc.initial_build();
     settle(&mut doc);
-    toggle(&mut doc);
+    toggle_selected(&mut doc, "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']");
     open_client_settings(&mut doc, "twitch");
     assert!(!exists(
         &doc,
@@ -974,9 +977,9 @@ async fn extension_scope_tabs_keep_drafts_separate_and_follow_keyboard_focus() {
     assert!(exists(&doc, "#extensions-tab-client[aria-selected='true']"));
     assert!(exists(&doc, "#extensions-panel-client:not([hidden])"));
     assert!(exists(&doc, "#extensions-panel-server[hidden]"));
-    toggle(&mut doc);
+    toggle_selected(&mut doc, "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']");
     let catalog = acheflow_client::catalog::ClientCatalog::bundled();
-    let local = catalog.installed.keys().next().unwrap();
+    let local = "twitch";
     open_application_credentials(&mut doc, local);
     let input = doc
         .inner
@@ -1509,4 +1512,24 @@ async fn server_integrations_report_host_status_without_exposing_account_identif
             .text_content()
             .contains("Account authorization required")
     );
+}
+
+#[tokio::test]
+async fn cue_card_is_off_by_default_and_requires_session_consent() {
+    let harness = Rc::new(Harness::default());
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(local_client_app).with_root_context(harness),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    settle(&mut doc);
+    let switch="button[aria-controls='client-extension-cue']";
+    assert!(!exists(&doc,"#client-extension-cue"));
+    toggle_selected(&mut doc,switch);
+    assert!(!exists(&doc,"#client-extension-cue .local-extension-action"));
+    open_client_settings(&mut doc,"cue");
+    assert!(exists(&doc,"#client-extension-cue .local-extension-action"));
+    assert!(!exists(&doc,"#client-extension-cue .client-authorization"));
+    toggle_selected(&mut doc,switch);
+    assert!(!exists(&doc,"#client-extension-cue"));
 }

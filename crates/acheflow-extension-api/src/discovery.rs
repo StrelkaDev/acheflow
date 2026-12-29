@@ -64,6 +64,7 @@ pub(crate) fn validate_part(m: &GuestManifest) -> Result<(), String> {
     for d in &m.descriptors {
         let has = |s: &str| m.capabilities.iter().any(|v| v == s);
         let valid = match d.kind {
+            Kind::Event if d.id=="reward.redeemed"=>d.capability==Some(Capability::ChatRead)&&has("reward"),
             Kind::Event => has(if d.capability == Some(Capability::ChatRead) {
                 "chat"
             } else {

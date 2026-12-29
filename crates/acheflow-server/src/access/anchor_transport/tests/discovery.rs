@@ -14,10 +14,12 @@ fn install(peer: &Access, id: &str, grant: CapabilityGrant) {
         json!([{"kind":"event","id":"chat.message","schema_version":1,"capability":"chat.read"},{"kind":"action","id":"chat.send","schema_version":1,"capability":"chat.send"}])
     } else {
         package.module = include_bytes!("../../../../tests/fixtures/audience.wasm").to_vec();
-        manifest.capabilities.push("audience".into());
+        manifest
+            .capabilities
+            .extend(["audience".into(), "reward".into()]);
         manifest.subscriptions.clear();
         manifest.supported_actions = Some(vec![]);
-        json!([{"kind":"event","id":"audience.sample","schema_version":1,"capability":"audience.read"}])
+        json!([{"kind":"event","id":"audience.sample","schema_version":1,"capability":"audience.read"},{"kind":"event","id":"reward.redeemed","schema_version":1,"capability":"chat.read"}])
     };
     manifest.descriptors = serde_json::from_value(descriptors).unwrap();
     manifest.validate().unwrap();
@@ -57,15 +59,27 @@ async fn discover(origin: &Arc<Access>, token: &str, a: &Arc<Access>, b: &Arc<Ac
 
 #[tokio::test]
 async fn discovery_across_hosts() {
-    network(false).await
+    network(Case::Discovery).await
 }
 
 #[tokio::test]
 async fn routed_wasm_event_survives_leader_handoff() {
-    network(true).await
+    network(Case::Chat).await
 }
 
-async fn network(routes: bool) {
+mod reward;
+enum Case {
+    Discovery,
+    Chat,
+    Reward,
+}
+
+#[tokio::test]
+async fn reward_runs_wasm_device_and_scene_independently() {
+    network(Case::Reward).await
+}
+
+async fn network(case: Case) {
     let ([(_dir, _anchor), (ad, a), (bd, b), (od, origin)], anchor_task) =
         workspace_network().await;
     let stop = tokio_util::sync::CancellationToken::new();
@@ -88,7 +102,7 @@ async fn network(routes: bool) {
         .into(),
     });
     let rules = SharedExecutorRules::Restricted {
-        grants: grants.to_vec(),
+        grants: grants.iter().cloned().chain([reward::grant()]).collect(),
     };
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -172,8 +186,12 @@ async fn network(routes: bool) {
         )
         .is_some()
     };
-    if routes {
-        exercise_routes(&a, &b, &ad, &bd, &first, &voters).await;
+    if !matches!(case, Case::Discovery) {
+        if matches!(case, Case::Reward) {
+            reward::exercise(&a, &b, &ad, &bd, &first).await;
+        } else {
+            exercise_routes(&a, &b, &ad, &bd, &first, &voters).await;
+        }
         stop.cancel();
         for task in raft {
             task.await.unwrap();

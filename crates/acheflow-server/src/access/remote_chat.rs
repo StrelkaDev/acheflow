@@ -553,19 +553,50 @@ pub(super) fn route(
     Ok(None)
 }
 
+pub(super) fn route_interaction(
+    a: &Access,
+    auth: routing::Authorization,
+    request: InteractionRequest,
+) -> Result<Option<SendOutcome>, Error> {
+    let w = &auth.stream.workspace_id;
+    let project = auth.stream.project_id.as_ref().ok_or_else(denied)?;
+    if !auth.current(a)
+        || !interaction_directory(a, w, project).iter().any(|offer| {
+            offer.target == request.executor && offer.supports(&request.interaction_id)
+        })
+    {
+        return Err(denied());
+    }
+    enqueue(
+        a,
+        w,
+        project,
+        WorkspaceCommand::Interaction(request),
+        Some(auth.clone()),
+    )
+    .map_err(|_| Error(409, "Cannot queue interaction."))?;
+    Ok(None)
+}
+
 pub(super) async fn verify_route(
     a: &Access,
     w: &str,
     project: &ProjectId,
     worker: &str,
     revision: u64,
-    send: &SendRequest,
+    send: &WorkspaceCommand,
 ) -> Option<routing::Authorization> {
     let d = workspace_quorum::chat_dispatch(a, w).await.ok()?;
     if d.project_id != *project
         || d.revision != revision
-        || d.assigned_server.as_ref().is_some_and(|id| id != worker)
-        || send.sender.route.as_ref()?.server_id != worker
+        || (if matches!(send, WorkspaceCommand::Interaction(_)) {
+            &d.interaction_server
+        } else {
+            &d.assigned_server
+        })
+        .as_ref()
+        .is_some_and(|id| id != worker)
+        || send.route()?.server_id != worker
         || !d.ledger.issued(&a.server_id(), send, now())
     {
         return None;
@@ -577,10 +608,7 @@ pub(super) async fn verify_route(
         }
         node.history
             .iter()
-            .find(|e| {
-                e.outcome.is_none()
-                    && matches!(&e.send,WorkspaceCommand::Chat(request) if request==send)
-            })?
+            .find(|e| e.outcome.is_none() && &e.send == send)?
             .authorization
             .clone()?
     };
@@ -1199,9 +1227,7 @@ async fn accept(
                 && route.node_epoch == access.remote_chat.epoch
                 && now() < assigned.expires_at_ms =>
         {
-            if let WorkspaceCommand::Chat(command) = &send
-                && routed(&command.request_id)
-            {
+            if routed(send.request_id()) {
                 if let Ok(AnchorResponse::Authorized { authorization }) = chat::call(
                     access,
                     workspace,
@@ -1209,7 +1235,7 @@ async fn accept(
                     AnchorRequest::Authorize {
                         project_id: assigned.project_id.clone(),
                         revision,
-                        send: Box::new(command.clone()),
+                        send: Box::new(send.clone()),
                     },
                 )
                 .await
@@ -1217,7 +1243,7 @@ async fn accept(
                     deadline = deadline.min(authorization.expires_at_ms);
                     authorization.stream.workspace_id == workspace
                         && authorization.stream.project_id.as_ref() == Some(&assigned.project_id)
-                        && authorization.accepts(access, command).await
+                        && authorization.accepts(access, &send).await
                 } else {
                     false
                 }
@@ -1323,21 +1349,36 @@ async fn accept(
                         client,
                         &request.interaction_id,
                         request_id,
-                        assigned.expires_at_ms,
+                        deadline,
                         now,
                     )
                     .map(Some)
                     .map_err(|_| SendOutcome::Rejected {})
                 } else {
-                    crate::integration_host::trigger_interaction(
-                        host,
-                        workspace,
-                        &request.interaction_id,
-                        &request_id,
-                        "workspace",
-                    )
-                    .map(|()| None)
-                    .map_err(|_| SendOutcome::Rejected {})
+                    if routed(&request.request_id)
+                        && !host
+                            .services
+                            .lock()
+                            .unwrap()
+                            .integrations
+                            .interactions()
+                            .iter()
+                            .any(|i| {
+                                i.id == request.interaction_id && i.enabled && i.action.is_some()
+                            })
+                    {
+                        Err(SendOutcome::Rejected {})
+                    } else {
+                        crate::integration_host::trigger_interaction(
+                            host,
+                            workspace,
+                            &request.interaction_id,
+                            &request_id,
+                            "workspace",
+                        )
+                        .map(|()| None)
+                        .map_err(|_| SendOutcome::Rejected {})
+                    }
                 }
             }
         }

@@ -362,7 +362,12 @@ impl Twitch {
                     "session_reconnect"=>{self.resuming=true;out.push(json!({"type":"websocket","url":payload["payload"]["session"]["reconnect_url"]}));}
                     "revocation"=>return self.error("The service revoked the event subscription. Reconnect the account."),
                     "notification"=>match payload["metadata"]["subscription_type"].as_str().unwrap_or_default() {
-                        "channel.chat.message"=>out.push(json!({"type":"chat","message":{"platform":"twitch","channel_id":event["broadcaster_user_id"],"message_id":event["message_id"],"user_id":event["chatter_user_id"],"display_name":event["chatter_user_name"],"text":event["message"]["text"],"roles":event["badges"].as_array().map(|badges|badges.iter().filter_map(|b|b["set_id"].as_str()).collect::<Vec<_>>()).unwrap_or_default(),"occurred_at_ms":now}})),
+                        "channel.chat.message"=>{
+                            if input["execution_host"]=="server" && let Some(reward)=event["channel_points_custom_reward_id"].as_str().filter(|v|!v.is_empty()){
+                                out.push(json!({"type":"reward","platform":input["extension_id"],"channel_id":event["broadcaster_user_id"],"reward_id":reward,"redemption_id":event["message_id"],"occurred_at_ms":now}));
+                            }
+                            out.push(json!({"type":"chat","message":{"platform":"twitch","channel_id":event["broadcaster_user_id"],"message_id":event["message_id"],"user_id":event["chatter_user_id"],"display_name":event["chatter_user_name"],"text":event["message"]["text"],"roles":event["badges"].as_array().map(|badges|badges.iter().filter_map(|b|b["set_id"].as_str()).collect::<Vec<_>>()).unwrap_or_default(),"occurred_at_ms":now}}));
+                        },
                         "channel.chat.message_delete"|"channel.chat.clear"=>out.push(json!({"type":"delete","platform":"twitch","channel_id":event["broadcaster_user_id"],"message_id":event["message_id"],"all":payload["metadata"]["subscription_type"]=="channel.chat.clear"})),_=>{}
                     },_=>{}
                 }

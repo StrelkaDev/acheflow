@@ -75,6 +75,11 @@ impl Manager {
         time: u64,
     ) {
         let (topic, payload, key) = match effect["type"].as_str() {
+            Some("reward") => (
+                "reward.redeemed",
+                &effect["reward"],
+                &effect["reward"]["redemption_id"],
+            ),
             Some("chat") => (
                 "chat.message",
                 &effect["message"],
@@ -89,7 +94,15 @@ impl Manager {
         };
         // An old observation replayed by a reconnecting guest must not
         // acquire a new action deadline after its receipt has been purged.
-        let time = if topic == "audience.sample" {
+        let time = if topic == "reward.redeemed" {
+            let Some(t) = payload["occurred_at_ms"]
+                .as_u64()
+                .filter(|t| *t <= time + 10000 && time.saturating_sub(*t) < TTL)
+            else {
+                return;
+            };
+            t.min(time)
+        } else if topic == "audience.sample" {
             let Some(observed) = key
                 .as_u64()
                 .filter(|t| *t <= time + 10000 && time.saturating_sub(*t) < TTL)

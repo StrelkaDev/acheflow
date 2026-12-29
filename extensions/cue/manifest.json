@@ -1,0 +1,18 @@
+{
+  "id": "cue",
+  "name": "Reward cue",
+  "api_version": 2,
+  "parts_version": 1,
+  "parts": {
+    "client": {
+      "kind": "provider",
+      "module": "cue.wasm",
+      "capabilities": ["channel", "device_action"],
+      "subscriptions": ["interaction.trigger"],
+      "supported_actions": ["interaction.trigger"],
+      "descriptors": [
+        {"kind":"action","id":"interaction.trigger","schema_version":1,"capability":"interaction.trigger"}
+      ]
+    }
+  }
+}
