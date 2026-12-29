@@ -34,7 +34,9 @@ struct Entry {
     registration: Option<ClientRegistration>,
     setting_options: BTreeMap<String, Vec<acheflow_extension_api::SettingOption>>,
 }
+mod discovery;
 struct Running {
+    descriptors: Vec<acheflow_extension_api::discovery::Descriptor>,
     spec: Spec,
     actor: String,
     cancel: CancellationToken,
@@ -344,6 +346,7 @@ impl Manager {
             running.insert(
                 provider,
                 Running {
+                    descriptors: installed.manifest.descriptors,
                     spec,
                     actor,
                     cancel,

@@ -442,14 +442,13 @@ placement. Each step includes regression coverage for single-server operation.
   bound inputs for the run. Reconnect, leader replacement, competing saves and
   project switching are covered. Copy/apply remains an explicit import.
   See [shared editing and preview](server-access.md#edit-a-shared-project).
-- [ ] **DIST-03 — Discover extension instances.** Extend the
-  [v2 contract](extension-contract.md) with versioned event, action, state,
-  source and panel descriptors. Start with events and actions. Advertise
-  only enabled live instances with stable host and instance IDs, generation,
-  availability lease and permitted operations. Filter discovery by grants.
-  Keep provider code, authentication and subscriptions in guests. Verify two
-  different real WASM providers on different hosts, duplicate installations,
-  disable, upgrade, expiry and revocation without stale selectable targets.
+- [x] **DIST-03 — Discover extension instances.** The
+  [v2 contract](extension-contract.md#discover-live-server-instances) describes
+  versioned events, actions, state, sources and panels. Authenticated workspace
+  discovery returns live server instances with stable host and instance IDs,
+  generations, expiring leases and grant-filtered operations. Tests cover two
+  distinct WASM providers on different hosts, duplicate installations, disable,
+  package replacement, expiry and revocation.
 - [ ] **DIST-04 — Route events and commands.** Extend existing peer subscriptions,
   journals and command receipts. Scope envelopes by workspace, optional project,
   origin instance, schema version, event or command ID, correlation and expiry.

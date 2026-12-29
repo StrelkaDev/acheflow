@@ -186,6 +186,12 @@
       "entry_point": "client_handle"
     },
     "server": {
+      "descriptors": [
+        {"kind":"event","id":"chat.message","schema_version":1,"capability":"chat.read"},
+        {"kind":"event","id":"audience.sample","schema_version":1,"capability":"audience.read"},
+        {"kind":"action","id":"chat.send","schema_version":1,"capability":"chat.send"},
+        {"kind":"state","id":"status","schema_version":1}
+      ],
       "module": "youtube.wasm",
       "capabilities": [
         "http",

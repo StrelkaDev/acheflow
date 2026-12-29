@@ -25,3 +25,4 @@ for manifest_path in sorted(root.glob('*/manifest.json')):
 fixture=root.parent/'crates/acheflow-server/tests/fixtures/domain.wasm'
 fixture.parent.mkdir(parents=True,exist_ok=True)
 shutil.copyfile(artifacts/'acheflow_extension_fixture.wasm',fixture)
+shutil.copyfile(artifacts/'acheflow_extension_audience_fixture.wasm',fixture.with_name('audience.wasm'))

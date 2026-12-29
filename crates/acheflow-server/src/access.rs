@@ -11,6 +11,7 @@ mod peer_messages;
 mod peer_subscriptions;
 mod project_events;
 mod catalog;
+mod discovery;
 mod project_transfer;
 pub(crate) mod quorum_relay;
 mod remote_chat;
@@ -163,6 +164,7 @@ impl Access {
             return network.with_state(self.clone());
         }
         network
+            .route(discovery::PATH, post(discovery::handle))
             .route(catalog::PATH, post(catalog::handle))
             .route(catalog::PREVIEW, post(catalog::preview))
             .route(catalog::STOP, post(catalog::stop))
@@ -684,6 +686,7 @@ async fn authorize(
         (&Method::GET, "/api/project-team-chat/history") => principal.allows(P::TeamChatRead),
         (&Method::POST, "/api/project-team-chat") => principal.allows(P::TeamChatSend),
         (&Method::GET, "/api/project-chat-history") => principal.allows(P::ChatRead),
+        (&Method::POST, discovery::PATH) => discovery::allowed(&principal),
         (&Method::POST, catalog::PATH | catalog::PREVIEW | catalog::STOP) => principal.workspace_management(),
         (&Method::GET, project_transfer::TRANSFER | project_transfer::COPIES | project_transfer::BINDINGS)
         | (&Method::GET | &Method::PUT, project_transfer::RULES | project_transfer::ASSIGNMENTS)

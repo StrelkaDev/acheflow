@@ -3067,21 +3067,10 @@ async fn directory_anchor_publishes_majority_recovery_certificate_with_coordinat
     standby_task.abort();
 }
 
-#[tokio::test]
-async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker() {
-    use crate::access::{remote_chat, workspace_quorum};
-    use acheflow_extension_api::client_execution::{
-        CLIENT_EXECUTION_VERSION, Capability, CapabilityGrant, ClientAction, ClientRegistration, Connection,
-        ExecutionOutcome, ExecutionReceipt,
-    };
-    use acheflow_media_api::{
-        control::{ControlAction, ControlRequest},
-        remote_chat::SendRequest,
-        server_membership::SetWorkspaceVoters,
-        server_workspace::{SavedExecutorRules, SharedExecutorRules},
-    };
-    use tokio_util::sync::CancellationToken;
-
+mod discovery;
+type TestMember = (Directory, Arc<Access>);
+async fn workspace_network() -> ([TestMember; 4], JoinHandle<()>) {
+    use acheflow_media_api::server_membership::SetWorkspaceVoters;
     let (anchor_dir, anchor, anchor_app) = node("other");
     let (leader_dir, leader, _) = node("live");
     let (worker_dir, worker, _) = node("live");
@@ -3131,6 +3120,40 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     }
     refresh(&anchor).await;
 
+    (
+        [
+            (anchor_dir, anchor),
+            (leader_dir, leader),
+            (worker_dir, worker),
+            (origin_dir, origin),
+        ],
+        anchor_task,
+    )
+}
+
+#[tokio::test]
+async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker() {
+    use crate::access::{remote_chat, workspace_quorum};
+    use acheflow_extension_api::client_execution::{
+        CLIENT_EXECUTION_VERSION, Capability, CapabilityGrant, ClientAction, ClientRegistration, Connection,
+        ExecutionOutcome, ExecutionReceipt,
+    };
+    use acheflow_media_api::{
+        control::{ControlAction, ControlRequest},
+        remote_chat::SendRequest,
+        server_workspace::{SavedExecutorRules, SharedExecutorRules},
+    };
+    use tokio_util::sync::CancellationToken;
+
+    let (
+        [
+            (_anchor_dir, anchor),
+            (leader_dir, leader),
+            (worker_dir, worker),
+            (origin_dir, origin),
+        ],
+        anchor_task,
+    ) = workspace_network().await;
     let stop = CancellationToken::new();
     let candidates = [leader, worker];
     let raft = candidates

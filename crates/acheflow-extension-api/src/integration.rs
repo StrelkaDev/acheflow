@@ -70,6 +70,8 @@ pub struct GuestManifest {
     pub(crate) selected_host: Option<crate::parts::ExecutionHost>,
     #[serde(default)]
     pub execution_side: ExecutionSide,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub descriptors: Vec<crate::discovery::Descriptor>,
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,6 +211,7 @@ impl GuestManifest {
         if !crate::parts::valid_entry_point(&self.entry_point) {
             return Err("invalid WASM entry point".into());
         }
+        crate::discovery::validate_part(self)?;
         crate::parts::validate_actions(self.supported_actions.as_deref())?;
         if self.source_types.len() > 16
             || (!self.source_types.is_empty() && self.execution_side != ExecutionSide::Server)

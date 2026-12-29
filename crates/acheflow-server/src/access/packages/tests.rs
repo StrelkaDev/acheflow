@@ -179,10 +179,28 @@ async fn installing_a_replacement_retires_the_live_old_instance_and_requires_new
     let directory = crate::access::tests::Directory::new();
     let (host, workspace) = crate::control::tests::host();
     let access = Access::open(directory.path(), host.clone()).unwrap();
+    host.runtime
+        .workspace
+        .write()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .extensions
+        .entry("sample".into())
+        .or_default()
+        .enabled = true;
+    let owner = Principal(
+        access
+            .registry
+            .authenticate(&directory.owner(), now())
+            .unwrap(),
+    );
+    let discover = || super::super::discovery::local(&access, &workspace.id, &owner);
     crate::extension_host::set_enabled(host.clone(), &workspace.id, "sample", true)
         .await
         .unwrap();
     assert!(host.guests.lock().await.contains_key("sample"));
+    assert_eq!(discover().await.instances.len(), 1);
     let app = access.protect(access.routes());
     let response = request(
         &app,
@@ -211,6 +229,7 @@ async fn installing_a_replacement_retires_the_live_old_instance_and_requires_new
         StatusCode::OK
     );
     assert!(!host.guests.lock().await.contains_key("sample"));
+    assert!(discover().await.instances.is_empty());
     assert!(
         crate::extension_host::set_enabled(host.clone(), &workspace.id, "sample", true)
             .await

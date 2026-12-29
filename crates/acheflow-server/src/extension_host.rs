@@ -10,6 +10,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub struct Running {
+    descriptors: Vec<acheflow_extension_api::discovery::Descriptor>,
     cancel: CancellationToken,
     join: tokio::task::JoinHandle<()>,
     owner: String,
@@ -17,6 +18,19 @@ pub struct Running {
     forward: tokio::sync::mpsc::Sender<Value>,
 }
 impl Running {
+    pub(crate) fn advertisement(
+        &self,
+        host: &ControlHost,
+        workspace: &str,
+        id: &str,
+    ) -> Option<(String, Vec<acheflow_extension_api::discovery::Descriptor>)> {
+        (self.owner == workspace
+            && !self.cancel.is_cancelled()
+            && !self.join.is_finished()
+            && host.extension_is_live(workspace, id, &self.instance))
+        .then(|| (self.instance.clone(), self.descriptors.clone()))
+    }
+
     pub(crate) fn forward(&self, owner: &str, instance: &str, input: Value) -> Result<(), String> {
         if self.owner != owner || self.instance != instance || self.cancel.is_cancelled() {
             return Err("unavailable: forwarding instance changed".into());
@@ -121,6 +135,7 @@ pub(crate) async fn set_enabled_with_commit(
     let task_host = host.clone();
     let owner = owner.to_owned();
     let id = id.to_owned();
+    let descriptors = manifest.descriptors.clone();
     let installed_id = manifest.id.clone();
     let instance_id = instance.clone();
     let owner_id = owner.clone();
@@ -137,6 +152,7 @@ pub(crate) async fn set_enabled_with_commit(
     running.insert(
         installed_id,
         Running {
+            descriptors,
             cancel,
             join,
             owner: owner_id,

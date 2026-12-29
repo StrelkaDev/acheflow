@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub mod application_setup;
 pub mod audience;
 pub mod client_execution;
+pub mod discovery;
 pub mod forwarding;
 pub mod integration;
 pub mod interaction;

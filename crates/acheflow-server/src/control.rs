@@ -899,6 +899,9 @@ pub(crate) mod tests {
             .manifest;
         manifest.source_types.clear();
         manifest
+            .descriptors
+            .retain(|d| d.kind != acheflow_extension_api::discovery::Kind::Source);
+        manifest
             .capabilities
             .retain(|capability| capability != "source");
         manifest.execution_side = acheflow_extension_api::integration::ExecutionSide::Client;

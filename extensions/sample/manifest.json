@@ -5,6 +5,10 @@
   "parts_version": 1,
   "parts": {
     "server": {
+      "descriptors": [
+        {"kind":"panel","id":"main","schema_version":1},
+        {"kind":"source","id":"actions","schema_version":1}
+      ],
       "module": "sample.wasm",
       "capabilities": [
         "panel",

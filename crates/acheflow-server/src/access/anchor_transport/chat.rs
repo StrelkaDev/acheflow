@@ -12,6 +12,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Request {
+    Discover {
+        actor: Box<acheflow_media_api::access::Session>,
+    },
     Catalog {
         actor: Box<acheflow_media_api::access::Session>,
         operation: acheflow_media_api::server_workspace::CatalogOperation,
@@ -30,6 +33,9 @@ pub(in crate::access) enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Response {
+    Instances {
+        directory: acheflow_media_api::discovery::Directory,
+    },
     Catalog {
         catalog: Box<acheflow_media_api::server_workspace::ProjectCatalog>,
     },
@@ -209,6 +215,21 @@ async fn apply(
         return Response::Unavailable;
     }
     match request {
+        Request::Discover { actor: session } => {
+            if session.server_id != actor
+                || session.user.id != session.device.user_id
+                || session.device.expires_at_ms <= now()
+            {
+                return Response::Rejected { status: 403 };
+            }
+            let principal = Principal(*session);
+            if !discovery::allowed(&principal) {
+                return Response::Rejected { status: 403 };
+            }
+            Response::Instances {
+                directory: discovery::local(access, workspace, &principal).await,
+            }
+        }
         Request::Catalog {
             actor: session,
             operation,
@@ -265,4 +286,17 @@ async fn apply(
         },
         _ => Response::Unavailable,
     }
+}
+
+pub(in crate::access) fn discovery_peers(access: &Access, workspace: &str) -> Vec<String> {
+    let Ok(trust) = access.anchor_transport.trust(access) else {
+        return vec![];
+    };
+    let local = access.server_id();
+    trust
+        .members
+        .keys()
+        .filter(|id| **id != local && member(&trust, id, workspace).is_ok())
+        .cloned()
+        .collect()
 }

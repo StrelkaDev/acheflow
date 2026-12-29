@@ -12,6 +12,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "acheflow-extension-audience-fixture"
+version = "0.1.0"
+dependencies = [
+ "guest-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "acheflow-extension-fixture"
 version = "0.1.0"
 dependencies = [

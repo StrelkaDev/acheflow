@@ -20,6 +20,50 @@ provider names, service URLs, OAuth response fields or transport implementations
 in production server/UI code. Discover installations from manifests, not an
 in-code list of providers. Provider code lives under extensions/.
 
+## Discover live server instances
+
+A part can declare up to 64 public `descriptors`. Each has a unique
+`(kind, id)` within that part and a positive integer `schema_version`.
+IDs use ASCII letters, digits, dots, underscores and hyphens (1–96 bytes).
+Schema versions describe operation payloads independently of package and ABI
+versions. A part without descriptors contributes no selectable operations.
+
+```json
+{
+  "descriptors": [
+    {"kind":"event","id":"chat.message","schema_version":1,"capability":"chat.read"},
+    {"kind":"action","id":"chat.send","schema_version":1,"capability":"chat.send"}
+  ]
+}
+```
+
+Events require a declared chat or audience capability and the corresponding
+channel grant. Actions must match their capability, subscription and supported
+action. State, source and panel descriptors omit the channel capability and
+require status, a matching visual source type or a panel declaration respectively.
+The host also checks device permissions for each operation. Provider instances
+require a running collector with a current channel registration and read access.
+Local policy and the active project's shared executor rules can narrow access.
+
+Send an authenticated `POST /api/server-membership/extension-instances` with
+`{"version":1,"workspace_id":"<workspace-id>"}`. A standalone server returns
+local instances. Workspace members also query authenticated peers through
+the anchor transport. Unreachable peers are omitted. The response contains
+`version`, `workspace_id` and an `instances` array. Each entry contains
+`host_id`, `instance_id`, `extension_id`, opaque `generation`,
+`expires_at_ms` (Unix milliseconds) and the permitted `operations`.
+Credentials, account settings and guest subscription details stay on the host.
+
+Replace the entire snapshot on refresh. Within a workspace, identify an
+installation by host and instance together. Two servers may run the same
+extension. Revalidate the generation and exact descriptor with
+`Directory::resolve` on the latest snapshot before selecting a target.
+Discard expired entries even while offline. A lease lasts at most 15 seconds
+and ends sooner if the registration or device expires. Restarting or replacing
+a guest invalidates its old generation. Discovery supplies metadata only.
+Cross-host event delivery and action execution are tracked in
+[the roadmap](roadmap.md) under DIST-04.
+
 ## Package parts and compatibility
 
 New packages use `api_version: 2`, `parts_version: 1` and an explicit `parts`

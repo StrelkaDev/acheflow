@@ -32,6 +32,8 @@ pub struct ExtensionPart {
     pub module: String,
     #[serde(default = "default_entry_point")]
     pub entry_point: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub descriptors: Vec<crate::discovery::Descriptor>,
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default)]
@@ -135,6 +137,7 @@ pub(crate) fn validate_package(package: &GuestManifest) -> Result<(), String> {
         return Err("unsupported extension parts version; expected parts_version 1".into());
     }
     let root_declarations = [
+        ("descriptors", !package.descriptors.is_empty()),
         ("module", !package.module.is_empty()),
         ("entry_point", package.entry_point != "handle"),
         (
