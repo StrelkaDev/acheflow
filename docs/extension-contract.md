@@ -520,3 +520,61 @@ it, the host delivers a leased `command` with `name: "interaction.trigger"`,
 `delivery` effect with the same request and channel IDs. The client handles
 only interactions in its own extension namespace and keeps the receipt when
 the same lease is delivered again.
+
+## Bind a reward to a device and a scene
+
+Use three roles in the same active project. They can run on separate hosts.
+The server with the provider collects events, the workspace leader evaluates
+the rule, and the selected Studio session runs the local action. The scene
+can belong to another project member.
+
+1. Enable a server provider advertising `reward.redeemed` version 1. The
+   Twitch guest reads custom rewards attached to chat messages from its
+   existing [chat subscription](https://dev.twitch.tv/docs/chat/send-receive-messages).
+   Redemptions without a chat message are outside this binding.
+2. On the scene host, select a spatial object under **Interactive → Chat
+   commands**, name a new interaction and select **Save interaction binding**.
+   Choose an object whose initial rotation differs from the saved one.
+3. On the desktop device, open **Extensions → Client → Reward cue**, enable
+   the extension and select **Allow local cues**. Leave the card open.
+   The device needs ExtensionsRun and InteractiveManage. The local and shared
+   executor policies must permit `interaction.trigger` for provider `cue`,
+   account `device`, channel `pulse`. A server grant alone cannot activate
+   this adapter. **Withdraw local consent**, closing the card or leaving the
+   page ends the local session.
+4. In another Studio session connected to the workspace leader, open
+   **Interactive → Reward actions**. The operator needs ChatRead,
+   InteractiveManage and ScenesManage. Select the reward source, enter the
+   provider's reward ID, select the exact device and the scene interaction,
+   then choose **Listen for rewards**. Leave this panel open. It starts at
+   the live tail and displays separate device and scene outcomes for the
+   four most recent matches. Re-select the target after a device reconnects.
+   A missing acknowledgment can leave one outcome unknown even when the
+   other succeeded. Check the original receipt before taking further action.
+
+The server part declares the `reward` capability and a `reward.redeemed`
+descriptor with `chat.read` for chat-derived rewards. Emit a normalized
+`reward` containing `platform`, `channel_id`, `reward_id`, `redemption_id` and
+`occurred_at_ms`. The workspace subscription accepts a
+[RewardBinding](../crates/acheflow-media-api/src/routes.rs) in the top-level
+`reward` field. Supply a stable rule ID, the matching reward ID and two
+named actions. Copy their exact executor targets from `interaction_executors`.
+The device requires a pinned client connection. The scene requires an
+enabled server interaction with a scene action. The leader derives separate
+delivery IDs from the rule, event and action slot.
+
+The [cue guest](../extensions/cue/manifest.json) declares only `channel` and
+`device_action`. It maps `cue:pulse` to a single typed host request.
+
+```json
+{"type":"device_action","request_id":"<instruction-id>","name":"pulse","args":{"count":1}}
+```
+
+The host validates the request against the current lease and the local
+allowlist. Extra arguments, other counts and other action names fail.
+No shell, executable path or viewer text is accepted. The client journal
+reserves the instruction before execution and retains its receipt.
+The host owns the result for this effect. Desktop Studio highlights the
+local counter. A headless host can observe the same counter through
+`ProviderRuntime::allow_local_pulse` without linking a windowing toolkit.
+Dropping the returned handle withdraws that local permission.
