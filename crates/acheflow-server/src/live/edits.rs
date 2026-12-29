@@ -181,7 +181,7 @@ pub async fn take_scene(
         .lock()
         .await
         .iter()
-        .any(|format| format.orientation == request.orientation)
+        .any(|format| format.pinned.is_none() && format.orientation == request.orientation)
     {
         return Err(invalid(
             "Start this format before switching its program scene".into(),

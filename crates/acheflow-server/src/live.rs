@@ -104,7 +104,7 @@ impl Runtime {
         self.access.lock().unwrap().upgrade()
     }
 
-    fn record_live_format(&self, format: &RunningFormat, transition: RunTransition) {
+    pub(crate) fn record_live_format(&self, format: &RunningFormat, transition: RunTransition) {
         if let Some(access) = self.access() {
             access.queue_project_event(
                 &format.workspace_id,
@@ -154,6 +154,7 @@ impl Runtime {
         let formats = running
             .iter()
             .map(|format| {
+                let workspace = format.pinned.as_ref().map(|p| &p.workspace).or(workspace);
                 let scene = workspace.and_then(|workspace| {
                     let id = workspace.active(format.orientation)?;
                     workspace.scenes.iter().find(|scene| scene.id == id)
@@ -551,6 +552,9 @@ impl Runtime {
             .filter(|previous| previous.same_project(&workspace))
         {
             workspace.executor_rules.clone_from(&previous.executor_rules);
+        }
+        if formats.iter().any(|f| f.pinned.is_some()) {
+            return Err("conflict: Stop the shared preview before replacing local inputs.".into());
         }
         if !formats.is_empty() {
             let old = current

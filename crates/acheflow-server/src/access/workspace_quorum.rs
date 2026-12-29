@@ -8,7 +8,10 @@ use acheflow_media_api::{
     server_membership::{
         SetWorkspaceVoters, TransferWorkspaceLeadership, WorkspaceVoterReplacement, WorkspaceVoters,
     },
-    server_workspace::{ProjectId, SavedExecutorRules, SharedExecutorRules},
+    server_workspace::{
+        CatalogEntry, CatalogOperation, ProjectCatalog, ProjectExport, ProjectId,
+        SavedExecutorRules, SharedExecutorRules,
+    },
 };
 use futures_util::StreamExt;
 use openraft::async_runtime::watch::WatchReceiver;
@@ -73,10 +76,11 @@ impl ProjectExecution {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkspaceState {
     workspace_id: String,
+    catalog: BTreeMap<ProjectId, ProjectExport>,
     projects: BTreeMap<ProjectId, ProjectExecution>,
     voters: Vec<String>,
     #[serde(default = "initial_voters_revision")]
@@ -107,6 +111,7 @@ struct ChatUpdate {
     deny_unknown_fields
 )]
 enum Command {
+    Save(ProjectExport),
     Rules(SavedExecutorRules),
     Assignments(Assignments),
     Chat(ChatUpdate),
@@ -152,6 +157,7 @@ impl WorkspaceState {
     fn new(workspace: String, voters: Vec<String>) -> Self {
         Self {
             workspace_id: workspace,
+            catalog: BTreeMap::new(),
             projects: BTreeMap::new(),
             voters,
             voters_revision: initial_voters_revision(),
@@ -197,6 +203,37 @@ impl WorkspaceState {
     }
 
     fn validate(&self, command: &Command) -> Result<()> {
+        if let Command::Save(edit) = command {
+            let project = &edit.project;
+            if project.name.len() > 128
+                || project.id != self.workspace_id
+                || project.version != 1
+                || project.executor_rules.is_some()
+            {
+                return Err(Error(422, "Invalid project scope, version or policy."));
+            }
+            if self
+                .catalog
+                .get(&project.project_id)
+                .map_or(0, |p| p.revision)
+                != edit.revision
+            {
+                return Err(conflict());
+            }
+            if (self.catalog.len() >= 64 && edit.revision == 0)
+                || serde_json::to_vec(command)
+                    .map_err(|_| unavailable())?
+                    .len()
+                    > 24 * 1024
+            {
+                return Err(Error(
+                    413,
+                    "Workspace catalog or project exceeds the replication limit.",
+                ));
+            }
+            return project_transfer::layout::validate(project)
+                .map_err(|_| Error(422, "Invalid project layout."));
+        }
         let initial;
         let scope = match command {
             Command::Chat(update) => Some(&update.project_id),
@@ -263,7 +300,9 @@ impl WorkspaceState {
 
     fn validate_membership(&self, command: &Command) -> Result<()> {
         match command {
-            Command::Chat(_) | Command::Rules(_) | Command::Assignments(_) => Err(conflict()),
+            Command::Save(_) | Command::Chat(_) | Command::Rules(_) | Command::Assignments(_) => {
+                Err(conflict())
+            }
             Command::Voters {
                 workspace_id,
                 expected_revision,
@@ -370,6 +409,10 @@ impl ReplicatedState<VoteConfig> for WorkspaceState {
         }
         let revision = entry.log_id().index();
         match command {
+            Command::Save(mut edit) => {
+                edit.revision = revision;
+                self.catalog.insert(edit.project.project_id.clone(), edit);
+            }
             Command::Chat(update) => self
                 .project_mut(&update.project_id)
                 .chat
@@ -631,7 +674,11 @@ pub(super) async fn chat_dispatch(access: &Access, workspace: &str) -> Result<Ch
         project_id: id,
         revision: state.assignments.revision,
         assigned_server: state.assignments.executors.get("chat.send").cloned(),
-        interaction_server: state.assignments.executors.get("interaction.trigger").cloned(),
+        interaction_server: state
+            .assignments
+            .executors
+            .get("interaction.trigger")
+            .cloned(),
         rules: state.rules.rules,
         scope: (group.network_id, term),
         ledger: state.chat,
@@ -952,6 +999,10 @@ async fn submit(access: &Access, workspace: &str, command: Command) -> Result<Wo
         }
         let state = applied(&raft).await?;
         let applied = match &command {
+            Command::Save(edit) => state
+                .catalog
+                .get(&edit.project.project_id)
+                .is_some_and(|p| p.revision > edit.revision),
             Command::Rules(request) => state
                 .projects
                 .get(&request.project_id)
@@ -1298,4 +1349,89 @@ async fn reconcile_voters(
             )
             .await;
     }
+}
+
+pub(super) async fn catalog(
+    access: &Access,
+    workspace: &str,
+    operation: CatalogOperation,
+) -> Result<ProjectCatalog> {
+    let group = group_for(access, workspace)?;
+    let (state, selected) = match operation {
+        CatalogOperation::Save {
+            expected_revision,
+            project,
+        } => {
+            let id = project.project_id.clone();
+            let state = submit(
+                access,
+                workspace,
+                Command::Save(ProjectExport {
+                    revision: expected_revision,
+                    project: *project,
+                }),
+            )
+            .await?;
+            (state, Some(id))
+        }
+        CatalogOperation::Publish { .. } => {
+            return Err(Error(
+                422,
+                "Publish must be resolved at the originating host.",
+            ));
+        }
+        read => {
+            let raft = access.workspace_authority.raft(&group)?;
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                raft.ensure_linearizable(ReadPolicy::ReadIndex),
+            )
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+            let id = if let CatalogOperation::Open { project_id } = read {
+                Some(project_id)
+            } else {
+                None
+            };
+            (applied(&raft).await?, id)
+        }
+    };
+    if group_for(access, workspace)? != group || state.workspace_id != workspace {
+        return Err(conflict());
+    }
+    let entries = state
+        .catalog
+        .values()
+        .map(|p| CatalogEntry {
+            project_id: p.project.project_id.clone(),
+            name: p.project.name.clone(),
+            revision: p.revision,
+        })
+        .collect();
+    let revision = state
+        .catalog
+        .values()
+        .map(|p| p.revision)
+        .max()
+        .unwrap_or_default();
+    let selected = selected
+        .map(|id| {
+            state
+                .catalog
+                .get(&id)
+                .cloned()
+                .ok_or(Error(404, "Unknown project."))
+        })
+        .transpose()?;
+    Ok(ProjectCatalog {
+        preview: None,
+        local_revision: 0,
+        version: 1,
+        workspace_id: workspace.into(),
+        revision,
+        entries,
+        selected,
+        bindings: vec![],
+    })
 }

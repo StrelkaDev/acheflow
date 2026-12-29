@@ -1,4 +1,5 @@
 mod identity;
+mod layout;
 pub use identity::{ProjectId, WorkspaceId};
 
 use crate::{
@@ -304,4 +305,82 @@ pub fn fingerprint(workspace: &Workspace) -> Result<String, String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// Shared editing never changes a host's installed project or executor policy.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CatalogOperation {
+    Publish {
+        project_id: ProjectId,
+        local_revision: u64,
+    },
+    List,
+    Open {
+        project_id: ProjectId,
+    },
+    Save {
+        expected_revision: u64,
+        project: Box<SharedProject>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogEntry {
+    pub project_id: ProjectId,
+    pub name: String,
+    pub revision: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectCatalog {
+    pub local_revision: u64,
+    pub preview: Option<CatalogPreview>,
+    pub version: u32,
+    pub workspace_id: String,
+    pub revision: u64,
+    pub entries: Vec<CatalogEntry>,
+    pub selected: Option<ProjectExport>,
+    pub bindings: Vec<ProjectSourceBindingPlan>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogRequest {
+    pub version: u32,
+    pub workspace_id: String,
+    pub operation: CatalogOperation,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogPreview {
+    pub name: String,
+    pub orientation: crate::workspace::Orientation,
+    pub base: Resolution,
+    pub fps: u32,
+    pub project_id: ProjectId,
+    pub revision: u64,
+    pub scene_id: u32,
+    pub run_id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewRequest {
+    pub workspace_id: String,
+    pub project_id: ProjectId,
+    pub revision: u64,
+    pub local_revision: u64,
+    pub scene_id: u32,
+    pub bindings: Vec<ProjectSourceBinding>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopPreview {
+    pub workspace_id: String,
+    pub run_id: String,
 }

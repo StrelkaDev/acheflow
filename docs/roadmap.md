@@ -434,14 +434,14 @@ placement. Each step includes regression coverage for single-server operation.
   and assignments use both IDs. Device access, voting and team chat stay with
   the workspace. Older server files are rejected without overwriting them.
   See [storage and import](settings-persistence.md) and [access](server-access.md).
-- [ ] **DIST-02 — Open one project through any authorized member.** Add a
-  versioned catalog and authoritative project revisions using existing leader
-  and quorum mechanisms. Forward authenticated reads and edits with the
-  original actor's rights. Cache only required project data on workers.
-  Resolve logical inputs to host-local bindings and show missing bindings.
-  Verify two editors through different servers, conflicting saves, reconnect
-  and project switching while a running job retains its pinned revision.
-  Keep copy/apply for explicit imports only.
+- [x] **DIST-02 — Open one project through any authorized member.** The
+  versioned catalog uses workspace quorum reads and revision-checked writes.
+  Members forward device permissions through the authenticated anchor transport.
+  Editors can open and save shared layouts, resolve local inputs and run a
+  preview pinned to a project revision. Workers retain the selected layout and
+  bound inputs for the run. Reconnect, leader replacement, competing saves and
+  project switching are covered. Copy/apply remains an explicit import.
+  See [shared editing and preview](server-access.md#edit-a-shared-project).
 - [ ] **DIST-03 — Discover extension instances.** Extend the
   [v2 contract](extension-contract.md) with versioned event, action, state,
   source and panel descriptors. Start with events and actions. Advertise

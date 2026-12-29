@@ -242,3 +242,42 @@ async fn server_panel_controls_fit_and_activate_in_blitz() {
     activate(&mut doc, ".access-anchor-toggle");
     assert!(!exists(&doc, ".access-anchor input"));
 }
+
+#[tokio::test]
+async fn shared_scene_uses_studio_layers_without_editing_the_installed_project() {
+    use crate::project::{Orientation, Workspace};
+    type Drafts = Rc<Cell<Option<(Signal<Workspace>, Signal<Workspace>)>>>;
+    fn editor() -> Element {
+        let local = use_signal(|| {
+            let mut workspace = Workspace::default();
+            workspace.add_source();
+            workspace.add_scene(Orientation::Horizontal);
+            workspace
+        });
+        crate::live_client::use_live_client(local);
+        crate::control_client::use_control_client(local);
+        let draft = use_signal(|| local.peek().clone());
+        consume_context::<Drafts>().set(Some((local, draft)));
+        rsx! {
+            style {{include_str!("../../dashboard.css")}}
+            catalog::SharedScene {project:draft,scene_id:1,ondelete: |_| {}}
+        }
+    }
+    let drafts = Drafts::default();
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(editor).with_root_context(drafts.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    doc.inner.borrow_mut().set_viewport(Viewport {
+        window_size: (1024, 800),
+        ..Default::default()
+    });
+    settle(&mut doc);
+    let (local, draft) = drafts.get().unwrap();
+    activate(&mut doc, ".add-scene-layer");
+    assert_eq!(draft.peek().scenes[0].layers.len(), 1);
+    assert!(local.peek().scenes[0].layers.is_empty());
+    activate(&mut doc, ".scene-actions [role=group] button");
+    assert!(draft.peek().scenes[0].layers.is_empty());
+}

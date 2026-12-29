@@ -12,6 +12,10 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Request {
+    Catalog {
+        actor: Box<acheflow_media_api::access::Session>,
+        operation: acheflow_media_api::server_workspace::CatalogOperation,
+    },
     Exchange {
         exchange: Exchange,
     },
@@ -26,8 +30,18 @@ pub(in crate::access) enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Response {
-    Page { page: ExchangePage },
-    Verified { current: bool },
+    Catalog {
+        catalog: Box<acheflow_media_api::server_workspace::ProjectCatalog>,
+    },
+    Rejected {
+        status: u16,
+    },
+    Page {
+        page: ExchangePage,
+    },
+    Verified {
+        current: bool,
+    },
     Unavailable,
 }
 
@@ -39,7 +53,6 @@ enum Message {
 }
 
 pub(super) struct PendingReply {
-    id: String,
     network: String,
     workspace: String,
     peer: String,
@@ -111,19 +124,19 @@ pub(in crate::access) async fn call(
     let (channel, reply) = oneshot::channel();
     {
         let mut pending = transport.chat_reply.lock().map_err(|_| unavailable())?;
-        if pending
-            .as_ref()
-            .is_some_and(|prior| !prior.channel.is_closed())
-        {
+        pending.retain(|_, prior| !prior.channel.is_closed());
+        if pending.len() >= 16 {
             return Err(unavailable());
         }
-        *pending = Some(PendingReply {
+        pending.insert(
             id,
-            network: packet.header.network_id.clone(),
-            workspace: workspace.into(),
-            peer: peer.into(),
-            channel,
-        });
+            PendingReply {
+                network: packet.header.network_id.clone(),
+                workspace: workspace.into(),
+                peer: peer.into(),
+                channel,
+            },
+        );
     }
     tokio::time::timeout(REPLY_TIMEOUT, async {
         deliver(access, &trust.roster, &packet).await?;
@@ -167,12 +180,11 @@ pub(super) async fn receive(
                 .chat_reply
                 .lock()
                 .map_err(|_| unavailable())?;
-            if slot.as_ref().is_some_and(|pending| {
-                id == pending.id
-                    && header.sender_id == pending.peer
+            if slot.get(&id).is_some_and(|pending| {
+                header.sender_id == pending.peer
                     && header.network_id == pending.network
                     && header.workspace_id == pending.workspace
-            }) && let Some(pending) = slot.take()
+            }) && let Some(pending) = slot.remove(&id)
             {
                 let _ = pending.channel.send(reply);
             }
@@ -197,6 +209,27 @@ async fn apply(
         return Response::Unavailable;
     }
     match request {
+        Request::Catalog {
+            actor: session,
+            operation,
+        } => {
+            if session.server_id != actor
+                || session.user.id != session.device.user_id
+                || session.device.expires_at_ms <= now()
+                || !Principal(*session).workspace_management()
+            {
+                return Response::Rejected { status: 403 };
+            }
+            if workspace_quorum::writable(access) != Some(true) {
+                return Response::Unavailable;
+            }
+            match workspace_quorum::catalog(access, workspace, operation).await {
+                Ok(catalog) => Response::Catalog {
+                    catalog: Box::new(catalog),
+                },
+                Err(Error(status, _)) => Response::Rejected { status },
+            }
+        }
         Request::Exchange { exchange } if exchange.workspace_id == workspace => {
             let mut roster = trust.roster.clone();
             roster.members.push(ServerMember {

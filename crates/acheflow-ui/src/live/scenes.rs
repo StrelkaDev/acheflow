@@ -132,7 +132,7 @@ fn SceneEditor(
 }
 
 #[component]
-fn PrimaryViewportEditor(
+pub(crate) fn PrimaryViewportEditor(
     project: Signal<Workspace>,
     scene_id: u32,
     orientation: Orientation,
@@ -150,7 +150,7 @@ fn PrimaryViewportEditor(
         p {class:"form-help padded",{tr("Drag a corner to resize. Hold Shift for the layer ratio or Shift + Option/Alt for the source ratio. The 2D canvas snaps to its edges.")}}
         div {class:"panel-heading",h3 {{tr("Add a source layer")}}}
         div {class:"row padded",for source in project.read().sources.iter().filter(|s|!s.kind.is_audio_only()).cloned().collect::<Vec<_>>() {
-            button {onclick:move |_|{
+            ActionButton {class:"add-scene-layer",onclick:move |_|{
                 if let Some(id)=crate::layer_editor::add_layer(project,target,source.id,history){selected_layer.set(Some(id));}
             },"+ {source.name}"}
         }if project.read().sources.is_empty(){p {{tr("Add a video source or overlay in Live / Sources.")}}}}

@@ -331,9 +331,9 @@ struct Subscription {
     playout: Playout,
 }
 
-pub async fn run(
+pub(crate) async fn run(
     epoch: std::time::Instant,
-    runtime: crate::live::RuntimeState,
+    source: crate::compositor::RenderSource,
     orientation: Orientation,
     destinations: Vec<Destination>,
     status: Arc<Mutex<Vec<AudioBusStatus>>>,
@@ -364,7 +364,7 @@ pub async fn run(
         }
         next_sequence = sequence + 1;
         let now = sequence as i64 * acheflow_media_api::audio::AUDIO_FRAMES as i64;
-        let inputs = runtime.inputs.lock().unwrap().clone();
+        let inputs = source.inputs();
         sources.retain(|id, old| {
             let keep = inputs.get(id).is_some_and(|input| {
                 Arc::ptr_eq(input, old)
@@ -430,7 +430,7 @@ pub async fn run(
                 }
             }
         }
-        let workspace = runtime.workspace.read().unwrap().clone();
+        let workspace = source.workspace();
         let scene = workspace.as_ref().and_then(|w| {
             w.scenes
                 .iter()

@@ -3,12 +3,12 @@ use acheflow_media_api::{
         ProjectSourceBinding, ProjectSourceBindingPlan, ProjectSourceChoice, ProjectSourceType,
         SharedCanvas, SharedProject, SharedSource, SharedSourceKind as Kind,
     },
-    visual::{ExtensionSource, SourceKind},
+    visual::SourceKind,
     workspace::{Orientation, Source, Workspace},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn export(workspace: &Workspace) -> SharedProject {
+pub(in crate::access) fn export(workspace: &Workspace) -> SharedProject {
     let canvas = |orientation| {
         let stream = workspace.stream(orientation);
         SharedCanvas {
@@ -94,11 +94,29 @@ fn local_sources<'a>(project: &SharedProject, local: Option<&'a Workspace>) -> &
         .map_or(&[], |workspace| workspace.sources.as_slice())
 }
 
-pub(super) fn binding_plan(
+pub(in crate::access) fn binding_plan(
     project: &SharedProject,
     local: Option<&Workspace>,
 ) -> Vec<ProjectSourceBindingPlan> {
-    let locals = local_sources(project, local);
+    plan(project, local_sources(project, local), true)
+}
+
+pub(in crate::access) fn catalog_plan(
+    project: &SharedProject,
+    local: &Workspace,
+) -> Vec<ProjectSourceBindingPlan> {
+    plan(
+        project,
+        &local.sources,
+        local.project_id == project.project_id,
+    )
+}
+
+fn plan(
+    project: &SharedProject,
+    locals: &[Source],
+    same_project: bool,
+) -> Vec<ProjectSourceBindingPlan> {
     project
         .sources
         .iter()
@@ -113,7 +131,7 @@ pub(super) fn binding_plan(
                 .collect();
             let selected = choices
                 .iter()
-                .find(|candidate| candidate.id == source.id)
+                .find(|candidate| same_project && candidate.id == source.id)
                 .map(|choice| choice.id);
             ProjectSourceBindingPlan {
                 kind: match source.kind {
@@ -146,7 +164,10 @@ pub(super) fn binding_plan(
         .collect()
 }
 
-pub(super) fn missing_bindings(project: &SharedProject, local: Option<&Workspace>) -> Vec<String> {
+pub(in crate::access) fn missing_bindings(
+    project: &SharedProject,
+    local: Option<&Workspace>,
+) -> Vec<String> {
     binding_plan(project, local)
         .into_iter()
         .filter(|binding| binding.required && binding.selected.is_none())
@@ -154,126 +175,7 @@ pub(super) fn missing_bindings(project: &SharedProject, local: Option<&Workspace
         .collect()
 }
 
-fn materialize(
-    project: &SharedProject,
-    local: Option<&Workspace>,
-    bindings: &BTreeMap<u32, &Source>,
-    validate_only: bool,
-) -> Workspace {
-    let mut workspace = local
-        .filter(|workspace| {
-            workspace.id == project.id && workspace.project_id == project.project_id
-        })
-        .cloned()
-        .unwrap_or_default();
-    workspace.id.clone_from(&project.id);
-    workspace.project_id.clone_from(&project.project_id);
-    workspace.name.clone_from(&project.name);
-    workspace.version = project.version;
-    workspace
-        .horizontal
-        .base
-        .clone_from(&project.horizontal.base);
-    workspace.vertical.base.clone_from(&project.vertical.base);
-    workspace.horizontal.fps = project.horizontal.fps;
-    workspace.vertical.fps = project.vertical.fps;
-    workspace.scenes.clone_from(&project.scenes);
-    workspace.horizontal_scene = project.horizontal_scene;
-    workspace.vertical_scene = project.vertical_scene;
-    workspace.sources = project
-        .sources
-        .iter()
-        .enumerate()
-        .map(|(index, source)| {
-            let local = bindings.get(&source.id).copied();
-            let mut target = local.cloned().unwrap_or_else(|| Source {
-                id: source.id,
-                name: source.name.clone(),
-                resolution: source.resolution.clone(),
-                kind: SourceKind::Rtmp,
-                url: format!("rtmp://localhost/validation-{}", source.id),
-                key: "validation-only".into(),
-            });
-            target.id = source.id;
-            target.name.clone_from(&source.name);
-            target.resolution.clone_from(&source.resolution);
-            match &source.kind {
-                Kind::AudioIndicator { appearance } => {
-                    target.kind = SourceKind::AudioIndicator(appearance.clone());
-                    target.key.clear();
-                    target.url.clear();
-                }
-                Kind::Arcade {} => {
-                    target.kind = SourceKind::Arcade;
-                    target.key.clear();
-                    target.url.clear();
-                }
-                Kind::StaticImage { appearance } => {
-                    target.kind = SourceKind::StaticImage(appearance.clone());
-                    target.key.clear();
-                    target.url.clear();
-                }
-                Kind::Chat { appearance } => {
-                    let mut chat = appearance.clone();
-                    if let Some(Source {
-                        kind: SourceKind::Chat(old),
-                        ..
-                    }) = local
-                    {
-                        chat.channels.clone_from(&old.channels);
-                    }
-                    target.kind = SourceKind::Chat(chat);
-                    target.url.clear();
-                    target.key.clear();
-                }
-                Kind::Extension {
-                    extension_id,
-                    type_id,
-                    css,
-                } => {
-                    if let SourceKind::Extension(extension) = &mut target.kind {
-                        extension.css.clone_from(css);
-                    } else {
-                        target.kind = SourceKind::Extension(ExtensionSource {
-                            extension_id: extension_id.clone(),
-                            type_id: type_id.clone(),
-                            settings: Default::default(),
-                            css: css.clone(),
-                        });
-                    }
-                }
-                Kind::Srt {} if validate_only => {
-                    target.kind = SourceKind::Srt {
-                        port: 1024 + index as u16,
-                    }
-                }
-                Kind::Camera {} if validate_only => {
-                    target.kind = SourceKind::Camera {
-                        device_id: source.id.to_string(),
-                        mode: None,
-                        mirrored: false,
-                    }
-                }
-                Kind::ApplicationAudio {} if validate_only => {
-                    target.kind = SourceKind::ApplicationAudio {
-                        bundle_id: format!("validation.application.{}", source.id),
-                    };
-                }
-                Kind::Microphone {} if validate_only => {
-                    target.kind = SourceKind::Microphone {
-                        device_id: source.id.to_string(),
-                        mode: None,
-                    }
-                }
-                _ => {}
-            }
-            target
-        })
-        .collect();
-    workspace
-}
-
-pub(super) fn validate(project: &SharedProject) -> Result<(), String> {
+pub(in crate::access) fn validate(project: &SharedProject) -> Result<(), String> {
     if let Some(rules) = &project.executor_rules {
         rules.validate()?;
     }
@@ -282,10 +184,10 @@ pub(super) fn validate(project: &SharedProject) -> Result<(), String> {
     }) {
         return Err("Invalid shared project sources.".into());
     }
-    crate::live::validate(&materialize(project, None, &BTreeMap::new(), true))
+    crate::live::validate(&project.draft())
 }
 
-pub(super) fn merge(
+pub(in crate::access) fn merge(
     project: &SharedProject,
     local: Option<&Workspace>,
     requested: &[ProjectSourceBinding],
@@ -295,9 +197,38 @@ pub(super) fn merge(
     }) {
         return Err("Select this project before applying the copy.");
     }
-    let invalid = "Invalid or duplicate local source binding.";
-    let plan = binding_plan(project, local);
     let locals = local_sources(project, local);
+    let bindings = resolve(binding_plan(project, local), locals, requested)?;
+    let used: BTreeSet<_> = bindings.values().map(|s| s.id).collect();
+    let invalid = "Invalid or duplicate local source binding.";
+    let mut workspace = project.layout(local, &bindings);
+    let mut occupied: BTreeSet<_> = project.sources.iter().map(|source| source.id).collect();
+    // Reserve unused IDs that can be kept so displaced inputs cannot take them.
+    let shared = occupied.clone();
+    occupied.extend(
+        locals
+            .iter()
+            .filter(|source| !used.contains(&source.id))
+            .map(|source| source.id),
+    );
+    for source in locals.iter().filter(|source| !used.contains(&source.id)) {
+        let mut source = source.clone();
+        if shared.contains(&source.id) {
+            source.id = (1..=u32::MAX)
+                .find(|id| occupied.insert(*id))
+                .ok_or(invalid)?;
+        }
+        workspace.sources.push(source);
+    }
+    Ok(workspace)
+}
+
+fn resolve<'a>(
+    plan: Vec<ProjectSourceBindingPlan>,
+    locals: &'a [Source],
+    requested: &[ProjectSourceBinding],
+) -> Result<BTreeMap<u32, &'a Source>, &'static str> {
+    let invalid = "Invalid or duplicate local source binding.";
     let mut choices = BTreeMap::new();
     for request in requested {
         if !plan
@@ -330,24 +261,24 @@ pub(super) fn merge(
             return Err("Choose a local binding for every required source.");
         }
     }
-    let mut workspace = materialize(project, local, &bindings, false);
-    let mut occupied: BTreeSet<_> = project.sources.iter().map(|source| source.id).collect();
-    // Reserve unused IDs that can be kept so displaced inputs cannot take them.
-    let shared = occupied.clone();
-    occupied.extend(
-        locals
-            .iter()
-            .filter(|source| !used.contains(&source.id))
-            .map(|source| source.id),
-    );
-    for source in locals.iter().filter(|source| !used.contains(&source.id)) {
-        let mut source = source.clone();
-        if shared.contains(&source.id) {
-            source.id = (1..=u32::MAX)
-                .find(|id| occupied.insert(*id))
-                .ok_or(invalid)?;
-        }
-        workspace.sources.push(source);
+    Ok(bindings)
+}
+
+pub(in crate::access) fn for_preview(
+    project: &SharedProject,
+    local: &Workspace,
+    requested: &[ProjectSourceBinding],
+) -> Result<(Workspace, BTreeMap<u32, u32>), &'static str> {
+    if project.id != local.id {
+        return Err("Workspace changed.");
     }
-    Ok(workspace)
+    let bindings = resolve(catalog_plan(project, local), &local.sources, requested)?;
+    // Start from the portable layout. Never inherit host outputs, policy or unrelated inputs.
+    let workspace = project.layout(None, &bindings);
+    let ids = bindings
+        .into_iter()
+        .filter(|(_, s)| s.kind.is_media_input())
+        .map(|(id, s)| (id, s.id))
+        .collect();
+    Ok((workspace, ids))
 }

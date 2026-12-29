@@ -50,6 +50,11 @@ pub async fn preview(
         let Some(format) = formats.iter_mut().find(|f| f.orientation == orientation) else {
             return StatusCode::NOT_FOUND.into_response();
         };
+        if query.get("run").is_some_and(|id| id != &format.run_id)
+            || (format.pinned.is_some() && output.is_some())
+        {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         if let (Some(index), Some(capabilities)) = (output, encoded.as_ref()) {
             let Some(profile) = profile else {
                 return StatusCode::NOT_FOUND.into_response();

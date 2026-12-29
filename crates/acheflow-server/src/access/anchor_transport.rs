@@ -42,7 +42,7 @@ pub(super) struct Transport {
     mailbox: Mutex<Mailbox>,
     received_probes: Mutex<VecDeque<PacketHeader>>,
     journal_cursor: std::sync::atomic::AtomicUsize,
-    chat_reply: Mutex<Option<chat::PendingReply>>,
+    chat_reply: Mutex<BTreeMap<String, chat::PendingReply>>,
 }
 
 struct CachedDirectory {

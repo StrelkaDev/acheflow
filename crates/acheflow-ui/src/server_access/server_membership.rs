@@ -1,4 +1,5 @@
 mod anchors;
+mod catalog;
 mod coordinator;
 mod directory_handoff;
 mod executor_rules;
@@ -181,7 +182,7 @@ fn NetworkContent(
                     onchanged,
                 }
             } else if section=="Synchronization" {
-                p {class:"form-help",{tr("Joining a network keeps each server’s project separate. Review project copies before applying changes.")}}
+                p {class:"form-help",{tr("Opening a shared project leaves running jobs unchanged. Use project copies only for explicit imports.")}}
                 if let Some(project) = current.local_project.as_ref() {
                     ProjectVersion {label:"Local saved project", project:project.clone()}
                 }
@@ -197,10 +198,18 @@ fn NetworkContent(
                     }
                 }
                 if can_manage_workspace && let Some(local_project) = &current.local_project {
-                    div {key:"{endpoint}",
+                    div {key:"{endpoint}-{local_project.summary.as_ref().map(|s|s.id.as_str()).unwrap_or_default()}",
                         if let Some(summary) = &local_project.summary {
+                            if current.workspace_rules_writable.is_some() {
+                                catalog::Projects {
+                                    key:"catalog-{summary.id}",
+                                    endpoint:format!("{endpoint}/project-catalog"),
+                                    workspace:summary.id.clone(),
+                                    installed:summary.project_id.clone(),
+                                    revision:local_project.revision,
+                                }
+                            }
                             executor_rules::ExecutorRulesPanel {
-                                key:"{summary.id}",
                                 endpoint:format!("{endpoint}/executor-rules"),
                                 editable:!stale && current.workspace_rules_writable.unwrap_or(
                                     current.state == State::Standalone && current.directory_handoff.is_none()

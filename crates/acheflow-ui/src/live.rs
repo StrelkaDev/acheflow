@@ -21,6 +21,7 @@ mod sources;
 mod studio;
 mod telemetry;
 
+pub(crate) use scenes::PrimaryViewportEditor;
 use scenes::*;
 use settings::*;
 pub use sources::*;

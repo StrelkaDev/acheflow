@@ -26,7 +26,7 @@ account. See [extension ownership](extensions.md#connect-chat-and-send).
   on a coordinator your server has already joined.
 - **Participants** creates invitations for other people and sets their device
   permissions.
-- **Synchronization** shows saved projects, project copies and workspace groups.
+- **Synchronization** shows saved projects, the shared catalog, project copies and workspace groups.
 
 ## Select a workspace
 
@@ -48,6 +48,37 @@ the device. Enter the studio's trusted HTTPS address if the directory does
 not supply one. Browser clients need the studio to allow their origin.
 Only actions permitted by both sessions and the platform are available.
 **Return to workspace moderation** leaves this view.
+
+## Edit a shared project
+
+With workspace voters configured, open **Network → Synchronization → Shared
+projects** on a studio in the workspace. A device with workspace management
+permissions can **Refresh catalog** and **Publish local project** once per
+project identity. The workspace leader commits the layout through the voter
+group. Keep the leader and a majority reachable. Remote requests also require
+the authenticated anchor transport.
+
+Choose a project to open its current revision. Select a scene to edit its
+primary viewport with the Studio canvas and layer inspector. You can also add
+horizontal or vertical scenes, rename or delete scenes, and undo layer edits.
+The canvas uses placeholders for local inputs. **Save project** checks the
+revision you opened. If another editor saved first, keep a separate note of
+your changes, then use **Discard changes** to reload and reapply them. The
+catalog accepts up to 64 projects and a serialized save command of up to
+24 KiB per project.
+
+For a rendered preview, activate the required inputs on this studio and
+select a compatible local source for each missing binding. Automatic matching
+requires the same project and source identity. For a different project, choose
+each binding explicitly. Bindings apply to this run only. Ingest credentials,
+device settings and output destinations stay on the studio.
+
+Stop Live or Relay on this host before starting a shared preview. Save edits,
+then choose **Preview** beside the scene. The preview uses the selected
+revision and local inputs without starting output encoders. Opening another
+project or saving changes leaves that preview running. Use **Stop shared
+preview** before starting another run. After reconnecting, refresh the catalog
+to see the current run. Use **Project copies** for explicit imports.
 
 ## Connect devices
 

@@ -7,7 +7,7 @@ use crate::{
 use acheflow_media_api::{
     MediaCapabilities,
     live::{FormatStatus, OutputPreviewProfile, OutputState, OutputStatus},
-    workspace::{Orientation, Output, Scene},
+    workspace::{Orientation, Output, Scene, Workspace},
 };
 use image::RgbImage;
 use std::{
@@ -24,7 +24,36 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Only the inputs bound to this revision are retained by a catalog job.
+pub(crate) struct PinnedProject {
+    pub workspace: Workspace,
+    pub inputs: HashMap<u32, Arc<Input>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RenderSource {
+    runtime: RuntimeState,
+    pinned: Option<Arc<PinnedProject>>,
+}
+
+impl RenderSource {
+    pub(crate) fn workspace(&self) -> Option<Workspace> {
+        match &self.pinned {
+            Some(project) => Some(project.workspace.clone()),
+            None => self.runtime.workspace.read().unwrap().clone(),
+        }
+    }
+
+    pub(crate) fn inputs(&self) -> HashMap<u32, Arc<Input>> {
+        match &self.pinned {
+            Some(project) => project.inputs.clone(),
+            None => self.runtime.inputs.lock().unwrap().clone(),
+        }
+    }
+}
+
 pub struct RunningFormat {
+    pub(crate) pinned: Option<Arc<PinnedProject>>,
     pub orientation: Orientation,
     pub(crate) workspace_id: String,
     pub(crate) project_id: acheflow_media_api::server_workspace::ProjectId,
@@ -338,11 +367,18 @@ pub async fn start(
     capabilities: &MediaCapabilities,
     preview_only: bool,
 ) -> Result<RunningFormat, String> {
-    let workspace = runtime
-        .workspace
-        .read()
-        .unwrap()
-        .clone()
+    start_with_source(runtime,orientation,capabilities,preview_only,None).await
+}
+
+pub(crate) async fn start_with_source(
+    runtime: RuntimeState,
+    orientation: Orientation,
+    capabilities: &MediaCapabilities,
+    preview_only: bool,
+    pinned: Option<Arc<PinnedProject>>,
+) -> Result<RunningFormat, String> {
+    let source = RenderSource { runtime: runtime.clone(), pinned: pinned.clone() };
+    let workspace = source.workspace()
         .ok_or("No workspace configured")?;
     let stream = workspace.stream(orientation).clone();
     let cancel = runtime.shutdown.child_token();
@@ -356,7 +392,7 @@ pub async fn start(
     });
     let audio_buses = Arc::new(Mutex::new(vec![]));
     let frames = Arc::new(AtomicU64::new(0));
-    let video_runtime = runtime.clone();
+    let video_source = source.clone();
     let video_cancel = cancel.clone();
     let video_frames = frames.clone();
     let fps = stream.fps;
@@ -387,9 +423,9 @@ pub async fn start(
         let mut visual_inputs = acheflow_composition::visual_inputs::VisualInputRenderer::default();
         while !video_cancel.is_cancelled() {
             let render_start = Instant::now();
-            let workspace = video_runtime.workspace.read().unwrap().clone();
+            let workspace = video_source.workspace();
             if let Some(workspace) = workspace {
-                let inputs = video_runtime.inputs.lock().unwrap().clone();
+                let inputs = video_source.inputs();
                 let (mut frame, mut presented) = gpu_frame(
                     &workspace,
                     orientation,
@@ -420,7 +456,7 @@ pub async fn start(
                     },
                 );
                 frame.epoch_ms = visual_epoch_ms;
-                if let Some(services) = video_runtime.visual_services.read().unwrap().as_ref() {
+                if let Some(services) = video_source.runtime.visual_services.read().unwrap().as_ref() {
                     frame.source_documents = services.lock().unwrap().visual_documents(
                         &workspace,
                         visual_epoch_ms.saturating_add((frame.time * 1000.) as u64),
@@ -492,6 +528,7 @@ pub async fn start(
         }
     };
     let mut running = RunningFormat {
+        pinned,
         orientation,
         workspace_id: workspace.id,
         project_id: workspace.project_id,
@@ -579,7 +616,7 @@ pub async fn start(
     }
     running.tasks.push(tokio::spawn(crate::audio_mixer::run(
         started,
-        runtime,
+        source,
         orientation,
         destinations,
         audio_buses,

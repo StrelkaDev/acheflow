@@ -64,7 +64,7 @@ pub async fn start_saved(
         .lock()
         .await
         .iter()
-        .any(|format| formats.contains(&format.orientation))
+        .any(|format| format.pinned.is_some() || formats.contains(&format.orientation))
     {
         return Err(invalid(
             "conflict: A requested format is already running".into(),

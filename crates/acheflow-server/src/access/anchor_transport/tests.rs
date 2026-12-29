@@ -3262,6 +3262,200 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
             .expect("request or response relayed by anchor");
         }
     };
+    // Editors share the layout through the voter leader, independently of
+    // the chat assignment and of the project installed on the worker.
+    let (leader_key, worker_key) = if leader.server_id() == candidates[0].server_id() {
+        (leader_dir.owner(), worker_dir.owner())
+    } else {
+        (worker_dir.owner(), leader_dir.owner())
+    };
+    let leader_app = leader.protect(leader.routes());
+    let worker_app = worker.protect(worker.routes());
+    let edit = |operation: Value| json!({"workspace_id":"live","version":1,"operation":operation});
+    let save = |project: Value, revision: u64| {
+        edit(json!({"operation":"save","project":project,"expected_revision":revision}))
+    };
+    let path = catalog::PATH;
+    use acheflow_media_api::workspace::{Orientation, Resolution};
+    let runtime = &worker.host.runtime;
+    let mut pinned = runtime.saved_state().1.unwrap();
+    pinned.horizontal.base = Resolution {
+        width: 320,
+        height: 240,
+    };
+    pinned.add_source();
+    pinned.sources[0].id = 2;
+    let scene = pinned.add_scene(Orientation::Horizontal);
+    pinned.set_active(Orientation::Horizontal, Some(scene));
+    let _ = crate::live::start(
+        State(runtime.clone()),
+        Json(acheflow_media_api::live::StartRequest {
+            workspace: pinned,
+            formats: vec![Orientation::Horizontal],
+            preview_only: true,
+            output: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let pinned_revision = runtime.saved_state().0;
+    let mut local = leader.host.runtime.saved_state().1.unwrap();
+    local.add_source();
+    local.horizontal.base = Resolution {
+        width: 320,
+        height: 240,
+    };
+    let shared_scene = local.add_scene(Orientation::Horizontal);
+    local.scenes[0].name = "Shared scene".into();
+    local.add_layer(shared_scene, 1);
+    let secret = local.sources[0].key.clone();
+    *leader.host.runtime.workspace.write().unwrap() = Some(local);
+    let publish = edit(
+        json!({"operation":"publish","project_id":test_project(),"local_revision":leader.host.runtime.saved_state().0}),
+    );
+    let created = request(&leader_app, Method::POST, path, publish, Some(&leader_key)).await;
+    assert_eq!(created.status(), 200, "{:?}", read(created).await);
+    let initial = read(created).await;
+    assert!(!initial.to_string().contains(&secret));
+    assert_eq!(initial["bindings"][0]["selected"], 1);
+    let mut project = initial["selected"]["project"].clone();
+    let revision = initial["revision"].as_u64().unwrap();
+    let via_worker = |path: &'static str, body: Value| {
+        let app = worker_app.clone();
+        let key = worker_key.clone();
+        let receive = inbox(&leader);
+        let reply = inbox(&worker);
+        async move {
+            let (response, ()) =
+                tokio::join!(request(&app, Method::POST, path, body, Some(&key)), async {
+                    receive.await;
+                    reply.await;
+                });
+            response
+        }
+    };
+    let remote = |body: Value| async { read(via_worker(path, body).await).await };
+    let open = edit(json!({"operation":"open","project_id":test_project()}));
+    assert_eq!(
+        request(&worker_app, Method::POST, path, open.clone(), None)
+            .await
+            .status(),
+        401
+    );
+    let mut restricted = worker.registry.authenticate(&worker_key, now()).unwrap();
+    restricted.device.permissions.clear();
+    let denied = chat::Request::Catalog {
+        actor: Box::new(restricted),
+        operation: acheflow_media_api::server_workspace::CatalogOperation::List,
+    };
+    let recipient_id = leader.server_id();
+    let (result, ()) = tokio::join!(chat::call(&worker, "live", &recipient_id, denied), async {
+        inbox(&leader).await;
+        inbox(&worker).await;
+    });
+    assert!(matches!(
+        result,
+        Ok(chat::Response::Rejected { status: 403 })
+    ));
+    let opened = remote(open.clone()).await;
+    assert_eq!(opened["selected"], initial["selected"]);
+    assert_eq!(opened["bindings"][0]["required"], true);
+    assert!(opened["bindings"][0]["selected"].is_null());
+    project["name"] = json!("Remote edit");
+    let changed = remote(save(json!(project), revision)).await;
+    assert!(changed["revision"].as_u64().unwrap() > revision);
+    assert_eq!(
+        request(
+            &leader_app,
+            Method::POST,
+            path,
+            save(json!(project), revision),
+            Some(&leader_key)
+        )
+        .await
+        .status(),
+        409
+    );
+    runtime.stop().await;
+    let preview = |revision: u64, input: u32| {
+        json!({
+            "workspace_id":"live","project_id":test_project(),"revision":revision,
+            "local_revision":pinned_revision,"scene_id":shared_scene,
+            "bindings":[{"source_id":1,"local_source_id":input}]
+        })
+    };
+    let updated = changed["revision"].as_u64().unwrap();
+    assert_eq!(
+        via_worker(catalog::PREVIEW, preview(revision, 2))
+            .await
+            .status(),
+        409
+    );
+    assert_eq!(
+        via_worker(catalog::PREVIEW, preview(updated, 9))
+            .await
+            .status(),
+        422
+    );
+    let started = via_worker(catalog::PREVIEW, preview(updated, 2)).await;
+    assert_eq!(started.status(), 200, "{:?}", read(started).await);
+    let info = read(started).await;
+    assert_eq!(info["revision"], updated);
+    {
+        let formats = runtime.formats.lock().await;
+        let pin = formats[0].pinned.as_ref().unwrap();
+        assert_eq!(pin.inputs.len(), 1);
+        assert!(Arc::ptr_eq(
+            &pin.inputs[&1],
+            &runtime.inputs.lock().unwrap()[&2]
+        ));
+        assert!(pin.workspace.horizontal.outputs.is_empty());
+    }
+    project["scenes"][0]["name"] = json!("Next revision");
+    let newer = remote(save(project.clone(), updated)).await;
+    assert_eq!(newer["preview"], info);
+    project["project_id"] = json!("b".repeat(64));
+    let second = remote(save(json!(project), 0)).await;
+    assert_eq!(second["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(second["preview"], info);
+    assert_eq!(remote(open).await["selected"], newer["selected"]);
+    let (after, active) = runtime.saved_state();
+    assert_eq!(after, pinned_revision);
+    assert_eq!(active.unwrap().project_id, test_project());
+    assert_eq!(
+        runtime.status().await.formats[0]
+            .applied_scene
+            .as_ref()
+            .unwrap()
+            .name,
+        "Shared scene"
+    );
+    let stop_body = |run: Value| json!({"workspace_id":"live","run_id":run});
+    assert_eq!(
+        request(
+            &worker_app,
+            Method::POST,
+            catalog::STOP,
+            stop_body(json!("stale")),
+            Some(&worker_key)
+        )
+        .await
+        .status(),
+        409
+    );
+    assert_eq!(
+        request(
+            &worker_app,
+            Method::POST,
+            catalog::STOP,
+            stop_body(info["run_id"].clone()),
+            Some(&worker_key)
+        )
+        .await
+        .status(),
+        200
+    );
+    assert!(runtime.formats.lock().await.is_empty());
     let exchange = |peer: &Arc<Access>, recipient: &Arc<Access>| {
         let peer = peer.clone();
         let request = inbox(recipient);
@@ -3438,6 +3632,36 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
             exchange(&origin, &leader).await;
         }
     }
+
+    // Reconnect through a non-voter with no previous in-memory catalog or leader hint.
+    drop(origin);
+    let (observer, app) = open_catalog(&origin_dir.path(), "live");
+    server_membership::refresh(&observer).await;
+    refresh(&observer).await;
+    // A restarted transport has a fresh identity. Resume the normal directory
+    // refresh on both voters before they accept messages from the new key.
+    for voter in first_candidate {
+        refresh(voter).await;
+    }
+    assert!(!workspace_quorum::running(&observer));
+    let lookup = edit(json!({"operation":"open","project_id":test_project()}));
+    let token = origin_dir.owner();
+    let response = tokio::select! {
+        result = request(&app, Method::POST, path, lookup, Some(&token)) => result,
+        _ = async {
+            loop {
+                for peer in [&worker, &leader, &observer] {
+                    poll_inbox(peer).await;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        } => unreachable!(),
+    };
+    assert_eq!(response.status(), 200);
+    let recovered = read(response).await;
+    assert_eq!(recovered["selected"], newer["selected"]);
+    assert!(recovered["preview"].is_null());
+    assert!(observer.host.runtime.saved_state().1.unwrap().sources.is_empty());
     stop.cancel();
     for task in raft {
         task.await.unwrap();
@@ -3855,6 +4079,12 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     };
     exchange(leader, &target, packet(vec![], vec![], vec![accepted.clone()], vec![])).await;
 
+    let saved = request(app,Method::POST,catalog::PATH,json!({
+        "version":1,"workspace_id":"live",
+        "operation":{"operation":"publish","project_id":test_project(),"local_revision":leader.host.runtime.saved_state().0}
+    }),Some(&token)).await;
+    assert_eq!(saved.status(), 200);
+    let saved = read(saved).await;
     tasks[first_leader].0.cancel();
     tasks[first_leader].1.take().unwrap().await.unwrap();
     let response = request(app, Method::PUT, rules_path, rules_request, Some(&token)).await;
@@ -3873,6 +4103,19 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     assert_ne!(successor, first_leader);
     assert_eq!(changed["executors"]["chat.send"], replacement);
     let (dir, member, app) = members[successor];
+    let reopened = request(
+        app,
+        Method::POST,
+        catalog::PATH,
+        json!({
+            "version":1,"workspace_id":"live",
+            "operation":{"operation":"open","project_id":test_project()}
+        }),
+        Some(&dir.owner()),
+    )
+    .await;
+    assert_eq!(reopened.status(), 200);
+    assert_eq!(read(reopened).await["selected"], saved["selected"]);
     assert_eq!(
         workspace_quorum::chat_dispatch(member, "live").await.unwrap().assigned_server,
         Some(replacement.clone())
