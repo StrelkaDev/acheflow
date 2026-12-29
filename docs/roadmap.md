@@ -502,6 +502,12 @@ placement. Each step includes regression coverage for single-server operation.
   registrations. Activate entries only for enabled instances in their workspace
   and withdraw them on disable or unload without losing saved configuration.
 
+  Allow extensions to register their own user-facing sections or modes and
+  namespaced permissions, granted and enforced by the host without conferring
+  host-level privileges. Verify that streaming Studio and channel/content
+  management can run their respective tasks concurrently, and that switching
+  views leaves both sets of tasks running.
+
   Give each extension its own semantic release version in the package manifest.
   Use the extension package as the single source of truth for builds, discovery,
   client and server inventories, and Studio. Keep this version independent of
