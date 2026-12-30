@@ -10,34 +10,58 @@ For an installed macOS package, use [desktop installation](desktop-installation.
 Developer tools are not needed to run that package. FFmpeg is a runtime dependency
 for ingest/encoding; a usable GPU backend is required for composition.
 
-For a source build, install rustup, Python 3, FFmpeg, the platform compiler/linker
-and native development libraries. `rust-toolchain.toml` selects the Rust version,
-Clippy, rustfmt and `wasm32-unknown-unknown`. `Cargo.lock` pins host dependencies;
-`extensions/Cargo.lock` pins the separate guest workspace.
+For source builds, install [rustup](https://rustup.rs/), Git and Python 3.
+Run commands from the repository root. If Cargo is missing from PATH in a
+POSIX shell, run `. "$HOME/.cargo/env"`. The checked-in `rust-toolchain.toml`
+selects Rust 1.99.1, Clippy, rustfmt and the `wasm32-unknown-unknown` target.
+Even a desktop-only build needs that target for extensions. Trunk is only
+needed for the browser UI and macOS packaging.
 
-On macOS:
+**macOS** — Install the Xcode Command Line Tools if missing, then install
+the libraries with Homebrew. Wait for the installer to finish before checking
+the SDK used by the camera and application audio adapters.
 
 ```sh
 xcode-select --install
+xcrun --sdk macosx --find clang
 brew install ffmpeg openssl@3 pkg-config
 ```
 
-The macOS camera crate uses `xcrun` to compile its AVFoundation adapter with the
-macOS SDK. Check the active toolchain with `xcrun --sdk macosx --find clang`.
+**Debian and Ubuntu** — Install the native compiler, OpenSSL headers and
+ALSA headers for audio monitoring. The unified executable includes the
+desktop client even when you intend to launch it with `--server`.
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libssl-dev libasound2-dev ffmpeg
+```
+
 For SRT input or output, select an [SRT-enabled FFmpeg](ffmpeg.md#srt-input-and-output).
 
-Run the following commands from the repository root. If necessary, first run
-`source "$HOME/.cargo/env"` so Cargo, rustup and installed Rust tools are on PATH.
-Fetch both lockfiles before running the offline guest builder.
+## Build from source
+
+For a macOS app or ZIP, go directly to the [distribution build](desktop-installation.md#build-a-distribution-maintainers)
+after installing prerequisites. For the standalone executable, first populate
+Cargo's cache for both lockfiles. The extension build runs offline and installs
+the generated WASM modules next to their manifests.
 
 ```sh
 cargo fetch --locked
 cargo fetch --manifest-path extensions/Cargo.toml --locked
 python3 extensions/build.py
 cargo build -p acheflow --release --locked
+./target/release/acheflow --version
+./target/release/acheflow --server --help
 ```
 
-For a macOS app bundle or ZIP, follow the [distribution build](desktop-installation.md#build-a-distribution-maintainers).
+The last two commands check the executable without opening a window or
+starting listeners. Paths below assume the default Cargo target directory.
+Choose [desktop](#desktop-with-a-local-server), [server](#independent-server)
+or [browser](#browser-client). Keep the generated extension files in place.
+
+If the offline build reports a missing dependency, repeat the extension
+fetch with network access. If Cargo cannot find the WASM target, run
+`rustup target add wasm32-unknown-unknown` from the repository root.
 
 ## Choose a workspace
 
@@ -110,11 +134,13 @@ replaces plain transport on the configured listener. Listener changes need resta
 
 ## Browser client
 
-Build assets, then run a server as above:
+After the [source build](#build-from-source), install Trunk once, build the UI
+and start the server from the repository root:
 
 ```sh
 cargo install trunk --version 0.22.1 --locked
 trunk build
+./target/release/acheflow --server
 ```
 
 Open [localhost:21295](http://localhost:21295), or the actual configured HTTP(S)

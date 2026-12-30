@@ -1,44 +1,49 @@
 # Development
 
-Use the repository's pinned Rust toolchain, host lockfile and separate guest
-lockfile. [Getting started](getting-started.md) covers prerequisites and launch
-modes; [architecture](architecture.md) maps the packages.
+See [Getting started](getting-started.md#prerequisites) for platform dependencies
+and the release build. [Architecture](architecture.md) maps the packages.
 
 ## Build and run
+
+For a debug build, run these commands from the repository root. Fetch both
+workspaces on first setup and when their locked dependencies change.
 
 ```sh
 cargo fetch --locked
 cargo fetch --manifest-path extensions/Cargo.toml --locked
 python3 extensions/build.py
-cargo build -p acheflow --release --locked
-cargo run -p acheflow --release --locked
-cargo run -p acheflow --release --locked -- --server
+cargo build -p acheflow --locked
+./target/debug/acheflow --version
 ```
 
-The final two commands launch the desktop or the standalone server. Choose one
-when using the default ports. The desktop starts its managed server as needed.
-For browser UI assets, install the pinned Trunk version and build:
+Run `cargo run -p acheflow --locked` for the desktop or
+`cargo run -p acheflow --locked -- --server` for an independent server.
+Use one at a time on the default ports. For macOS camera and microphone
+permission checks, [launch the app bundle](desktop-installation.md#build-a-distribution-maintainers).
+
+The [browser client](getting-started.md#browser-client) has a separate build.
+After installing Trunk, use `trunk build` for optimized assets or
+`trunk build --release false` for debug assets. Both write to `dist/`.
+For live rebuilds, run these commands in separate terminals.
 
 ```sh
-cargo install trunk --version 0.22.1 --locked
-trunk build
+# Terminal 1
+ACHEFLOW_UI_ORIGINS=http://localhost:8081 ./target/debug/acheflow --server
 ```
 
-Trunk defaults to optimized WASM. `trunk serve` uses localhost:8081 and needs a
-separate backend allowing that origin. Native development entrypoints remain
-available. Installations use the unified `acheflow` binary. For macOS camera
-and microphone verification, [build and launch the app bundle](desktop-installation.md#build-a-distribution-maintainers)
-so macOS can prompt for device permissions.
+```sh
+# Terminal 2
+trunk serve
+```
 
-The standalone desktop client uses Rodio/CPAL for local audio monitoring.
-On Debian-based Linux build hosts, install the ALSA development package
-(`libasound2-dev`) and `pkg-config` before building the desktop client.
+Open [localhost:8081](http://localhost:8081) using the exact origin allowed
+by the server.
 
 ## Standard checks
 
 On a fresh checkout and after guest/SDK changes, build guests before host builds
 or tests. Keep source, manifests and generated local WASM artifacts matched.
-These build outputs, including the domain test fixture, are ignored by Git and
+These build outputs, including the domain and audience test fixtures, are ignored by Git and
 must not be committed. CI must run the guest build before host checks; macOS
 packaging runs it automatically unless explicitly reusing an existing build.
 Do not substitute native guest code for real-WASM integration tests.
