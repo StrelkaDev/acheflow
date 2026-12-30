@@ -5977,6 +5977,31 @@ async fn saved_configuration_is_private_and_import_requires_all_apply_rights() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
+    for (token, target, revision, expected) in [
+        (
+            viewer.token.as_deref(),
+            workspace.target(),
+            1,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Some(owner.as_str()),
+            other.target(),
+            1,
+            StatusCode::CONFLICT,
+        ),
+        (
+            Some(owner.as_str()),
+            workspace.target(),
+            0,
+            StatusCode::CONFLICT,
+        ),
+        (Some(owner.as_str()), workspace.target(), 1, StatusCode::OK),
+    ] {
+        let response=call(&app,"DELETE","/api/workspace",token,serde_json::json!({"expected_project":target,"expected_revision":revision,"server_id":filtered["server_id"]}),None).await;
+        assert_eq!(response.status(), expected);
+    }
+    assert_eq!(_access.host.runtime.saved_state(), (2, None));
 }
 
 #[tokio::test]
@@ -6304,4 +6329,60 @@ async fn infrastructure_only_serves_the_directory_without_studio_execution() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn owner_can_disconnect_offline_without_deleting_local_access() {
+    use acheflow_media_api::server_membership::{ServerJoinRequest, ServerRole};
+    let (_directory, coordinator, _, key) = fixture();
+    let (dir, local, app, owner) = fixture();
+    let admin = coordinator.registry.authenticate(&key, now()).unwrap();
+    let actor = local.registry.authenticate(&owner, now()).unwrap();
+    let link = local
+        .registry
+        .prepare_upstream(&actor, "http://127.0.0.1:1".into(), now())
+        .unwrap();
+    let invite = coordinator
+        .registry
+        .invite_server(&admin, ServerRole::Live, now())
+        .unwrap();
+    let roster = coordinator
+        .registry
+        .join_server(
+            ServerJoinRequest {
+                code: invite.code,
+                server_id: local.server_id(),
+                name: "Studio".into(),
+            },
+            Some(&link.token),
+            now(),
+        )
+        .unwrap()
+        .roster;
+    local
+        .registry
+        .accept_upstream_roster(roster.clone())
+        .unwrap();
+    let path = "/api/server-membership/connection";
+    let selected = format!(
+        "{path}?coordinator={}&revision={}",
+        roster.coordinator_id, roster.revision
+    );
+    let device = paired(&app, &owner, &[P::AccessManage]).await;
+    for (url, token, expected) in [
+        (path, Some(owner.as_str()), StatusCode::CONFLICT),
+        (
+            selected.as_str(),
+            device.token.as_deref(),
+            StatusCode::FORBIDDEN,
+        ),
+        (selected.as_str(), Some(owner.as_str()), StatusCode::OK),
+    ] {
+        let response = call(&app, "DELETE", url, token, serde_json::Value::Null, None).await;
+        assert_eq!(response.status(), expected);
+    }
+    assert!(local.registry.upstream().is_none());
+    assert!(local.registry.authenticate(&owner, now()).is_some());
+    assert_eq!(dir.owner(), owner);
+    assert!(local.registry.accept_upstream_roster(roster).is_err());
 }

@@ -168,6 +168,16 @@ fn NetworkContent(
             if section=="Overview" {
                 Topology {local_id:local_id.clone(), current:current.clone(), stale}
             } else if section=="Servers" {
+                if !stale && current.can_disconnect {
+                    if let Some(link)=current.roster.as_ref() {
+                        DisconnectCoordinator {
+                            key:"{endpoint}/{link.coordinator_id}/{link.revision}",
+                            url:format!("{endpoint}/connection?coordinator={}&revision={}",link.coordinator_id,link.revision),
+                            address:current.coordinator_url.clone().unwrap_or_default(),
+                            onchanged,
+                        }
+                    }
+                }
                 if !stale && coordinator.is_some() && coordinator_manager.is_none() && !writable_directory {
                     div {class:"network-card-action",
                         p {class:"form-help", {tr("Sign in to the coordinator in Devices to manage this server directory.")}}
@@ -634,6 +644,40 @@ fn MemberRole(
                         onupdate.call((id.clone(), Some(selected)));
                     }
                 },
+            }
+        }
+    }
+}
+
+#[component]
+fn DisconnectCoordinator(url: String, address: String, onchanged: Callback<()>) -> Element {
+    let mut confirm = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(String::new);
+    rsx! {
+        div {class:"network-card-action",
+            if confirm() {
+                p {role:"alert",{trf("Disconnect from {0}? Local projects stay here. Remove the remaining entry on the coordinator separately.", &[&address])}}
+                ActionButton {class:"access-revoke",disabled:busy(),onclick:move |_|{
+                    if *busy.peek() {return;}
+                    busy.set(true);
+                    let url=url.clone();
+                    spawn(async move {
+                        let result=async {
+                            let response=request(reqwest::Method::DELETE,&url)?.timeout(Duration::from_secs(10)).send().await.map_err(|_|"Cannot reach the server.")?;
+                            decode::<ServerConnection>(response).await
+                        }.await;
+                        busy.set(false);
+                        match result {
+                            Ok(_)=>{confirm.set(false);onchanged.call(());},
+                            Err(message)=>error.set(message),
+                        }
+                    });
+                },{tr("Confirm disconnect")}}
+                ActionButton {disabled:busy(),onclick:move |_|confirm.set(false),{tr("Cancel")}}
+                if !error.read().is_empty(){p {role:"alert",class:"access-error",{tr_text(error())}}}
+            } else {
+                ActionButton {onclick:move |_|{error.set(String::new());confirm.set(true);},{tr("Disconnect from coordinator")}}
             }
         }
     }

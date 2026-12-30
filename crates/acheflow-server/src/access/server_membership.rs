@@ -1074,7 +1074,15 @@ fn connection_status(access: &Access, principal: &Principal) -> Result<ServerCon
     Ok(connection)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisconnectSelection {
+    coordinator: Option<String>,
+    revision: Option<u64>,
+}
+
 async fn clear_connection(
+    axum::extract::Query(selection): axum::extract::Query<DisconnectSelection>,
     State(access): State<Arc<Access>>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<ServerConnection>, Error> {
@@ -1084,9 +1092,15 @@ async fn clear_connection(
         .try_lock()
         .map_err(|_| Error(409, "Server connection is being updated."))?;
     let had_upstream = access.registry.upstream().is_some();
+    access.registry.clear_upstream(
+        selection.coordinator.as_deref().zip(selection.revision),
+        &principal.0,
+        now(),
+    )?;
     access
-        .registry
-        .clear_inactive_upstream(&principal.0, now())?;
+        .membership_link
+        .incompatible
+        .store(false, Ordering::Release);
     if had_upstream && !access.host.infrastructure_only {
         access.host.providers.suspend(&access.host).await;
         access.host.providers.reconcile(&access.host).await;

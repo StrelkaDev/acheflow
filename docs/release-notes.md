@@ -1,5 +1,20 @@
 # Release notes
 
+## 0.1.21 — 2026-12-30
+
+- Workspaces now support multiple local projects with independent scenes, sources
+  and outputs. Projects can be created, renamed, switched and deleted offline.
+- Local workspace removal and server copy deletion have separate confirmations.
+  Servers reject deletion while media is active or the saved project has changed.
+- Server owners can disconnect from an unreachable coordinator while keeping
+  local projects and device access.
+- Network views show participant names, task hosts and load history. Client
+  modes can be limited by server and participant.
+- Distributed projects share revisions, preview jobs and live extension events.
+  Reward triggers can play local cues and apply scene effects independently.
+- Studio adds the Acheflow Arcade test source with synchronized audio.
+- Desktop credential caching reduces repeated vault lookups.
+
 ## 0.1.20 — 2026-12-21
 
 - Studio adds static image, audio indicator and application audio sources.

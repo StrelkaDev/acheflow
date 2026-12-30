@@ -275,6 +275,13 @@ async fn connected_workspace_round_trip_preserves_the_local_draft() {
                 .is_none()
         );
     }
+    click(&mut doc, ".remove-local");
+    assert_eq!(catalog.peek().workspaces.len(), 2);
+    click(
+        &mut doc,
+        ".local-projects .project-tabs:last-child button:last-child",
+    );
+    assert_eq!(catalog.peek().workspaces.len(), 2);
     click(&mut doc, ".workspace-actions button:last-child");
     assert!(
         doc.inner
@@ -324,4 +331,56 @@ async fn infrastructure_directory_lists_paired_studios_without_owning_a_project(
     );
     anchor.abort();
     host.abort();
+}
+
+#[tokio::test]
+async fn offline_projects_create_switch_and_remove_without_a_session() {
+    let fixture = Rc::new(Fixture {
+        endpoint: "http://127.0.0.1:1".into(),
+        project: Cell::new(None),
+        catalog: Cell::new(None),
+    });
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(fixture.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    doc.inner
+        .borrow_mut()
+        .set_viewport(Viewport::new(2560, 1800, 2., Default::default()));
+    settle(&mut doc);
+    let catalog = fixture.catalog.get().unwrap();
+    let project = fixture.project.get().unwrap();
+    let old = project.peek().target();
+    click(&mut doc, ".workspace-switch");
+    click(&mut doc, ".new-project");
+    click(&mut doc, ".local-projects input");
+    let mut key = BlitzKeyEvent {
+        key: Key::Character("B".into()),
+        code: Code::KeyB,
+        modifiers: Modifiers::empty(),
+        location: Location::Standard,
+        is_auto_repeating: false,
+        is_composing: false,
+        state: KeyState::Pressed,
+        text: Some("B".into()),
+    };
+    doc.handle_ui_event(UiEvent::KeyDown(key.clone()));
+    key.state = KeyState::Released;
+    doc.handle_ui_event(UiEvent::KeyUp(key));
+    settle(&mut doc);
+    click(&mut doc, ".local-projects .primary");
+    assert_eq!(catalog.peek().workspaces.len(), 3);
+    assert_eq!(catalog.peek().active_record().project_name, "B");
+    assert_eq!(old.workspace_id, project.peek().id);
+    assert_ne!(old.project_id, project.peek().project_id);
+    assert!(catalog.peek().local_selection);
+    click(&mut doc, ".local-projects .project-tabs button:first-child");
+    assert!(old.matches(&project.peek()));
+    click(&mut doc, ".workspace-switch");
+    click(&mut doc, ".remove-local");
+    assert_eq!(catalog.peek().workspaces.len(), 3);
+    click(&mut doc, ".local-projects .access-revoke");
+    assert_eq!(catalog.peek().workspaces.len(), 1);
+    assert_eq!(project.peek().name, "Empty");
 }

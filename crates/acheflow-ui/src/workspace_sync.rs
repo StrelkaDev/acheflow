@@ -399,7 +399,7 @@ pub(crate) fn provide(
         project,
         catalog,
         control,
-        following: use_signal(|| true),
+        following: use_signal(|| !catalog.peek().local_selection),
         ready: use_signal(|| false),
         empty: use_signal(|| false),
         infrastructure_only: use_signal(|| false),
@@ -407,6 +407,13 @@ pub(crate) fn provide(
         error: use_signal(|| None),
     };
     use_context_provider(|| sync);
+    use_effect(move || {
+        let local = !(sync.following)();
+        if catalog.peek().local_selection != local {
+            let mut catalog = catalog;
+            catalog.write().local_selection = local;
+        }
+    });
     let live = use_context::<crate::live_client::LiveClient>();
     let access = use_context::<crate::server_access::AccessState>();
     let identity = use_memo(move || {

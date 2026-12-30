@@ -149,7 +149,7 @@ async fn discover(
     list
 }
 
-fn switch_local(
+pub(super) fn switch_local(
     mut project: Signal<Workspace>,
     mut catalog: Signal<Catalog>,
     id: u32,
@@ -209,11 +209,24 @@ pub(super) fn Choices(
             .is_some_and(|live| (live.busy)() || (live.scoped_pending)());
     let active = project.read().target();
     let records = if local {
-        catalog
-            .read()
-            .workspaces
+        let c = catalog.read();
+        let mut seen = std::collections::BTreeSet::new();
+        c.workspaces
             .iter()
-            .map(|w| (w.id, w.config.name.clone(), w.replica.is_some()))
+            .filter(|w| seen.insert((&w.config.id, &w.config.server_url)))
+            .map(|w| {
+                let w = if w.belongs_to(&c.active_record().config) {
+                    c.active_record()
+                } else {
+                    w
+                };
+                (
+                    w.id,
+                    w.config.name.clone(),
+                    w.replica.is_some(),
+                    crate::media::server_url(&w.config, "").unwrap_or_default(),
+                )
+            })
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -230,7 +243,7 @@ pub(super) fn Choices(
             if local {
                 h3 {{tr("Local drafts")}}
                 div {class:"workspace-list",role:"group","aria-label":tr("Local drafts"),
-                    for (id,name,cached) in records {
+                    for (id,name,cached,address) in records {
                         button { key:"{id}", disabled:locked,
                             class:if id==selected && !following && target().is_none() {"selected"}else{""},
                             onclick:move |_|{
@@ -239,7 +252,7 @@ pub(super) fn Choices(
                                 open.set(false);
                             },
                             "{name}"
-                            if cached {small {{tr("Local copy")}}}
+                            small {if cached {{tr("Local copy")} " · "} "{address}"}
                         }
                     }
                 }

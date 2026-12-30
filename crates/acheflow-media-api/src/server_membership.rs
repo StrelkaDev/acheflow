@@ -252,6 +252,8 @@ pub struct ServerConnection {
     pub roster: Option<ServerRoster>,
     pub can_connect: bool,
     #[serde(default)]
+    pub can_disconnect: bool,
+    #[serde(default)]
     pub local_project: Option<SavedProject>,
     #[serde(default)]
     pub coordinator_project: Option<SavedProject>,
@@ -510,6 +512,7 @@ mod tests {
             coordinator_project: None,
             coordinator_url: None,
             can_connect: false,
+            can_disconnect: false,
             directory_replica: None,
             directory_handoff: None,
             directory_recovery: None,

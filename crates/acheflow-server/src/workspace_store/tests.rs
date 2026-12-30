@@ -495,3 +495,21 @@ async fn scene_capability_and_extension_configuration_commands_survive_restart()
     restored_host.snapshot(0, 1);
     assert!(restored_host.guests.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn delete_is_revision_checked_idle_only_and_survives_restart() {
+    let dir = Directory::new();
+    let host = runtime(&dir);
+    let mut project = Workspace::default();
+    project.add_source();
+    let target = project.target();
+    host.install(project, true).await.unwrap();
+    assert!(host.delete_saved(&target, 1).await.is_err());
+    drop(host);
+    let host = runtime(&dir);
+    assert!(host.delete_saved(&target, 0).await.is_err());
+    assert!(host.saved_state().1.is_some());
+    host.delete_saved(&target, 1).await.unwrap();
+    drop(host);
+    assert_eq!(runtime(&dir).saved_state(), (2, None));
+}

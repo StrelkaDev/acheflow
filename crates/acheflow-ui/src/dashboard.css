@@ -920,3 +920,8 @@ button.selected { background:var(--accent-surface); color:var(--accent-text); bo
     .network-connection-line { width:1px; height:12px; margin-left:12px; }
 }
 .access-participants-card { max-width:760px; }
+.local-projects { display:flex; flex-direction:column; gap:12px; padding:16px 24px; border-bottom:1px solid #2b3443; }
+.local-projects h3 { margin:0; font-size:15px; overflow-wrap:anywhere; }
+.project-tabs { display:flex; flex-wrap:wrap; gap:8px; }
+.project-tabs button { max-width:100%; overflow-wrap:anywhere; }
+.project-tabs button.selected { background:#40271b; border-color:#f47628; color:#ffac73; }

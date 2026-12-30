@@ -650,6 +650,7 @@ async fn authorize(
             principal.allows(P::RelayManage)
         }
         (&Method::GET, "/api/workspace") => true,
+        (&Method::DELETE, "/api/workspace") => principal.workspace_management(),
         (
             &Method::POST,
             "/api/workspace/import" | "/api/live/output/profile" | "/api/live/format/settings",

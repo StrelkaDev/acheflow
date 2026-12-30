@@ -240,7 +240,7 @@ pub(crate) fn DashboardShell(
             aside {class:"sidebar",
                 div {class:"brand",img {class:"brand-mark",alt:"Acheflow",src:logo}"acheflow"}
                 div {class:"workspace-label",{tr("WORKSPACE")}}
-                div {class:"sidebar-workspaces",WorkspaceSwitcher {project,open:workspace_open}}
+                div {class:"sidebar-workspaces",WorkspaceSwitcher {project,catalog,open:workspace_open}}
                 SidebarNavigation {mode,current_page,
                     onchange:move|next:BroadcastMode|{
                         if next.allowed() {
@@ -256,7 +256,7 @@ pub(crate) fn DashboardShell(
             }
             div {class:"workspace",
                 if effects(){SparksBackground {backend}}
-                if manage_workspace {Workspaces {project,catalog,storage_status,open:workspace_open, onnetwork:move |section|{network_section.set(section);page.set("Network");}}}
+                if manage_workspace || !crate::server_access::hosted_interface() {Workspaces {project,catalog,storage_status,open:workspace_open, onnetwork:move |section|{network_section.set(section);page.set("Network");}}}
                 else {crate::workspaces::NetworkPicker {project,catalog,open:workspace_open}}
                 if current_page!="Live" {{notices()}}
                 div {class:if chat_docked{"workspace-body with-live-chat"}else{"workspace-body"},

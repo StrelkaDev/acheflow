@@ -1,5 +1,6 @@
 mod persistence;
 mod picker;
+mod projects;
 pub(crate) use picker::NetworkPicker;
 
 pub(crate) use persistence::FlushCatalog;
@@ -17,6 +18,8 @@ use std::rc::Rc;
 pub struct WorkspaceRecord {
     id: u32,
     config: Workspace,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    project_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replica: Option<sync::Replica>,
 }
@@ -51,6 +54,8 @@ pub struct Catalog {
     #[serde(default)]
     preferences: Preferences,
     version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) local_selection: bool,
     active: u32,
     workspaces: Vec<WorkspaceRecord>,
 }
@@ -60,9 +65,11 @@ impl Default for Catalog {
         Self {
             preferences: Preferences::default(),
             version: 1,
+            local_selection: false,
             active: 1,
             workspaces: vec![WorkspaceRecord {
                 id: 1,
+                project_name: String::new(),
                 config: Workspace::default(),
                 replica: None,
             }],
@@ -161,6 +168,11 @@ impl Catalog {
         self.update(config);
     }
     fn update(&mut self, config: Workspace) {
+        if self.current().name != config.name {
+            for sibling in self.workspaces.iter_mut().filter(|r| r.belongs_to(&config)) {
+                sibling.config.name.clone_from(&config.name);
+            }
+        }
         self.workspaces
             .iter_mut()
             .find(|w| w.id == self.active)
@@ -176,6 +188,7 @@ impl Catalog {
         self.workspaces.push(WorkspaceRecord {
             id,
             config,
+            project_name: String::new(),
             replica: None,
         });
         self.active = id;
@@ -259,13 +272,31 @@ pub(crate) fn use_workspaces() -> (Signal<Workspace>, Signal<Catalog>, Signal<St
 }
 
 #[component]
-pub fn WorkspaceSwitcher(project: Signal<Workspace>, mut open: Signal<bool>) -> Element {
+pub fn WorkspaceSwitcher(
+    project: Signal<Workspace>,
+    catalog: Signal<Catalog>,
+    mut open: Signal<bool>,
+) -> Element {
     let name = try_consume_context::<
         Signal<Option<acheflow_media_api::project_events::ModerationWorkspace>>,
     >()
     .and_then(|target| target())
     .map(|item| item.name)
-    .unwrap_or_else(|| project.read().name.clone());
+    .unwrap_or_else(|| {
+        let c = catalog.read();
+        let active = c.active_record();
+        if active.project_name.is_empty()
+            && c.workspaces
+                .iter()
+                .filter(|r| r.belongs_to(&active.config))
+                .count()
+                == 1
+        {
+            project.read().name.clone()
+        } else {
+            format!("{} · {}", project.read().name, active.title())
+        }
+    });
     rsx! {
         button {class:"workspace-switch",title:"{name}","aria-label":trf("Choose workspace: {0}", &[&name]),"aria-expanded":open().to_string(),"aria-controls":"workspace-manager",onclick:move |_|open.set(!open()),
             span {class:"workspace-icon","A"}
@@ -301,6 +332,7 @@ pub fn Workspaces(
     rsx! {div {class:"workspace-controls",
         if open() {section {class:"workspace-manager",id:"workspace-manager",
             div {class:"panel-heading",h2 {{tr("Workspaces")}}button {onclick:move |_|open.set(false),{tr("Close")}}}
+            projects::Projects {key:"{catalog.read().active_id()}",project,catalog,open}
             picker::Choices {project,catalog,open,local:true}
             div {class:"padded",
                 div {class:"workspace-actions",
@@ -342,6 +374,7 @@ pub fn Workspaces(
                         cancel:move |_|creating.set(false),
                         create:move |(config,mode):(Workspace,&'static str)| {
                             let mut next=catalog.peek().clone();next.update(project.peek().clone());
+                            if let Some(mut target)=try_consume_context::<Signal<Option<acheflow_media_api::project_events::ModerationWorkspace>>>() {target.set(None);}
                             if let Some(sync)=sync {sync.begin_selection(mode=="Join existing");}
                             next.add(config.clone());project.set(config);catalog.set(next);flush.call(());
                             creating.set(false);open.set(false);if mode!="Local project" {onnetwork.call(if mode=="Join existing" {"Devices"} else {"Servers"});}

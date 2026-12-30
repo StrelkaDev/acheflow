@@ -18,6 +18,7 @@ pub(crate) fn routes(host: Arc<ControlHost>) -> Router {
         return routes.with_state(host);
     }
     routes
+        .route("/api/workspace", axum::routing::delete(remove_saved))
         .route("/api/workspace/import", post(import))
         .with_state(host)
 }
@@ -80,6 +81,53 @@ fn error(error: String) -> Error {
     };
     (status, Json(ApiError { error }))
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteSaved {
+    expected_project: acheflow_media_api::server_workspace::ProjectTarget,
+    expected_revision: u64,
+    server_id: String,
+}
+
+async fn remove_saved(
+    State(host): State<Arc<ControlHost>>,
+    Extension(grant): Extension<crate::access::DeviceGrant>,
+    Json(request): Json<DeleteSaved>,
+) -> Result<Json<WorkspaceState>, Error> {
+    let _command = host.command_lock.lock().await;
+    if !host.guests.lock().await.is_empty() || host.providers.active().await {
+        return Err(error(
+            "conflict: Deactivate extensions before deleting.".into(),
+        ));
+    }
+    let _control = host.runtime.control.lock().await;
+    let principal = grant
+        .current()
+        .filter(Principal::workspace_management)
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(ApiError {
+                    error: "This device does not have permission.".into(),
+                }),
+            )
+        })?;
+    if principal.0.server_id != request.server_id {
+        return Err(error(
+            "conflict: Saved project changed. Refresh before deleting.".into(),
+        ));
+    }
+    host.runtime
+        .delete_saved(&request.expected_project, request.expected_revision)
+        .await
+        .map_err(error)?;
+    host.client_execution.lock().unwrap().withdraw_workspace(
+        &request.expected_project.workspace_id,
+        crate::control::now_ms(),
+    );
+    Ok(Json(view(&host, &principal)))
+}
+
 async fn import(
     State(host): State<Arc<ControlHost>>,
     Extension(grant): Extension<crate::access::DeviceGrant>,

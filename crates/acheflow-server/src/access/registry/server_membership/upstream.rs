@@ -234,6 +234,7 @@ impl Registry {
                 coordinator_url: None,
                 roster: Some(roster),
                 can_connect,
+                can_disconnect: false,
                 local_project: None,
                 coordinator_project: None,
                 message_support,
@@ -263,6 +264,7 @@ impl Registry {
             coordinator_url: Some(upstream.endpoint.clone()),
             roster: upstream.display_roster(),
             can_connect: can_connect && matches!(state, Pending | Revoked),
+            can_disconnect: can_connect && upstream.roster.is_some(),
             local_project: None,
             coordinator_project: upstream.saved_project.clone(),
             workspace_voters: upstream
@@ -365,8 +367,9 @@ impl Registry {
         Ok(upstream)
     }
 
-    pub(in crate::access) fn clear_inactive_upstream(
+    pub(in crate::access) fn clear_upstream(
         &self,
+        expected: Option<(&str, u64)>,
         actor: &Session,
         now: u64,
     ) -> Result<()> {
@@ -375,15 +378,38 @@ impl Registry {
         if disk.administrator(actor, now)?.user.id != disk.owner_user {
             return Err(forbidden());
         }
-        match &disk.server_membership.upstream {
-            None => return Ok(()),
-            Some(upstream) if upstream.roster.is_some() => {
+        let Some(link) = &disk.server_membership.upstream else {
+            return Ok(());
+        };
+        if let Some(roster) = &link.roster {
+            if expected != Some((roster.coordinator_id.as_str(), roster.revision)) {
                 return Err(Error(
                     409,
-                    "Remove this server on the coordinator before clearing the connection.",
+                    "Server connection changed. Refresh before disconnecting.",
                 ));
             }
-            Some(_) => {}
+            let id = &disk.server_id;
+            if link.directory_replica.is_some()
+                || link.managed_roles.is_some()
+                || roster.anchors.contains_key(id)
+                || roster.directory_learners.contains_key(id)
+                || roster
+                    .directory_voters
+                    .iter()
+                    .chain(roster.directory_voter_change.iter())
+                    .chain(link.workspace_voters.values())
+                    .any(|group| group.server_ids.contains(id))
+            {
+                return Err(Error(
+                    409,
+                    "Remove this server from anchors and voting groups before disconnecting.",
+                ));
+            }
+        } else if expected.is_some() {
+            return Err(Error(
+                409,
+                "Server connection changed. Refresh before disconnecting.",
+            ));
         }
         let mut next = disk.clone();
         next.server_membership.upstream = None;

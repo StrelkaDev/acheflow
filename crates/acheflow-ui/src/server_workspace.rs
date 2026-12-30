@@ -72,6 +72,7 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
     let mut error = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut pending = use_signal(|| None::<Pending>);
+    let mut deleting = use_signal(|| false);
     let mut notice = use_signal(String::new);
     let mut refresh = use_signal(|| 0u64);
     let target = use_memo(move || crate::media::server_url(&project.read(), "/api/workspace"));
@@ -80,6 +81,7 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
         let opened = open();
         let _ = refresh();
         state.set(None);
+        deleting.set(false);
         pending.set(None);
         async move {
             if !opened {
@@ -120,7 +122,39 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
         }
         div {class:"padded",
             p {class:"form-help",{tr("Save this local workspace on the connected server. Your local copy and account authorizations stay on this device. Nothing starts automatically.")}}
-            if let Some(review)=pending.read().as_ref(){
+            if deleting() {
+                p {role:"alert",{tr("Delete the saved workspace from this server? Local projects will be kept. This cannot be undone.")}}
+                div {class:"row",
+                    crate::server_settings::ActionButton {class:"access-revoke",disabled:busy(),onclick:move |_|{
+                        if *busy.peek(){return;}
+                        let Ok(url)=target() else{return};
+                        let Some(saved)=state.peek().clone() else{return};
+                        let Some(summary)=saved.summary else{return};
+                        if !summary.target().matches(&project.peek()){return;}
+                        busy.set(true);
+                        error.set(String::new());
+                        spawn(async move {
+                            let result=async {
+                                let response=crate::server_access::request(reqwest::Method::DELETE,&url)?
+                                    .json(&serde_json::json!({"server_id":saved.server_id,"expected_revision":saved.revision,"expected_project":summary.target()}))
+                                    .timeout(std::time::Duration::from_secs(10)).send().await.map_err(|_|"Cannot reach the workspace server.")?;
+                                decode(response).await
+                            }.await;
+                            busy.set(false);
+                            deleting.set(false);
+                            if target()!=Ok(url){return;}
+                            match result {
+                                Ok(snapshot)=>{
+                                    if let Some(sync)=try_consume_context::<crate::workspace_sync::WorkspaceSync>() {sync.local();}
+                                    state.set(Some(snapshot));notice.set("Server copy deleted.".into());
+                                }
+                                Err(e)=>{error.set(e);*refresh.write()+=1;}
+                            }
+                        });
+                    },{tr("Confirm deletion")}}
+                    crate::server_settings::ActionButton {disabled:busy(),onclick:move |_|deleting.set(false),{tr("Cancel")}}
+                }
+            } else if let Some(review)=pending.read().as_ref(){
                 p {{trf("Save ‘{0}’ as the server workspace? This replaces its saved configuration.", &[&review.workspace.name])}}
                 div {class:"row",crate::server_settings::ActionButton {class:"primary",disabled:busy(),onclick:move |_|{
                     let Some(review)=pending.peek().clone()else{return;};let owner=target();busy.set(true);error.set(String::new());
@@ -147,7 +181,11 @@ pub(crate) fn SavedWorkspace(mut project: Signal<Workspace>, open: Signal<bool>)
                     }
                     pending.set(Some(Pending {workspace:project.peek().clone(),revision:state.revision,expected_project:state.summary.as_ref().map(|s|s.target())}));
                     notice.set(String::new());
-                }},{tr("Save this workspace to server")}}}}
+                }},{tr("Save this workspace to server")}}
+                if allowed && state.read().as_ref().and_then(|s|s.summary.as_ref()).is_some_and(|s|s.target().matches(&project.read())) {
+                    crate::server_settings::ActionButton {class:"access-revoke",disabled:busy(),onclick:move |_|{notice.set(String::new());error.set(String::new());deleting.set(true);},{tr("Delete server copy")}}
+                }
+            }}
             if !error.read().is_empty(){p {role:"alert",class:"field-error",{tr_text(error())}}}
             if !notice.read().is_empty(){p {role:"status",class:"form-help",{tr_text(notice())}}}
         }

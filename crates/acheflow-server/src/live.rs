@@ -293,6 +293,32 @@ impl Runtime {
                 .map(|workspace| workspace.executor_rules.clone()),
         )
     }
+    // Caller holds the host command and runtime control locks.
+    pub(crate) async fn delete_saved(
+        &self,
+        target: &acheflow_media_api::server_workspace::ProjectTarget,
+        revision: u64,
+    ) -> Result<(), String> {
+        let formats = self.formats.lock().await;
+        if !formats.is_empty()
+            || self.relay.active().await
+            || self.activated.load(Ordering::Acquire)
+            || !self.inputs.lock().unwrap().is_empty()
+        {
+            return Err(
+                "conflict: Stop streams, Relay, previews and sources before deleting.".into(),
+            );
+        }
+        let mut current = self.workspace.write().unwrap();
+        if current
+            .as_ref()
+            .is_none_or(|w| !target.matches(w) || w.edit_revision != revision)
+        {
+            return Err("conflict: Saved project changed. Refresh before deleting.".into());
+        }
+        self.commit(&mut current, None)
+    }
+
     fn commit(
         &self,
         current: &mut Option<Workspace>,

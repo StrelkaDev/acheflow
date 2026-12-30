@@ -269,6 +269,15 @@ headers before retrying. Keep existing access files and invitations private.
    unreachable, the panel labels the saved list accordingly. When a member
    learns its access was revoked, it clears the list.
 
+To leave from the participating server, select its local workspace, sign in
+as its owner and open **Network → Servers → Disconnect from coordinator**.
+Check the coordinator address and confirm. This works from a saved roster
+when the coordinator is offline. The server discards its local link and keeps
+its projects and device access. An administrator must separately remove the
+old member on the coordinator before inviting the same server again.
+Remove anchor and voting responsibilities before leaving the network.
+For pending or revoked connections use **Clear saved connection**.
+
 The participating server keeps its dedicated coordinator credential in its
 private access file. Protect this file and its backups as administrator
 credentials. Server membership roles describe the members in the roster. Use
