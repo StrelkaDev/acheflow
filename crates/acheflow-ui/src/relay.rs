@@ -180,7 +180,6 @@ fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
     let endpoint = use_memo(move || crate::media::server_url(&project.read(), "/api/relay"));
     let identity = server_access::identity();
     let allowed = server_access::allows(Permission::RelayManage);
-    let live_active = use_context::<crate::live_client::LiveClient>().live_active();
     let server = endpoint();
     let key = format!("{server:?}:{identity:?}");
     rsx! {
@@ -196,7 +195,7 @@ fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
             Ok(endpoint) => rsx! {
                 div {key:"{key}",
                     if visible && crate::live_client::status_visible() { crate::live::ServerLoadPanel {} }
-                    RelayControls {endpoint,visible,live_active}
+                    RelayControls {endpoint,visible}
                 }
             },
             Err(message) => rsx! { p {role:"alert",{tr_text(&message)}} },
@@ -207,7 +206,7 @@ fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
 type RelayCapabilities = Resource<Option<Result<MediaCapabilities, String>>>;
 
 #[component]
-fn RelayControls(endpoint: String, visible: bool, #[props(default)] live_active: bool) -> Element {
+fn RelayControls(endpoint: String, visible: bool) -> Element {
     let live = try_consume_context::<crate::live_client::LiveClient>();
     let mut drafts = use_signal(|| vec![0u32]);
     let mut next_draft = use_signal(|| 1u32);
@@ -296,8 +295,7 @@ fn RelayControls(endpoint: String, visible: bool, #[props(default)] live_active:
         })
         .collect::<Vec<_>>();
     let disabled = busy() || connection().is_some();
-    let start_blocked =
-        disabled || live_active || routes.is_none_or(|routes| routes.len() >= MAX_RELAY_ROUTES);
+    let start_blocked = disabled || routes.is_none_or(|routes| routes.len() >= MAX_RELAY_ROUTES);
     let bind = current.as_ref().map(|value| value.srt_bind);
     rsx! {
         div {class:"row",
@@ -310,7 +308,6 @@ fn RelayControls(endpoint: String, visible: bool, #[props(default)] live_active:
                 ActionButton {class:"stop-button",disabled,onclick:move |_|submit.call((Method::DELETE,String::new(),None)),
                     {tr("Stop all routes")}}
             }
-            if live_active { span {role:"status",class:"form-help",{tr("Stop the Live program in Studio to start Relay.")}} }
             if current.is_none() && connection.read().is_none() { span {role:"status",class:"form-help",{tr("Checking server…")}} }
         }
         if let Some(message)=connection() { p {role:"alert",class:"field-error",{tr_text(&message)}} }

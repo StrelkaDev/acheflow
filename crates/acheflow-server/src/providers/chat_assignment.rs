@@ -16,6 +16,10 @@ pub(super) struct Active {
 }
 
 impl Active {
+    pub(super) fn generation(&self) -> Option<String> {
+        self.request.generation.clone()
+    }
+
     pub(super) fn share(&self, workspace_id: &str, event: SharedChatEvent) {
         if let Some(access) = self.access.upgrade() {
             access.share_chat(workspace_id, &self.request, event);

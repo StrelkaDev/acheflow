@@ -13,6 +13,7 @@ mod project_events;
 mod catalog;
 mod discovery;
 mod routing;
+pub(crate) mod jobs;
 mod project_transfer;
 pub(crate) mod quorum_relay;
 mod remote_chat;
@@ -53,6 +54,7 @@ pub(crate) struct Access {
     quorum_relay: quorum_relay::Mailbox<crate::quorum::relay::Signed<crate::quorum::relay::Packet>>,
     replication_relay: quorum_relay::Mailbox<crate::quorum::replication::SealedFrame>,
     project_copies: project_transfer::Copies,
+    rules: jobs::Rules,
     remote_chat: remote_chat::Network,
     package_checks: Arc<tokio::sync::Semaphore>,
 }
@@ -137,6 +139,7 @@ impl Access {
             quorum_relay: Default::default(),
             replication_relay: Default::default(),
             project_copies,
+            rules: Default::default(),
             remote_chat,
         });
         access.host.providers.attach_access(Arc::downgrade(&access));
@@ -165,10 +168,20 @@ impl Access {
             return network.with_state(self.clone());
         }
         network
+            .route(jobs::PATH, post(jobs::list))
+            .route(jobs::RECONCILE, post(jobs::reconcile))
+            .route(
+                jobs::RULES,
+                post(jobs::control).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+            )
             .route(routing::RECEIPT, post(routing::receipt))
             .route(routing::PATH, post(routing::handle).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)))
             .route(discovery::PATH, post(discovery::handle))
             .route(catalog::PATH, post(catalog::handle))
+            .route(
+                anchor_transport::media::PATH,
+                post(anchor_transport::media::frame),
+            )
             .route(catalog::PREVIEW, post(catalog::preview))
             .route(catalog::STOP, post(catalog::stop))
             .merge(project_transfer::routes())
@@ -689,7 +702,13 @@ async fn authorize(
         (&Method::GET, "/api/project-team-chat/history") => principal.allows(P::TeamChatRead),
         (&Method::POST, "/api/project-team-chat") => principal.allows(P::TeamChatSend),
         (&Method::GET, "/api/project-chat-history") => principal.allows(P::ChatRead),
+        (&Method::POST, jobs::PATH | jobs::RULES | jobs::RECONCILE) => {
+            principal.workspace_management()
+        }
         (&Method::POST, routing::PATH | routing::RECEIPT | discovery::PATH) => discovery::allowed(&principal),
+        (&Method::POST, anchor_transport::media::PATH) => {
+            principal.workspace_management() && principal.all(&[P::StudioView, P::ChatRead])
+        }
         (&Method::POST, catalog::PATH | catalog::PREVIEW | catalog::STOP) => principal.workspace_management(),
         (&Method::GET, project_transfer::TRANSFER | project_transfer::COPIES | project_transfer::BINDINGS)
         | (&Method::GET | &Method::PUT, project_transfer::RULES | project_transfer::ASSIGNMENTS)

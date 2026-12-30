@@ -2550,6 +2550,17 @@ async fn project_history_keeps_relay_stops_in_the_originating_workspace() {
     };
     let other_id = other.target();
     runtime.install(other, false).await.unwrap();
+    let previews = call(
+        &app,
+        "GET",
+        "/api/relay/preview",
+        Some(&owner),
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(previews.status(), StatusCode::OK);
+    assert_eq!(value(previews).await, json!([]));
     let route = format!("/api/relay/rtmp/{port}");
     for _ in 0..2 {
         assert_eq!(
@@ -3296,6 +3307,62 @@ async fn chat_collector_moves_between_real_provider_workers_without_duplicate_me
     disconnected.store(false, Ordering::Release);
     wait_for_message(&member_host, &first_message.message_id).await;
     assert!(subscription_reads.load(Ordering::Acquire) > 0);
+    {
+        use acheflow_media_api::visual::{ChatSource, SourceKind};
+        let mut local = member_host
+            .runtime
+            .workspace
+            .read()
+            .unwrap()
+            .clone()
+            .unwrap();
+        local.add_source();
+        let source = local.sources.last_mut().unwrap();
+        source.kind = SourceKind::Chat(ChatSource {
+            channels: vec!["alpha:channel".into()],
+            ..Default::default()
+        });
+        let id = source.id;
+        let documents = member_host
+            .services
+            .lock()
+            .unwrap()
+            .visual_documents(&local, first_message.occurred_at_ms + 500);
+        let messages = &documents[&id].nodes[0].children;
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0]
+                .children
+                .iter()
+                .any(|node| node.text == first_message.text)
+        );
+        use acheflow_media_api::workspace::{Orientation, Resolution};
+        let size = Resolution {
+            width: 640,
+            height: 360,
+        };
+        local.horizontal.base = size.clone();
+        let scene = local.add_scene(Orientation::Horizontal);
+        local.add_layer(scene, id);
+        let mut frame = acheflow_composition::gpu::SceneFrame {
+            scene: local.scenes.into_iter().find(|s| s.id == scene).unwrap(),
+            size: size.clone(),
+            inputs: Default::default(),
+            source_documents: documents,
+            epoch_ms: first_message.occurred_at_ms,
+            time: 0.5,
+        };
+        if let Ok(mut renderer) = acheflow_composition::headless::Headless::new(size) {
+            let visible = renderer.render(&frame).unwrap();
+            frame.source_documents.get_mut(&id).unwrap().nodes[0]
+                .children
+                .clear();
+            frame.time = 0.6;
+            let empty = renderer.render(&frame).unwrap();
+            assert!(visible.as_raw() != empty.as_raw());
+            eprintln!("Remote chat changed the rendered scene");
+        }
+    }
 
     let request = ChatCollectorRequest {
         provider: "alpha".into(),

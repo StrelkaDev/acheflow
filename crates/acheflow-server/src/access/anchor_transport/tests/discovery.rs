@@ -366,6 +366,27 @@ async fn exercise_routes(
         let page = read(response).await;
         input["subscription"]["cursor"] = page["page"]["cursor"].clone();
         input["rule"] = action;
+        let rules = |body| request(&app, Method::POST, jobs::RULES, body, Some(&token));
+        let launch = json!({"action":"start","poll":input});
+        let started = rules(launch.clone()).await;
+        assert_eq!(started.status(), 200);
+        let job = read(started).await;
+        assert_eq!(rules(launch).await.status(), 409);
+        let target = json!({"workspace_id":"live","project_id":test_project()});
+        let stop = |generation: Value| json!({"action":"stop","target":target,"id":job["id"],"generation":generation});
+        assert_eq!(rules(stop(json!("stale"))).await.status(), 409);
+        loop {
+            let state =
+                read(request(&app, Method::POST, jobs::PATH, target.clone(), Some(&token)).await)
+                    .await;
+            if state["jobs"].as_array().unwrap().iter().any(|entry| {
+                entry["generation"] == job["generation"] && entry["health"] == "running"
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(rules(stop(job["generation"].clone())).await.status(), 200);
         let first = loop {
             let reply = post(input.clone()).await;
             assert_eq!(reply.status(), 200);
@@ -472,6 +493,28 @@ async fn exercise_routes(
         .await
         .unwrap();
         assert_ne!(post(input.clone()).await.status(), 200);
+        let saved = workspace_quorum::chat_dispatch(successor, "live")
+            .await
+            .unwrap();
+        let checkpoint = &saved.checkpoints["rule/rule"];
+        assert_eq!(checkpoint.generation, job["generation"]);
+        assert_eq!(checkpoint.owner, leader.server_id());
+        assert!(checkpoint.term < saved.scope.1);
+        assert!(
+            workspace_quorum::checkpoint(
+                leader,
+                &acheflow_media_api::server_workspace::ProjectTarget {
+                    workspace_id: "live".into(),
+                    project_id: test_project()
+                },
+                &saved.scope.0,
+                "rule/rule",
+                Some(checkpoint.clone()),
+                checkpoint.clone()
+            )
+            .await
+            .is_err()
+        );
         let recovered = read(
             request(
                 &next,
@@ -515,4 +558,126 @@ async fn exercise_routes(
         assert_eq!(instructions[0].state, InstructionState::Sent);
     };
     tokio::select! {_=run=>{},_=poll=>unreachable!(),_=tokio::time::sleep(Duration::from_secs(32))=>panic!("route timed out")}
+}
+
+#[tokio::test]
+async fn media_owner_survives_election_and_stale_release() {
+    use workspace_quorum::media::{Record, replace, serve};
+    let (members, anchor) = workspace_network().await;
+    let a = &members[1].1;
+    let b = &members[2].1;
+    let stop = tokio_util::sync::CancellationToken::new();
+    let tasks = [a, b].map(|p| tokio::spawn(workspace_quorum::sync(p.clone(), stop.clone())));
+    let target = acheflow_media_api::server_workspace::ProjectTarget {
+        workspace_id: "live".into(),
+        project_id: test_project(),
+    };
+    let render = || ["render/horizontal".to_owned()].into();
+    let relay = || ["relay/rtmp/1935".to_owned()].into();
+    let (leader, peer, first) = tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            for (p, q) in [(a, b), (b, a)] {
+                if workspace_quorum::writable(p) == Some(true)
+                    && let Ok(r) = replace(p, &target, render()).await
+                {
+                    return (p, q, r);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let pollers = [a, b].map(|p| {
+        let p = p.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            while !stop.is_cancelled() {
+                poll_inbox(&p).await;
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+    });
+    assert!(first.revision > 0);
+    replace(peer, &target, relay()).await.unwrap();
+    assert_eq!(replace(peer, &target, render()).await.unwrap_err().0, 409);
+    let revision = workspace_quorum::current_voters(leader).unwrap().1.revision;
+    workspace_quorum::transfer_leadership(
+        leader,
+        "live",
+        acheflow_media_api::server_membership::TransferWorkspaceLeadership {
+            expected_revision: revision,
+            server_id: peer.server_id(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replace(peer, &target, render()).await.unwrap_err().0, 409);
+    let recovered = replace(leader, &target, render()).await.unwrap();
+    assert!(recovered.revision > first.revision);
+    assert_eq!(
+        serve(
+            peer,
+            "live",
+            &leader.server_id(),
+            test_project(),
+            Some(Record {
+                revision: first.revision,
+                jobs: Default::default()
+            })
+        )
+        .await
+        .unwrap_err()
+        .0,
+        409
+    );
+    assert_eq!(replace(peer, &target, render()).await.unwrap_err().0, 409);
+    replace(leader, &target, Default::default()).await.unwrap();
+    replace(peer, &target, render()).await.unwrap();
+    assert_eq!(replace(leader, &target, render()).await.unwrap_err().0, 409);
+    // Exercise the real render path against the same persisted records.
+    use acheflow_media_api::{
+        live::{ControlRequest, StartRequest},
+        workspace::{Orientation, Resolution},
+    };
+    let start = |p: &Arc<Access>| {
+        let runtime = p.host.runtime.clone();
+        let mut workspace = runtime.saved_state().1.unwrap();
+        workspace.horizontal.base = Resolution {
+            width: 320,
+            height: 240,
+        };
+        let scene = workspace.add_scene(Orientation::Horizontal);
+        workspace.set_active(Orientation::Horizontal, Some(scene));
+        crate::live::start(
+            axum::extract::State(runtime),
+            axum::Json(StartRequest {
+                workspace,
+                formats: vec![Orientation::Horizontal],
+                preview_only: true,
+                output: None,
+            }),
+        )
+    };
+    let release = |p: &Arc<Access>| {
+        crate::live::stop(
+            axum::extract::State(p.host.runtime.clone()),
+            axum::Json(ControlRequest {
+                workspace_id: "live".into(),
+                project_id: test_project(),
+            }),
+        )
+    };
+    assert_eq!(start(peer).await.unwrap().0.formats.len(), 1);
+    assert_eq!(start(leader).await.unwrap_err().0, StatusCode::CONFLICT);
+    assert!(leader.host.runtime.formats.lock().await.is_empty());
+    assert!(release(peer).await.unwrap().0.formats.is_empty());
+    assert_eq!(start(leader).await.unwrap().0.formats.len(), 1);
+    assert_eq!(start(peer).await.unwrap_err().0, StatusCode::CONFLICT);
+    assert!(release(leader).await.unwrap().0.formats.is_empty());
+    stop.cancel();
+    for task in tasks.into_iter().chain(pollers) {
+        task.await.unwrap();
+    }
+    anchor.abort();
 }

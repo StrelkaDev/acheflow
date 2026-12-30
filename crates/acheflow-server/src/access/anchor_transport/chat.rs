@@ -12,6 +12,10 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Request {
+    Media {
+        project_id: acheflow_media_api::server_workspace::ProjectId,
+        change: Option<workspace_quorum::media::Record>,
+    },
     Subscribe {
         actor: Box<acheflow_media_api::access::Session>,
         query: Box<acheflow_media_api::routes::Subscription>,
@@ -45,6 +49,9 @@ pub(in crate::access) enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Response {
+    Media {
+        record: workspace_quorum::media::Record,
+    },
     Events {
         page: acheflow_media_api::routes::Page,
     },
@@ -109,7 +116,7 @@ fn encode(mut message: Message) -> Result<Vec<u8>, Error> {
     }
 }
 
-fn member(trust: &Trust, id: &str, workspace: &str) -> Result<MemberProof, Error> {
+pub(super) fn member(trust: &Trust, id: &str, workspace: &str) -> Result<MemberProof, Error> {
     trust
         .members
         .get(id)
@@ -233,6 +240,14 @@ async fn apply(
         return Response::Unavailable;
     }
     match request {
+        Request::Media { project_id, change } => {
+            match workspace_quorum::media::serve(access, workspace, actor, project_id, change).await
+            {
+                Ok(record) => Response::Media { record },
+                Err(Error(409, _)) => Response::Rejected { status: 409 },
+                _ => Response::Unavailable,
+            }
+        }
         Request::Subscribe {
             actor: session,
             query,

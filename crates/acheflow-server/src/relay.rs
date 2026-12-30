@@ -42,6 +42,8 @@ pub(crate) struct Relay {
 }
 
 struct Session {
+    generation: String,
+    project_id: Option<acheflow_media_api::server_workspace::ProjectId>,
     workspace_id: Option<String>,
     cancel: CancellationToken,
     task: JoinHandle<()>,
@@ -83,6 +85,30 @@ impl RouteHistory {
 type Error = (StatusCode, Json<ApiError>);
 
 impl Relay {
+    pub(crate) async fn jobs(
+        &self,
+        target: &acheflow_media_api::server_workspace::ProjectTarget,
+        jobs: &mut Vec<crate::access::jobs::Job>,
+    ) {
+        for session in self
+            .sessions
+            .lock()
+            .await
+            .iter()
+            .filter(|s| s.visible_for(Some(target)))
+        {
+            jobs.push(crate::access::jobs::Job::new(
+                format!(
+                    "relay/{}/{}",
+                    session.route.input.path(),
+                    session.route.port
+                ),
+                session.generation.clone(),
+                format!("{:?}", *session.phase.borrow()).to_ascii_lowercase(),
+            ));
+        }
+    }
+
     pub(crate) fn new(srt_bind: IpAddr, shutdown: CancellationToken) -> Self {
         Self {
             srt_bind,
@@ -159,18 +185,32 @@ struct WorkspaceQuery {
     workspace: Option<String>,
 }
 
-fn match_active_workspace(runtime: &RuntimeState, requested: Option<&str>) -> Result<(), StatusCode> {
+fn active_target(
+    runtime: &RuntimeState,
+    requested: Option<&str>,
+) -> Result<Option<acheflow_media_api::server_workspace::ProjectTarget>, StatusCode> {
+    let target = runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|w| w.target());
     if let Some(requested) = requested
-        && !runtime.workspace.read().unwrap().as_ref().is_some_and(|active| active.id == requested)
+        && target.as_ref().is_none_or(|t| t.workspace_id != requested)
     {
         return Err(StatusCode::CONFLICT);
     }
-    Ok(())
+    Ok(target)
 }
 
 impl Session {
-    fn visible_for(&self, workspace: Option<&str>) -> bool {
-        !self.task.is_finished() && workspace.is_none_or(|id| self.workspace_id.as_deref() == Some(id))
+    fn visible_for(
+        &self,
+        target: Option<&acheflow_media_api::server_workspace::ProjectTarget>,
+    ) -> bool {
+        !self.task.is_finished()
+            && self.workspace_id.as_ref() == target.map(|t| &t.workspace_id)
+            && self.project_id.as_ref() == target.map(|t| &t.project_id)
     }
 }
 
@@ -179,11 +219,11 @@ async fn analytics(
     Query(query): Query<WorkspaceQuery>,
 ) -> Result<Json<acheflow_media_api::relay::RelayAnalytics>, StatusCode> {
     let sessions = runtime.relay.sessions.lock().await;
-    match_active_workspace(&runtime, query.workspace.as_deref())?;
+    let target = active_target(&runtime, query.workspace.as_deref())?;
     let mut totals = acheflow_media_api::relay::RelayAnalytics::default();
     for session in sessions
         .iter()
-        .filter(|session| session.visible_for(query.workspace.as_deref()))
+        .filter(|session| session.visible_for(target.as_ref()))
     {
         totals.outputs += session.route.outputs.len();
         match *session.phase.borrow() {
@@ -200,11 +240,11 @@ async fn preview_routes(
     Query(query): Query<WorkspaceQuery>,
 ) -> Result<Json<Vec<acheflow_media_api::relay::RelayPreviewSource>>, StatusCode> {
     let sessions = runtime.relay.sessions.lock().await;
-    match_active_workspace(&runtime, query.workspace.as_deref())?;
+    let target = active_target(&runtime, query.workspace.as_deref())?;
     Ok(Json(
         sessions
             .iter()
-            .filter(|session| session.visible_for(query.workspace.as_deref()))
+            .filter(|session| session.visible_for(target.as_ref()))
             .map(|session| acheflow_media_api::relay::RelayPreviewSource {
                 input: session.route.input,
                 port: session.route.port,
@@ -229,13 +269,14 @@ async fn preview_segment(
     use axum::response::IntoResponse;
     let preview = {
         let sessions = runtime.relay.sessions.lock().await;
-        if let Err(status) = match_active_workspace(&runtime, query.workspace.as_deref()) {
-            return status.into_response();
-        }
+        let target = match active_target(&runtime, query.workspace.as_deref()) {
+            Ok(target) => target,
+            Err(status) => return status.into_response(),
+        };
         sessions
             .iter()
             .find(|session| {
-                session.visible_for(query.workspace.as_deref())
+                session.visible_for(target.as_ref())
                     && session.route.input == input
                     && session.route.port == port
             })
@@ -269,12 +310,6 @@ async fn start(
     // All starts and stops in both modes take the same lock, including the
     // period before a worker appears in either mode's status.
     let _control = runtime.control.lock().await;
-    if !runtime.formats.lock().await.is_empty() {
-        return Err(error(
-            StatusCode::CONFLICT,
-            "Stop Live before starting Relay.",
-        ));
-    }
     let relay = &runtime.relay;
     let mut sessions = relay.sessions.lock().await;
     sessions.retain(|session| !session.task.is_finished());
@@ -284,7 +319,10 @@ async fn start(
     {
         return Err(error(
             StatusCode::CONFLICT,
-            "That input already has an active relay route.",
+            &format!(
+                "{:?} port {} is already owned by a relay route.",
+                request.input, request.port
+            ),
         ));
     }
     if sessions.len() >= MAX_RELAY_ROUTES {
@@ -336,24 +374,45 @@ async fn start(
                 })?;
         }
     }
-    let unavailable = || {
+    let mut demand = crate::media_capacity::Demand::default();
+    for profile in settings
+        .outputs
+        .iter()
+        .filter_map(|output| output.status.transcode.as_ref())
+    {
+        demand.transcode(&profile.resolution, profile.fps);
+    }
+    let reservation = demand
+        .reserve()
+        .map_err(|message| error(StatusCode::CONFLICT, &message))?;
+    let unavailable = |protocol: &str, address: IpAddr, cause: std::io::Error| {
         error(
             StatusCode::CONFLICT,
-            "The relay input port is unavailable on the server.",
+            &format!(
+                "Relay cannot bind {protocol} {address}:{} ({cause})",
+                settings.port
+            ),
         )
     };
     let listener = match settings.input {
         RelayInput::Rtmp => Some(
             TcpListener::bind((Ipv4Addr::LOCALHOST, settings.port))
                 .await
-                .map_err(|_| unavailable())?,
+                .map_err(|e| unavailable("TCP", Ipv4Addr::LOCALHOST.into(), e))?,
         ),
         RelayInput::Srt => {
             std::net::UdpSocket::bind((relay.srt_bind, settings.port))
-                .map_err(|_| unavailable())?;
+                .map_err(|e| unavailable("UDP", relay.srt_bind, e))?;
             None
         }
     };
+    drop(sessions);
+    crate::access::jobs::current(
+        &runtime,
+        vec![format!("relay/{}/{}", settings.input.path(), settings.port)],
+    )
+    .await?;
+    let mut sessions = relay.sessions.lock().await;
     let cancel = relay.shutdown.child_token();
     let (phase_tx, phase) = watch::channel(RelayPhase::WaitingForSource);
     // Launch before acknowledging Start so a missing executable is reported immediately.
@@ -371,6 +430,7 @@ async fn start(
         .as_ref()
         .map(|workspace| workspace.target());
     let workspace_id = target.as_ref().map(|target| target.workspace_id.clone());
+    let generation = acheflow_media_api::workspace::new_token();
     let history = target
         .as_ref()
         .zip(runtime.access())
@@ -378,7 +438,7 @@ async fn start(
             access: Arc::downgrade(&access),
             workspace_id: target.workspace_id.clone(),
             project_id: target.project_id.clone(),
-            run_id: acheflow_media_api::workspace::new_token(),
+            run_id: generation.clone(),
             input: route.input,
             port: route.port,
         });
@@ -389,6 +449,7 @@ async fn start(
     let preview = preview::Preview::default();
     let worker_preview = preview.clone();
     let task = tokio::spawn(async move {
+        let _reservation = reservation;
         if let Some((listener, digest)) = listener.zip(settings.rtmp_key_digest) {
             let (sender, receiver) = mpsc::channel(1);
             let serve = rtmp::serve_relay(listener, digest, sender, task_cancel.clone());
@@ -422,6 +483,8 @@ async fn start(
         }
     });
     sessions.push(Session {
+        generation,
+        project_id: target.map(|t| t.project_id),
         workspace_id,
         cancel,
         task,
@@ -435,7 +498,9 @@ async fn start(
 
 async fn stop(State(runtime): State<RuntimeState>) -> Json<RelayStatus> {
     let _control = runtime.control.lock().await;
-    Json(runtime.relay.stop().await)
+    let status = runtime.relay.stop().await;
+    let _ = crate::access::jobs::current(&runtime, vec![]).await;
+    Json(status)
 }
 
 async fn stop_route(
@@ -454,7 +519,10 @@ async fn stop_route(
         let _ = (&mut session.task).await;
         sessions.remove(index);
     }
-    Json(relay.status(&sessions))
+    let status = relay.status(&sessions);
+    drop(sessions);
+    let _ = crate::access::jobs::current(&runtime, vec![]).await;
+    Json(status)
 }
 
 fn error(status: StatusCode, message: &str) -> Error {

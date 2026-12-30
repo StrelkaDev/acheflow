@@ -172,6 +172,8 @@ async fn poll_hop(access: &Arc<Access>, trust: &Trust, local: &MemberProof, hop:
         };
         let accepted = if payload == PROBE {
             record_probe(access, &packet.header, time)
+        } else if let Some(payload) = payload.strip_prefix(super::media::PREFIX) {
+            super::media::receive(access, &fresh_trust, local, &packet.header, payload).await
         } else if let Some(payload) = payload.strip_prefix(super::chat::PREFIX) {
             super::chat::receive(access, &fresh_trust, local, &packet.header, payload).await
         } else {

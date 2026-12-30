@@ -281,6 +281,15 @@ impl Segment {
         if !has_encoding_headroom(runtime) {
             return None;
         }
+        let mut demand = crate::media_capacity::Demand::default();
+        demand.transcode(
+            &acheflow_media_api::workspace::Resolution {
+                width: 640,
+                height: 640,
+            },
+            15,
+        );
+        let _reservation = demand.reserve().ok()?;
         let mut process = tokio::process::Command::new(crate::ffmpeg::executable())
             .args([
                 "-hide_banner", "-nostdin", "-loglevel", "quiet", "-protocol_whitelist", "pipe",

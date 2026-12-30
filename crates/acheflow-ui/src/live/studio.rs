@@ -5,8 +5,7 @@ pub(super) fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     let client = use_context::<LiveClient>();
     let status_unknown = client.status_unconfirmed();
     let controls_disabled = client.media_controls_disabled();
-    let relay_active = client.relay_active();
-    let start_disabled = controls_disabled || relay_active;
+    let start_disabled = controls_disabled;
     let can_control_media = crate::server_access::allows(P::MediaManage);
     let can_start_program = crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT);
     let can_view_program = crate::server_access::section_allowed(&[P::StudioView]);
@@ -90,9 +89,6 @@ pub(super) fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
         }
         div {class:"studio-scroll",
         div {class:"live-content",
-        if relay_active {
-            p {class:"form-help",role:"status",{tr("Relay is active. Stop it in Relay to start Live.")}}
-        }
         div {class:"page-heading",div {h1 {{tr("Studio")}}p {{tr("Compose and publish both formats to your configured destinations.")}}}
             div {class:"row",
                 if running && can_control_media {

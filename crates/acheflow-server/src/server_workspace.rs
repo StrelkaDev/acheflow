@@ -85,14 +85,13 @@ async fn import(
     Extension(grant): Extension<crate::access::DeviceGrant>,
     Json(request): Json<ImportWorkspace>,
 ) -> Result<Json<WorkspaceState>, Error> {
-    install_saved_project(host, grant, request, false).await
+    install_saved_project(host, grant, request).await
 }
 
 pub(crate) async fn install_saved_project(
     host: Arc<ControlHost>,
     grant: crate::access::DeviceGrant,
     mut request: ImportWorkspace,
-    from_project_copy: bool,
 ) -> Result<Json<WorkspaceState>, Error> {
     let _command = host.command_lock.lock().await;
     if !host.guests.lock().await.is_empty() || host.providers.active().await {
@@ -116,7 +115,7 @@ pub(crate) async fn install_saved_project(
             "conflict: Active project changed. Refresh before importing.".into(),
         ));
     }
-    if from_project_copy && host.runtime.relay.active().await {
+    if previous.as_ref() != Some(&request.workspace.target()) && host.runtime.relay.active().await {
         return Err(error(
             "conflict: Stop Relay before importing a workspace.".into(),
         ));

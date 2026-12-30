@@ -16,6 +16,7 @@ use std::{
 pub(super) mod chat;
 mod crypto;
 pub(super) mod journal;
+pub(super) mod media;
 mod probes;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,7 @@ pub(super) struct Transport {
     mailbox: Mutex<Mailbox>,
     received_probes: Mutex<VecDeque<PacketHeader>>,
     journal_cursor: std::sync::atomic::AtomicUsize,
+    frames: Mutex<BTreeMap<String, media::Pending>>,
     chat_reply: Mutex<BTreeMap<String, chat::PendingReply>>,
 }
 
@@ -91,6 +93,7 @@ impl Transport {
             mailbox: Mutex::default(),
             received_probes: Mutex::default(),
             journal_cursor: Default::default(),
+            frames: Mutex::default(),
             chat_reply: Mutex::default(),
         })
     }

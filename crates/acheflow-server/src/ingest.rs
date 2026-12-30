@@ -192,6 +192,7 @@ fn decoder(
     generation: u64,
 ) -> Result<mpsc::Sender<Vec<u8>>, String> {
     use std::process::Stdio;
+    let reservation = crate::media_capacity::Demand::decode().reserve()?;
     let mut command = tokio::process::Command::new(crate::ffmpeg::executable());
     command.env("AV_LOG_FORCE_NOCOLOR", "1");
     command.args([
@@ -254,6 +255,7 @@ fn decoder(
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(8);
     let (sizes_tx, sizes_rx) = mpsc::channel(8);
     tokio::spawn(async move {
+        let _reservation = reservation;
         let writer = tokio::spawn(async move {
             stdin
                 .write_all(&[b'F', b'L', b'V', 1, 1, 0, 0, 0, 9, 0, 0, 0, 0])

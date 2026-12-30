@@ -1,3 +1,4 @@
+pub(super) mod media;
 use super::remote_chat::broker::{Ledger, LedgerChange};
 use super::*;
 use crate::quorum::{
@@ -48,9 +49,33 @@ pub(super) struct Assignments {
     pub executors: BTreeMap<String, String>,
 }
 
+// A checkpoint is a replay boundary, never an authorization to run.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct RuleCheckpoint {
+    pub owner: String,
+    pub term: u64,
+    pub generation: String,
+    pub stream: [u8; 32],
+    pub after: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CheckpointUpdate {
+    workspace_id: String,
+    project_id: ProjectId,
+    network_id: String,
+    id: String,
+    expected: Option<RuleCheckpoint>,
+    next: RuleCheckpoint,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectExecution {
+    #[serde(default)]
+    media: BTreeMap<String, media::Record>,
+    #[serde(default)]
+    checkpoints: BTreeMap<String, RuleCheckpoint>,
     rules: SavedExecutorRules,
     assignments: Assignments,
     chat: Ledger,
@@ -59,6 +84,8 @@ struct ProjectExecution {
 impl ProjectExecution {
     fn new(workspace: &str, id: &ProjectId) -> Self {
         Self {
+            media: BTreeMap::new(),
+            checkpoints: BTreeMap::new(),
             rules: SavedExecutorRules {
                 project_id: id.clone(),
                 workspace_id: workspace.into(),
@@ -111,10 +138,12 @@ struct ChatUpdate {
     deny_unknown_fields
 )]
 enum Command {
+    Media(media::Update),
     Save(ProjectExport),
     Rules(SavedExecutorRules),
     Assignments(Assignments),
     Chat(ChatUpdate),
+    Checkpoint(Box<CheckpointUpdate>),
     Voters {
         workspace_id: String,
         expected_revision: u64,
@@ -236,6 +265,8 @@ impl WorkspaceState {
         }
         let initial;
         let scope = match command {
+            Command::Media(u) => Some(&u.project_id),
+            Command::Checkpoint(update) => Some(&update.project_id),
             Command::Chat(update) => Some(&update.project_id),
             Command::Rules(request) => Some(&request.project_id),
             Command::Assignments(request) => Some(&request.project_id),
@@ -252,6 +283,28 @@ impl WorkspaceState {
             None => return self.validate_membership(command),
         };
         match command {
+            Command::Media(u) => {
+                if !self.projects.contains_key(&u.project_id) && self.projects.len() >= 64 {
+                    return Err(conflict());
+                }
+                u.validate(project)
+            }
+            Command::Checkpoint(update) => {
+                let current = project.checkpoints.get(&update.id);
+                if update.workspace_id != self.workspace_id
+                    || current != update.expected.as_ref()
+                    || update.id.len() > 128
+                    || (current.is_none() && project.checkpoints.len() >= MAX_ASSIGNMENTS)
+                    || current.is_some_and(|prior| {
+                        prior.term > update.next.term
+                            || (prior.stream == update.next.stream
+                                && prior.after > update.next.after)
+                    })
+                {
+                    return Err(conflict());
+                }
+                Ok(())
+            }
             Command::Chat(update) => {
                 if update.workspace_id != self.workspace_id
                     || update.ledger_revision != project.chat.revision
@@ -300,9 +353,12 @@ impl WorkspaceState {
 
     fn validate_membership(&self, command: &Command) -> Result<()> {
         match command {
-            Command::Save(_) | Command::Chat(_) | Command::Rules(_) | Command::Assignments(_) => {
-                Err(conflict())
-            }
+            Command::Media(_)
+            | Command::Save(_)
+            | Command::Checkpoint(_)
+            | Command::Chat(_)
+            | Command::Rules(_)
+            | Command::Assignments(_) => Err(conflict()),
             Command::Voters {
                 workspace_id,
                 expected_revision,
@@ -400,6 +456,7 @@ impl ReplicatedState<VoteConfig> for WorkspaceState {
         };
         let term = entry.log_id().committed_leader_id().term();
         if matches!(&command, Command::ReplaceVoter { leader_term, .. } if term != *leader_term)
+            || matches!(&command, Command::Checkpoint(update) if term != update.next.term)
             || matches!(&command, Command::Chat(update) if term != update.term)
         {
             return;
@@ -409,9 +466,23 @@ impl ReplicatedState<VoteConfig> for WorkspaceState {
         }
         let revision = entry.log_id().index();
         match command {
+            Command::Media(u) => {
+                self.project_mut(&u.project_id).media.insert(
+                    u.owner,
+                    media::Record {
+                        revision,
+                        jobs: u.jobs,
+                    },
+                );
+            }
             Command::Save(mut edit) => {
                 edit.revision = revision;
                 self.catalog.insert(edit.project.project_id.clone(), edit);
+            }
+            Command::Checkpoint(update) => {
+                self.project_mut(&update.project_id)
+                    .checkpoints
+                    .insert(update.id, update.next);
             }
             Command::Chat(update) => self
                 .project_mut(&update.project_id)
@@ -640,6 +711,7 @@ pub(super) fn chat_leader_hint(access: &Access, workspace: &str) -> Option<Strin
 }
 
 pub(super) struct ChatDispatch {
+    pub checkpoints: BTreeMap<String, RuleCheckpoint>,
     pub project_id: ProjectId,
     pub revision: u64,
     pub assigned_server: Option<String>,
@@ -671,6 +743,7 @@ pub(super) async fn chat_dispatch(access: &Access, workspace: &str) -> Result<Ch
     }
     let state = state.into_project(&id);
     Ok(ChatDispatch {
+        checkpoints: state.checkpoints,
         project_id: id,
         revision: state.assignments.revision,
         assigned_server: state.assignments.executors.get("chat.send").cloned(),
@@ -684,6 +757,31 @@ pub(super) async fn chat_dispatch(access: &Access, workspace: &str) -> Result<Ch
         ledger: state.chat,
         rules_revision: state.rules.revision,
     })
+}
+
+pub(super) async fn checkpoint(
+    access: &Access,
+    target: &acheflow_media_api::server_workspace::ProjectTarget,
+    network_id: &str,
+    id: &str,
+    expected: Option<RuleCheckpoint>,
+    next: RuleCheckpoint,
+) -> Result<()> {
+    let update = CheckpointUpdate {
+        workspace_id: target.workspace_id.clone(),
+        project_id: target.project_id.clone(),
+        network_id: network_id.into(),
+        id: id.into(),
+        expected,
+        next,
+    };
+    submit(
+        access,
+        &target.workspace_id,
+        Command::Checkpoint(Box::new(update)),
+    )
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn commit_chat(
@@ -963,12 +1061,18 @@ async fn submit(access: &Access, workspace: &str, command: Command) -> Result<Wo
             .await
             .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?;
+        if matches!(&command, Command::Checkpoint(update)
+            if metrics.current_term != update.next.term || metrics.id != update.next.owner || update.network_id != group.network_id)
+        {
+            return Err(conflict());
+        }
         if matches!(&command, Command::Chat(update)
             if metrics.current_term != update.term || update.network_id != group.network_id)
         {
             return Err(conflict());
         }
         let project = match &command {
+            Command::Checkpoint(update) => Some(&update.project_id),
             Command::Chat(update) => Some(&update.project_id),
             Command::Rules(request) => Some(&request.project_id),
             Command::Assignments(request) => Some(&request.project_id),
@@ -999,6 +1103,7 @@ async fn submit(access: &Access, workspace: &str, command: Command) -> Result<Wo
         }
         let state = applied(&raft).await?;
         let applied = match &command {
+            Command::Media(u)=>state.projects.get(&u.project_id).and_then(|p|p.media.get(&u.owner)).is_some_and(|r|r.revision>u.expected && r.jobs==u.jobs),
             Command::Save(edit) => state
                 .catalog
                 .get(&edit.project.project_id)
@@ -1011,6 +1116,8 @@ async fn submit(access: &Access, workspace: &str, command: Command) -> Result<Wo
                 .projects
                 .get(&request.project_id)
                 .is_some_and(|p| request.executors == p.assignments.executors),
+            Command::Checkpoint(update) => state.projects.get(&update.project_id)
+                .is_some_and(|p| p.checkpoints.get(&update.id) == Some(&update.next)),
             Command::Chat(update) => state.projects.get(&update.project_id).is_some_and(|p| {
                 p.chat.revision > update.ledger_revision && p.chat.contains(&update.changes)
             }),

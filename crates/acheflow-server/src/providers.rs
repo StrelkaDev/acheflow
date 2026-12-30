@@ -31,6 +31,7 @@ struct Entry {
     spec: Spec,
     actor: String,
     generation: u64,
+    collector_generation: Option<String>,
     state: &'static str,
     registration: Option<ClientRegistration>,
     setting_options: BTreeMap<String, Vec<acheflow_extension_api::SettingOption>>,
@@ -87,6 +88,9 @@ impl Manager {
         {
             entry.state = state;
             entry.generation = generation;
+            if matches!(state, "waiting_for_assignment" | "stopped") {
+                entry.collector_generation = None;
+            }
         }
     }
     fn lease(&self, provider: &str, actor: &str) -> Option<ClientRegistration> {
@@ -143,6 +147,29 @@ impl Manager {
             .filter(|entry| entry.actor == actor)
         {
             entry.setting_options = options;
+        }
+    }
+
+    pub(crate) fn jobs(
+        &self,
+        target: &acheflow_media_api::server_workspace::ProjectTarget,
+        jobs: &mut Vec<crate::access::jobs::Job>,
+    ) {
+        for (provider, entry) in self.states.lock().unwrap().iter() {
+            if entry.spec.workspace != target.workspace_id
+                || entry.spec.project_id != target.project_id
+            {
+                continue;
+            }
+            let generation = entry
+                .collector_generation
+                .clone()
+                .unwrap_or_else(|| format!("{}/{}", entry.actor, entry.generation));
+            jobs.push(crate::access::jobs::Job::new(
+                format!("collection/{provider}/{}", entry.spec.binding.channel_id),
+                generation,
+                entry.state.into(),
+            ));
         }
     }
 
@@ -318,6 +345,7 @@ impl Manager {
                     spec: spec.clone(),
                     actor: actor.clone(),
                     generation: 0,
+                    collector_generation: None,
                     state: "starting",
                     registration: None,
                     setting_options: Default::default(),
@@ -495,6 +523,19 @@ async fn worker(
         } else {
             None
         };
+        if let Some(host) = host.upgrade()
+            && let Some(entry) = host
+                .providers
+                .states
+                .lock()
+                .unwrap()
+                .get_mut(&provider)
+                .filter(|entry| entry.actor == actor)
+        {
+            entry.collector_generation = assignment
+                .as_ref()
+                .and_then(chat_assignment::Active::generation);
+        }
         let bridge = reactor::Bridge {
             host: host.clone(),
             provider: provider.clone(),

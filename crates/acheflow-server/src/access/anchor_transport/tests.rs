@@ -3310,7 +3310,18 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     pinned.sources[0].id = 2;
     let scene = pinned.add_scene(Orientation::Horizontal);
     pinned.set_active(Orientation::Horizontal, Some(scene));
-    let _ = crate::live::start(
+    let poll_media = || {
+        let peers = [leader.clone(), worker.clone()];
+        async move {
+            loop {
+                for peer in &peers {
+                    poll_inbox(peer).await;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+    };
+    let start = crate::live::start(
         State(runtime.clone()),
         Json(acheflow_media_api::live::StartRequest {
             workspace: pinned,
@@ -3318,9 +3329,11 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
             preview_only: true,
             output: None,
         }),
-    )
-    .await
-    .unwrap();
+    );
+    tokio::select! {
+        result = start => { let _ = result.unwrap(); },
+        _ = poll_media() => unreachable!(),
+    }
     let pinned_revision = runtime.saved_state().0;
     let mut local = leader.host.runtime.saved_state().1.unwrap();
     local.add_source();
@@ -3346,15 +3359,12 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     let via_worker = |path: &'static str, body: Value| {
         let app = worker_app.clone();
         let key = worker_key.clone();
-        let receive = inbox(&leader);
-        let reply = inbox(&worker);
+        let poll = poll_media();
         async move {
-            let (response, ()) =
-                tokio::join!(request(&app, Method::POST, path, body, Some(&key)), async {
-                    receive.await;
-                    reply.await;
-                });
-            response
+            tokio::select! {
+                result = request(&app, Method::POST, path, body, Some(&key)) => result,
+                _ = poll => unreachable!(),
+            }
         }
     };
     let remote = |body: Value| async { read(via_worker(path, body).await).await };
@@ -3424,6 +3434,30 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     assert_eq!(started.status(), 200, "{:?}", read(started).await);
     let info = read(started).await;
     assert_eq!(info["revision"], updated);
+    let frame = json!({"workspace_id":"live","server_id":worker.server_id(),"project_id":info["project_id"],"run_id":info["run_id"]});
+    assert_eq!(
+        request(&leader_app, Method::POST, media::PATH, frame.clone(), None)
+            .await
+            .status(),
+        401
+    );
+    let (response, ()) = tokio::join!(
+        request(
+            &leader_app,
+            Method::POST,
+            media::PATH,
+            frame,
+            Some(&leader_key)
+        ),
+        async {
+            inbox(&worker).await;
+            inbox(&leader).await;
+        }
+    );
+    assert_eq!(response.status(), 200);
+    let bytes = to_bytes(response.into_body(), MAX_PAYLOAD).await.unwrap();
+    let image = image::load_from_memory(&bytes).unwrap();
+    assert!(image.width() <= 320 && image.height() <= 180);
     {
         let formats = runtime.formats.lock().await;
         let pin = formats[0].pinned.as_ref().unwrap();
@@ -3455,27 +3489,15 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     );
     let stop_body = |run: Value| json!({"workspace_id":"live","run_id":run});
     assert_eq!(
-        request(
-            &worker_app,
-            Method::POST,
-            catalog::STOP,
-            stop_body(json!("stale")),
-            Some(&worker_key)
-        )
-        .await
-        .status(),
+        via_worker(catalog::STOP, stop_body(json!("stale")))
+            .await
+            .status(),
         409
     );
     assert_eq!(
-        request(
-            &worker_app,
-            Method::POST,
-            catalog::STOP,
-            stop_body(info["run_id"].clone()),
-            Some(&worker_key)
-        )
-        .await
-        .status(),
+        via_worker(catalog::STOP, stop_body(info["run_id"].clone()))
+            .await
+            .status(),
         200
     );
     assert!(runtime.formats.lock().await.is_empty());

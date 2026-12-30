@@ -73,12 +73,55 @@ requires the same project and source identity. For a different project, choose
 each binding explicitly. Bindings apply to this run only. Ingest credentials,
 device settings and output destinations stay on the studio.
 
-Stop Live or Relay on this host before starting a shared preview. Save edits,
+Stop Live before starting a shared preview. Relay can continue. Save edits,
 then choose **Preview** beside the scene. The preview uses the selected
 revision and local inputs without starting output encoders. Opening another
 project or saving changes leaves that preview running. Use **Stop shared
 preview** before starting another run. After reconnecting, refresh the catalog
 to see the current run. Use **Project copies** for explicit imports.
+
+### Job status and remote frames
+
+On the target studio, POST the active `workspace_id` and `project_id` to
+`/api/server-membership/jobs` with workspace management permissions. The reply
+identifies the host and lists local job IDs, generations and health. Match
+the target and host as well as the generation when comparing observations.
+
+In a workspace with voters, the host reserves each render orientation,
+publishing destination index within that orientation, and relay input protocol
+and port through the workspace quorum before starting workers. Each project
+has its own reservations. A leadership change preserves them. Existing media
+can continue without a majority. New starts require a committed reservation.
+
+To move a job, stop it on the owning studio before starting it on the new
+studio. If a studio crashed or stopped while disconnected, restore its saved
+server identity and reconnect it. POST the affected `workspace_id` and
+`project_id` to `/api/server-membership/jobs/reconcile` on that studio with
+workspace management and media management permissions. A 204 response
+confirms the quorum accepted the current local jobs and released unused
+reservations. Retry after quorum recovery if unavailable. An unreachable
+owner retains its reservations until it can confirm the stop.
+
+POST to `/api/server-membership/jobs/rules` with `action` set to `start` and
+`poll` set to an extension subscription with one rule or reward binding.
+Use the workspace leader for command dispatch. The worker rechecks the
+initiating device grant on each poll. To stop it, send `action` set to
+`stop`, the returned `id` and `generation`, and the project `target`.
+Workers survive client navigation. The workspace quorum records the cursor,
+source identity, owner and generation. After a restart or leadership change,
+start the rule again on the current leader with a valid device grant. For
+the same rule and source generation, polling resumes at the later of the
+saved and supplied positions. A different source generation starts a new
+cursor. The previous leader cannot advance the checkpoint.
+
+For a rendered snapshot, POST `workspace_id`, `project_id`, the rendering
+studio’s `server_id` and the current `run_id` to
+`/api/server-membership/program-frame` on a connected peer. This requires
+workspace management, **View studio** and **Read chat**. The studio polls
+the anchor over an outbound connection. A dedicated encrypted frame request
+returns one JPEG up to 320 × 180 pixels. This endpoint provides no audio.
+The original compressed Relay preview remains available on the relay host.
+
 
 ## Connect devices
 

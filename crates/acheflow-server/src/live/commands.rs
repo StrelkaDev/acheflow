@@ -13,9 +13,6 @@ pub async fn start(
     Json(request): Json<StartRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
-    if runtime.relay.active().await {
-        return Err(invalid("conflict: Stop Relay before starting Live.".into()));
-    }
     if !runtime.formats.lock().await.is_empty() {
         return Err((
             StatusCode::CONFLICT,
@@ -42,9 +39,6 @@ pub async fn start_saved(
     Json(request): Json<StartSavedRequest>,
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
-    if runtime.relay.active().await {
-        return Err(invalid("conflict: Stop Relay before starting Live.".into()));
-    }
     let (revision, workspace) = runtime.saved_state();
     let mut workspace = workspace
         .filter(|workspace| {
@@ -143,6 +137,21 @@ async fn launch_formats(
     preview_only: bool,
     output: Option<acheflow_media_api::live::OutputTarget>,
 ) -> ApiResult {
+    let mut claims = Vec::new();
+    for &o in &orientations {
+        let label = o.label().to_ascii_lowercase();
+        claims.push(format!("render/{label}"));
+        for (index, dest) in current_outputs(runtime, o).iter().enumerate() {
+            if dest.enabled
+                && output
+                    .as_ref()
+                    .map_or(!preview_only, |t| t.orientation == o && t.index == index)
+            {
+                claims.push(format!("publish/{label}/{index}"));
+            }
+        }
+    }
+    crate::access::jobs::current(runtime, claims).await?;
     let mut started = Vec::with_capacity(orientations.len());
     for orientation in orientations {
         match crate::compositor::start(
@@ -161,6 +170,7 @@ async fn launch_formats(
                 for format in started {
                     format.join().await;
                 }
+                let _ = crate::access::jobs::current(runtime, vec![]).await;
                 return Err(invalid(error));
             }
         }
@@ -227,6 +237,7 @@ pub async fn stop_format(
         runtime.record_live_format(&format, RunTransition::Stopped);
         format.join().await;
     }
+    crate::access::jobs::current(&runtime, vec![]).await?;
     Ok(Json(runtime.status().await))
 }
 
@@ -237,6 +248,7 @@ pub async fn stop(
     let _guard = runtime.control.lock().await;
     check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     runtime.stop().await;
+    crate::access::jobs::current(&runtime, vec![]).await?;
     Ok(Json(runtime.status().await))
 }
 fn current_outputs(
@@ -258,6 +270,15 @@ pub async fn restart_output(
 ) -> ApiResult {
     let _guard = runtime.control.lock().await;
     check_owner(&runtime, &request.workspace_id, &request.project_id)?;
+    crate::access::jobs::current(
+        &runtime,
+        vec![format!(
+            "publish/{}/{}",
+            request.orientation.label().to_ascii_lowercase(),
+            request.index
+        )],
+    )
+    .await?;
     let capabilities = runtime.capabilities.lock().await.clone();
     {
         let mut formats = runtime.formats.lock().await;
@@ -294,8 +315,27 @@ pub async fn manage_outputs(
                 .ok_or_else(|| invalid("This format is not running".into()))?;
             format.stop_output(target.index).await.map_err(invalid)?;
         }
+        crate::access::jobs::current(&runtime, vec![]).await?;
         return Ok(Json(runtime.status().await));
     }
+    let mut claims = vec![];
+    for f in runtime.formats.lock().await.iter() {
+        for (i, _) in current_outputs(&runtime, f.orientation).iter().enumerate() {
+            if f.has_output(i)
+                && request
+                    .output
+                    .as_ref()
+                    .is_none_or(|t| t.orientation == f.orientation && t.index == i)
+            {
+                claims.push(format!(
+                    "publish/{}/{}",
+                    f.orientation.label().to_ascii_lowercase(),
+                    i
+                ));
+            }
+        }
+    }
+    crate::access::jobs::current(&runtime, claims).await?;
     let capabilities = runtime.capabilities.lock().await.clone();
     {
         let mut formats = runtime.formats.lock().await;
@@ -347,6 +387,7 @@ pub async fn deactivate(
         let _ = worker.await;
     }
     runtime.activated.store(false, Ordering::Release);
+    crate::access::jobs::current(&runtime, vec![]).await?;
     runtime.control_revision.fetch_add(1, Ordering::AcqRel);
     Ok(Json(runtime.status().await))
 }

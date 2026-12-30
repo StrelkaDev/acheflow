@@ -182,6 +182,9 @@ async fn run(
         frames,
         cancel,
     } = source;
+    let mut demand = crate::media_capacity::Demand::default();
+    demand.transcode(&output.resolution, spec.fps);
+    let _reservation = demand.reserve()?;
     let mut command = output::video_input(&spec);
     command.args(["-map", "0:v:0", "-an"]);
     output::configure_video_output(&mut command, &output, encoder_name, spec.fps)?;

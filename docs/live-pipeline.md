@@ -45,11 +45,24 @@ support the codecs and tracks it receives.
    and a server encoder, then set rate control, keyframe interval and AAC bitrate.
 4. Select **Start route**, then publish to the displayed source address. Use
    **Add source** to configure another input with its own outputs. **Stop route**
-   closes that listener and its outgoing connections. **Stop all routes** frees
-   the server to start Live.
+   closes that listener and its outgoing connections. **Stop all routes**
+   leaves the Live program running.
 
-The sidebar shows the selected mode’s page. While a Relay route or Live program
-is running, including a Live program preview, stop it before switching modes.
+Live and Relay can run together in the same project. Switch modes in the
+sidebar without interrupting either worker. A busy listener reports its
+protocol, address and port. Reuse an existing camera or microphone source in
+multiple scenes to share the capture device.
+
+Operators can set process-wide limits before starting the server. Use
+`ACHEFLOW_MAX_VIDEO_ENCODERS` and `ACHEFLOW_MAX_VIDEO_DECODERS` for concurrent
+video sessions. Set `ACHEFLOW_MAX_PIXELS_PER_SECOND` to the combined render
+and encode budget, counting width × height × frames per second for each
+stage. Stream copy uses no codec slots. Relay transcoding shares one decoder
+and reserves an encoder per transcoded destination. Reduced preview also
+requires spare capacity. Omitted limits leave admission to the underlying
+drivers and FFmpeg. Zero or an invalid value disables that resource.
+These limits do not measure other processes or predict GPU load.
+
 The **Chat** tab uses the workspace’s connected channels and permissions. During
 an active broadcast, chat appears in the sidebar. **Interactive** shows polls,
 donations and extension actions that work without a scene.

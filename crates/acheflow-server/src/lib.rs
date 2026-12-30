@@ -36,6 +36,7 @@ mod integration_host;
 mod integration_tests;
 mod live;
 mod mcp;
+mod media_capacity;
 mod media_monitor;
 mod microphone_input;
 mod native_activation;

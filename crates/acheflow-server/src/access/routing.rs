@@ -219,32 +219,69 @@ pub(super) async fn handle(
     Extension(grant): Extension<DeviceGrant>,
     Json(input): Json<Poll>,
 ) -> Result<Json<serde_json::Value>, Error> {
+    let (page, commands) = evaluate(&a, &grant, &input, None).await?;
+    Ok(Json(serde_json::json!({"page":page,"commands":commands})))
+}
+
+pub(super) fn authorize_poll(
+    a: &Access,
+    grant: &DeviceGrant,
+    input: &Poll,
+) -> Result<Principal, Error> {
+    if let Some(rule) = &input.rule
+        && (!valid_id(&rule.id, 96)
+            || !valid_id(&rule.action_id, 96)
+            || rule.text.trim().is_empty()
+            || rule.text.len() > 8192)
+    {
+        return Err(Error(422, "Invalid route action."));
+    }
+    if let Some(binding) = &input.reward
+        && (!valid_id(&binding.id, 96)
+            || !valid_id(&binding.reward_id, 128)
+            || binding.device.executor.client.is_none()
+            || binding.scene.executor.client.is_some()
+            || endpoint(&binding.device).is_none()
+            || endpoint(&binding.scene).is_none())
+    {
+        return Err(Error(422, "Invalid reward binding."));
+    }
+    let q = &input.subscription;
+    let s = &q.stream;
+
+    grant
+        .current()
+        .filter(|p| {
+            active(a, s)
+                && readable(p, q)
+                && input.reward.as_ref().is_none_or(|_| {
+                    input.rule.is_none()
+                        && s.origin.operation.id == "reward.redeemed"
+                        && reward_permission(p)
+                })
+                && input.rule.as_ref().is_none_or(|r| {
+                    s.origin.operation.id == "audience.sample" && executable(p, s, &r.target)
+                })
+        })
+        .ok_or_else(denied)
+}
+
+pub(super) async fn evaluate(
+    a: &Arc<Access>,
+    grant: &DeviceGrant,
+    input: &Poll,
+    owner: Option<&(String, u64)>,
+) -> Result<(Page, Vec<serde_json::Value>), Error> {
     let q = &input.subscription;
     let s = &q.stream;
     let w = &s.workspace_id;
-    let authorize = || {
-        grant
-            .current()
-            .filter(|p| {
-                active(&a, s)
-                    && readable(p, q)
-                    && input.reward.as_ref().is_none_or(|_| {
-                        input.rule.is_none()
-                            && s.origin.operation.id == "reward.redeemed"
-                            && reward_permission(p)
-                    })
-                    && input.rule.as_ref().is_none_or(|r| {
-                        s.origin.operation.id == "audience.sample" && executable(p, s, &r.target)
-                    })
-            })
-            .ok_or_else(denied)
-    };
+    let authorize = || authorize_poll(a, grant, input);
     let principal = authorize()?;
     let group = a.registry.workspace_group(w).ok_or_else(denied)?;
     let project = s.project_id.as_ref().ok_or_else(denied)?;
     let source = &s.origin.host_id;
     let Response::Events { mut page } = chat::call(
-        &a,
+        a,
         w,
         source,
         Request::Subscribe {
@@ -289,26 +326,11 @@ pub(super) async fn handle(
             page.cursor.after = page.events[0].position;
             page.more = true;
         }
-        if let Some(rule) = &input.rule
-            && (!valid_id(&rule.id, 96)
-                || !valid_id(&rule.action_id, 96)
-                || rule.text.trim().is_empty()
-                || rule.text.len() > 8192)
+        let dispatch = workspace_quorum::chat_dispatch(a, w).await?;
+        if owner.is_some_and(|scope| *scope != dispatch.scope)
+            || dispatch.project_id != *project
+            || dispatch.scope.0 != group.network_id
         {
-            return Err(Error(422, "Invalid route action."));
-        }
-        if let Some(binding) = &input.reward
-            && (!valid_id(&binding.id, 96)
-                || !valid_id(&binding.reward_id, 128)
-                || binding.device.executor.client.is_none()
-                || binding.scene.executor.client.is_some()
-                || endpoint(&binding.device).is_none()
-                || endpoint(&binding.scene).is_none())
-        {
-            return Err(Error(422, "Invalid reward binding."));
-        }
-        let dispatch = workspace_quorum::chat_dispatch(&a, w).await?;
-        if dispatch.project_id != *project || dispatch.scope.0 != group.network_id {
             return Err(denied());
         }
         let p = authorize()?;
@@ -338,7 +360,7 @@ pub(super) async fn handle(
                         };
                         let outcome = match dispatch.ledger.receipt(&delivery_id, now()) {
                             Some(status) => status,
-                            None => remote_chat::route_interaction(&a, auth(target), command)
+                            None => remote_chat::route_interaction(a, auth(target), command)
                                 .unwrap_or(Some(SendOutcome::Rejected {})),
                         };
                         commands.push(serde_json::json!({"action":name,"id":id,"delivery_id":delivery_id,"correlation_id":event.id,"expires_at_ms":event.expires_at_ms.min(p.0.device.expires_at_ms),"target":action,"outcome":outcome}));
@@ -351,7 +373,7 @@ pub(super) async fn handle(
                 let id = format!("{}:route-{delivery_id}", event.published_at_ms);
                 let status = match dispatch.ledger.receipt(&delivery_id, now()) {
                     Some(status) => status,
-                    None => remote_chat::route(&a, auth, id.clone(), rule.text.clone())?,
+                    None => remote_chat::route(a, auth, id.clone(), rule.text.clone())?,
                 };
                 commands.push(serde_json::json!({
                     "id":id,
@@ -365,7 +387,7 @@ pub(super) async fn handle(
         }
     }
     authorize()?;
-    Ok(Json(serde_json::json!({"page":page,"commands":commands})))
+    Ok((page, commands))
 }
 
 pub(super) const RECEIPT: &str = "/api/server-membership/subscriptions/extensions/receipt";

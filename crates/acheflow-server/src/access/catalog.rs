@@ -149,11 +149,8 @@ pub(super) async fn preview(
         .ok_or(Error(409, "Project changed. Reopen before editing."))?;
     let runtime = &access.host.runtime;
     let _guard = runtime.control.lock().await;
-    if runtime.relay.active().await || !runtime.formats.lock().await.is_empty() {
-        return Err(Error(
-            409,
-            "Stop Live or Relay before previewing a shared project.",
-        ));
+    if !runtime.formats.lock().await.is_empty() {
+        return Err(Error(409, "Stop Live before previewing a shared project."));
     }
     let local = runtime
         .saved_state()
@@ -194,6 +191,15 @@ pub(super) async fn preview(
     };
     authorize()?;
     let capabilities = runtime.capabilities.lock().await.clone();
+    jobs::reserve(
+        runtime,
+        &workspace.target(),
+        vec![format!(
+            "render/{}",
+            orientation.label().to_ascii_lowercase()
+        )],
+    )
+    .await?;
     let pinned = Arc::new(crate::compositor::PinnedProject { workspace, inputs });
     let format = crate::compositor::start_with_source(
         runtime.clone(),
@@ -239,6 +245,18 @@ pub(super) async fn stop(
     }) {
         return Err(Error(409, "Preview changed."));
     }
+    let target = runtime
+        .formats
+        .lock()
+        .await
+        .iter()
+        .find(|f| f.run_id == request.run_id)
+        .map(|f| acheflow_media_api::server_workspace::ProjectTarget {
+            workspace_id: f.workspace_id.clone(),
+            project_id: f.project_id.clone(),
+        })
+        .ok_or(Error(409, "Preview changed."))?;
     runtime.stop().await;
+    jobs::reserve(runtime, &target, vec![]).await?;
     Ok(Json(()))
 }

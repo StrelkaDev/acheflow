@@ -165,9 +165,26 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
             std::sync::Arc::new(Mutex::new(capabilities.clone())),
             "127.0.0.1:1935".into(),
         );
-        let workspace = acheflow_media_api::workspace::Workspace::default();
+        use acheflow_media_api::workspace::{Orientation, Resolution, Workspace};
+        let mut workspace = Workspace::default();
+        workspace.horizontal.base = Resolution {
+            width: 320,
+            height: 240,
+        };
+        let scene = workspace.add_scene(Orientation::Horizontal);
+        workspace.set_active(Orientation::Horizontal, Some(scene));
         let workspace_id = workspace.id.clone();
-        *runtime.workspace.write().unwrap() = Some(workspace);
+        let live = acheflow_media_api::live::StartRequest {
+            workspace,
+            formats: vec![Orientation::Horizontal],
+            preview_only: true,
+            output: None,
+        };
+        let started_live = crate::live::start(State(runtime.clone()), Json(live))
+            .await
+            .unwrap();
+        assert_eq!(started_live.0.formats.len(), 1);
+        let frames = runtime.formats.lock().await[0].frames.clone();
         let mut start_request = request(input, input_port, &target);
         if transcode {
             start_request.outputs[0].transcode = Some(acheflow_media_api::relay::RelayTranscode {
@@ -244,14 +261,22 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
             assert!(matches!(
                 preview_routes(
                     State(runtime.clone()),
-                    Query(WorkspaceQuery {workspace:Some("other-workspace".into())}),
-                ).await,
+                    Query(WorkspaceQuery {
+                        workspace: Some("other-workspace".into())
+                    }),
+                )
+                .await,
                 Err(StatusCode::CONFLICT),
             ));
             let paths = preview_routes(
                 State(runtime.clone()),
-                Query(WorkspaceQuery {workspace:Some(workspace_id.clone())}),
-            ).await.unwrap().0;
+                Query(WorkspaceQuery {
+                    workspace: Some(workspace_id.clone()),
+                }),
+            )
+            .await
+            .unwrap()
+            .0;
             assert_eq!(paths[0].input, input);
             assert_eq!(paths[0].port, input_port);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -318,11 +343,14 @@ async fn forward_rtmp_and_encrypted_srt_and_reuse_ports_after_stop() {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
         };
+        let before = frames.load(std::sync::atomic::Ordering::Relaxed);
         let (published, received, _, _) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(publisher, receive, watch_forwarding, watch_preview)
         })
         .await
         .expect("relay did not forward media before timeout");
+        assert!(frames.load(std::sync::atomic::Ordering::Relaxed) > before);
+        runtime.stop().await;
         let received = received.unwrap();
         assert!(
             published.status.success(),
@@ -483,7 +511,7 @@ async fn pipe_ffmpeg(executable: &Path, input: &[u8], args: &[&str]) -> std::pro
 
 #[tokio::test]
 #[ignore = "requires FFmpeg and loopback TCP"]
-async fn live_preview_and_relay_are_exclusive_in_both_start_orders() {
+async fn live_preview_and_relay_coexist_in_both_start_orders() {
     use acheflow_media_api::{
         live::{ControlRequest, StartRequest, StartSavedRequest},
         workspace::{Orientation, Resolution, Workspace},
@@ -507,20 +535,31 @@ async fn live_preview_and_relay_are_exclusive_in_both_start_orders() {
     };
     let destination = "rtmp://127.0.0.1:1/live/test";
     let port = free_tcp_port();
-    let started = crate::live::start(State(runtime.clone()), Json(live.clone()))
+    let started = crate::live::start(State(runtime.clone()), Json(live))
         .await
         .unwrap();
     assert_eq!(started.0.formats.len(), 1);
     assert!(!started.0.relay_active);
-    assert!(matches!(
-        start(
-            State(runtime.clone()),
-            Json(request(RelayInput::Rtmp, port, destination))
-        )
-        .await,
-        Err((StatusCode::CONFLICT, _))
-    ));
-
+    let relay = start(
+        State(runtime.clone()),
+        Json(request(RelayInput::Rtmp, port, destination)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(relay.0.routes.len(), 1);
+    let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let busy = occupied.local_addr().unwrap().port();
+    let (code, Json(err)) = start(
+        State(runtime.clone()),
+        Json(request(RelayInput::Rtmp, busy, destination)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(err.error.contains(&format!("TCP 127.0.0.1:{busy}")));
+    let status = runtime.status().await;
+    assert!(status.relay_active);
+    assert_eq!(status.formats.len(), 1);
     let stopped = crate::live::stop(
         State(runtime.clone()),
         Json(ControlRequest {
@@ -531,18 +570,7 @@ async fn live_preview_and_relay_are_exclusive_in_both_start_orders() {
     .await
     .unwrap();
     assert!(stopped.0.formats.is_empty());
-    let started = start(
-        State(runtime.clone()),
-        Json(request(RelayInput::Rtmp, port, destination)),
-    )
-    .await
-    .unwrap();
-    assert_eq!(started.0.routes[0].phase, RelayPhase::WaitingForSource);
-    assert!(runtime.status().await.relay_active);
-    assert!(matches!(
-        crate::live::start(State(runtime.clone()), Json(live)).await,
-        Err((StatusCode::CONFLICT, _))
-    ));
+    assert!(stopped.0.relay_active);
     let saved = StartSavedRequest {
         project_id: project_id.clone(),
         workspace_id,
@@ -551,17 +579,15 @@ async fn live_preview_and_relay_are_exclusive_in_both_start_orders() {
         preview_only: true,
         output: None,
     };
-    assert!(matches!(
-        crate::live::start_saved(State(runtime.clone()), Json(saved.clone())).await,
-        Err((StatusCode::CONFLICT, _))
-    ));
-    let stopped = stop(State(runtime.clone())).await;
-    assert!(stopped.0.routes.is_empty());
-    let restarted = crate::live::start_saved(State(runtime.clone()), Json(saved))
+    let running = crate::live::start_saved(State(runtime.clone()), Json(saved))
         .await
         .unwrap();
-    assert!(!restarted.0.relay_active);
-    assert_eq!(restarted.0.formats.len(), 1);
+    assert!(running.0.relay_active);
+    assert_eq!(running.0.formats.len(), 1);
+    assert!(stop(State(runtime.clone())).await.0.routes.is_empty());
+    let restarted = runtime.status().await;
+    assert!(!restarted.relay_active);
+    assert_eq!(restarted.formats.len(), 1);
     runtime.close().await;
 }
 
@@ -583,38 +609,7 @@ async fn routes_fan_out_independently_with_copy_transcode_and_late_destination()
     let b_rtmp = rtmp_url();
     let b_srt = format!("srt://127.0.0.1:{}", free_udp_port());
     let b_late = rtmp_url();
-    let capture = |url: &str| {
-        let mut cmd = Command::new(&executable);
-        cmd.args([
-            "-v",
-            "error",
-            "-probesize",
-            "65536",
-            "-analyzeduration",
-            "500000",
-        ]);
-        if url.starts_with("srt://") {
-            cmd.args(["-i", &format!("{url}?mode=listener")]);
-        } else {
-            cmd.args(["-rtmp_listen", "1", "-i", url]);
-        }
-        cmd.args([
-            "-t",
-            "1.2",
-            "-map",
-            "0:v:0",
-            "-c",
-            "copy",
-            "-f",
-            "framehash",
-            "pipe:1",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap()
-    };
+    let capture = |url: &str| capture_destination(&executable, url);
     let sink_a_copy = capture(&a_copy);
     let sink_a_transcode = capture(&a_transcode);
     let sink_b_rtmp = capture(&b_rtmp);
@@ -742,4 +737,124 @@ fn check_capture(output: std::process::Output, dimensions: &str) {
         packet_hashes(&hashes, "0").len() >= 4,
         "destination received too few packets"
     );
+}
+
+fn capture_destination(executable: &Path, url: &str) -> tokio::process::Child {
+    let mut cmd = Command::new(executable);
+    cmd.args([
+        "-v",
+        "error",
+        "-probesize",
+        "65536",
+        "-analyzeduration",
+        "500000",
+    ]);
+    if url.starts_with("srt://") {
+        cmd.args(["-i", &format!("{url}?mode=listener")]);
+    } else {
+        cmd.args(["-rtmp_listen", "1", "-i", url]);
+    }
+    cmd.args([
+        "-t",
+        "1.2",
+        "-map",
+        "0:v:0",
+        "-c",
+        "copy",
+        "-f",
+        "framehash",
+        "pipe:1",
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires FFmpeg, GPU and loopback TCP"]
+async fn live_publishes_to_local_copy_relay_without_a_second_encoder() {
+    use acheflow_media_api::{
+        live::{ManageOutputsRequest, OutputAction, OutputTarget, StartRequest},
+        workspace::{Orientation, Output, Resolution, Workspace},
+    };
+    let caps = crate::ffmpeg::discover().await;
+    let runtime = crate::live::Runtime::new(
+        std::sync::Arc::new(Mutex::new(caps)),
+        "127.0.0.1:1935".into(),
+    );
+    let sink_url = format!("rtmp://127.0.0.1:{}/live/test", free_tcp_port());
+    let sink = capture_destination(&crate::ffmpeg::executable(), &sink_url);
+    let port = free_tcp_port();
+    let mut workspace = Workspace::default();
+    let orientation = Orientation::Horizontal;
+    workspace.horizontal.base = Resolution {
+        width: 320,
+        height: 240,
+    };
+    let scene = workspace.add_scene(orientation);
+    workspace.set_active(orientation, Some(scene));
+    workspace.horizontal.outputs.push(Output {
+        protocol: Default::default(),
+        name: "Relay".into(),
+        url: format!("rtmp://127.0.0.1:{port}/live"),
+        key: RTMP_KEY.into(),
+        resolution: workspace.horizontal.base.clone(),
+        quality: "Standard".into(),
+        codec: "h264".into(),
+        encoder: Some("libx264".into()),
+        bitrate_kbps: 800,
+        bitrate_mode: Default::default(),
+        keyframe_interval_secs: 1,
+        enabled: true,
+        audio: Default::default(),
+    });
+    let target = workspace.target();
+    runtime.install(workspace, false).await.unwrap();
+    let workspace = runtime.saved_state().1.unwrap();
+    let relay = start(
+        State(runtime.clone()),
+        Json(request(RelayInput::Rtmp, port, &sink_url)),
+    )
+    .await
+    .unwrap();
+    assert!(relay.0.routes[0].outputs[0].transcode.is_none());
+    let live = crate::live::start(
+        State(runtime.clone()),
+        Json(StartRequest {
+            workspace,
+            formats: vec![orientation],
+            preview_only: false,
+            output: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(live.0.relay_active);
+    let capture = tokio::time::timeout(Duration::from_secs(20), sink.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    check_capture(capture, "320x240");
+    let status = crate::live::manage_outputs(
+        State(runtime.clone()),
+        Json(ManageOutputsRequest {
+            workspace_id: target.workspace_id,
+            project_id: target.project_id,
+            action: OutputAction::Stop,
+            output: Some(OutputTarget {
+                orientation,
+                index: 0,
+            }),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(status.0.relay_active);
+    let before = status.0.formats[0].frames;
+    assert!(stop(State(runtime.clone())).await.0.routes.is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(runtime.status().await.formats[0].frames > before);
+    runtime.close().await;
 }

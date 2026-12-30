@@ -465,7 +465,7 @@ placement. Each step includes regression coverage for single-server operation.
   a typed pulse with fixed arguments. Device consent ends on withdrawal or
   session replacement. Tests cover duplicate delivery, expiry, a lost
   acknowledgment, a stale device and independent scene success.
-- [ ] **DIST-06 — Assign independent jobs and media routes.** Give collection,
+- [x] **DIST-06 — Assign independent jobs and media routes.** Give collection,
   rule evaluation, rendering, publishing and relay separate start, stop,
   health and ownership records. Preserve exclusive collectors and fence old
   owners before reassignment. Replace blanket Live/Relay exclusions with

@@ -70,6 +70,8 @@ pub async fn start(
         status.encoder = Some(encoder.clone());
         status.hardware = selected.hardware;
     }
+    let reservation =
+        crate::media_capacity::Demand::encode(&output.resolution, spec.fps).reserve()?;
     let mut attempt = prepare_attempt(
         &output,
         &spec,
@@ -81,6 +83,7 @@ pub async fn start(
     )
     .await?;
     Ok(tokio::spawn(async move {
+        let _reservation = reservation;
         let mut retries = 0;
         loop {
             let Some(failure) = attempt.await else { break };

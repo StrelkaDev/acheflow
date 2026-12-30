@@ -49,13 +49,10 @@ impl ModeNavigation for BroadcastMode {
     }
 }
 
-fn selected_mode(preferred: BroadcastMode, active: Option<BroadcastMode>) -> BroadcastMode {
-    if preferred == BroadcastMode::Moderation && preferred.allowed() {
-        return preferred;
-    }
-    active
-        .filter(|mode| mode.allowed())
-        .or_else(|| preferred.allowed().then_some(preferred))
+fn selected_mode(preferred: BroadcastMode) -> BroadcastMode {
+    preferred
+        .allowed()
+        .then_some(preferred)
         .or_else(|| BroadcastMode::ALL.into_iter().find(|mode| mode.allowed()))
         // The sidebar and page list both omit inaccessible pages.
         .unwrap_or(preferred)
@@ -185,17 +182,7 @@ pub(crate) fn DashboardShell(
     let live = use_live_client(project);
     crate::media::provide_encoder_discovery(project);
 
-    let active_mode = use_memo(move || {
-        if live.relay_active() {
-            Some(BroadcastMode::Relay)
-        } else if live.live_active() {
-            Some(BroadcastMode::Live)
-        } else {
-            None
-        }
-    });
-    let effective_mode =
-        use_memo(move || selected_mode(catalog.read().client_mode(), active_mode()));
+    let effective_mode = use_memo(move || selected_mode(catalog.read().client_mode()));
     let mode = effective_mode();
     use_effect(move || {
         let visible = effective_mode().visible_page(page());
@@ -217,7 +204,12 @@ pub(crate) fn DashboardShell(
         && !(current_page == "Relay" && relay_tab().visible() == RelayTab::Preview)
         && crate::server_access::section_allowed(&[P::ChatRead, P::ChatSend]);
     let manage_workspace = crate::server_access::workspace_editor_visible();
-    let media_mode = active_mode().map_or("Idle", BroadcastMode::page);
+    let media_mode = match (live.live_active(), live.relay_active()) {
+        (true, true) => "Live + Relay",
+        (true, false) => "Live",
+        (false, true) => "Relay",
+        _ => "Idle",
+    };
     use_effect(move || {
         if moderation_target().is_some() {
             catalog.write().set_client_mode(BroadcastMode::Moderation);
@@ -248,9 +240,9 @@ pub(crate) fn DashboardShell(
                 div {class:"brand",img {class:"brand-mark",alt:"Acheflow",src:logo}"acheflow"}
                 div {class:"workspace-label",{tr("WORKSPACE")}}
                 div {class:"sidebar-workspaces",WorkspaceSwitcher {project,open:workspace_open}}
-                SidebarNavigation {mode,active:active_mode(),current_page,
+                SidebarNavigation {mode,current_page,
                     onchange:move|next:BroadcastMode|{
-                        if next.allowed() && (next==BroadcastMode::Moderation || active_mode.peek().is_none_or(|active| active==next)) {
+                        if next.allowed() {
                             if next != BroadcastMode::Moderation {
                                 moderation_target.set(None);
                             }
@@ -308,7 +300,6 @@ pub(crate) fn DashboardShell(
 #[component]
 fn SidebarNavigation(
     mode: BroadcastMode,
-    active: Option<BroadcastMode>,
     current_page: &'static str,
     onchange: EventHandler<BroadcastMode>,
     onnavigate: EventHandler<&'static str>,
@@ -323,28 +314,18 @@ fn SidebarNavigation(
             )
         })
         .collect::<Vec<_>>();
-    let disabled_options = active.map_or_else(Vec::new, |active| {
-        BroadcastMode::ALL
-            .into_iter()
-            .filter(|option| *option != active && *option != BroadcastMode::Moderation)
-            .map(|option| option.page().to_owned())
-            .collect()
-    });
     rsx! {
         if options.is_empty() {
             p {class:"form-help",{tr("No client mode is available. Check the server settings and participant permissions.")}}
         }
         if options.len() > 1 {div {class:"sidebar-mode",
             crate::extension_panel::KeyedPanelSelect {
-                label:tr("Broadcast mode"),value:mode.page().to_owned(),options,disabled_options,
+                label:tr("Broadcast mode"),value:mode.page().to_owned(),options,
                 onselect:move |value:String| {
                     if let Some(option)=BroadcastMode::ALL.into_iter().find(|option| option.page()==value) {
                         onchange.call(option);
                     }
                 },
-            }
-            if let Some(active)=active {
-                p {class:"form-help",{trf("Stop {0} before switching between Live and Relay.", &[&tr(active.page())])}}
             }
         }}
         nav {"aria-label":tr("Workspace"),
@@ -605,7 +586,7 @@ mod tests {
                 div {class:"app",lang:"ru",
                     aside {class:"sidebar",
                         SidebarNavigation {
-                            mode:BroadcastMode::Relay,active:Some(BroadcastMode::Relay),
+                            mode:BroadcastMode::Relay,
                             current_page:"Overview",onchange:move |_|{},onnavigate:move |_|{}
                         }
                     }
@@ -762,7 +743,6 @@ mod mode_navigation_tests {
     use dioxus_native::DioxusDocument;
     use std::{cell::Cell, rc::Rc};
 
-    type ActiveModeSignal = Rc<Cell<Option<Signal<Option<BroadcastMode>>>>>;
     type TestSession = Rc<Cell<Option<Signal<Option<acheflow_media_api::access::Session>>>>>;
 
     fn hosted_app() -> Element {
@@ -782,7 +762,7 @@ mod mode_navigation_tests {
         });
         crate::localization::provide(catalog);
         rsx! {DashboardGate {project,catalog,language:"en",
-            SidebarNavigation {mode:selected_mode(BroadcastMode::Live, None),active:None,current_page:"Live",
+            SidebarNavigation {mode:selected_mode(BroadcastMode::Live),current_page:"Live",
                 onchange:move |_|{},onnavigate:move |_|{}}
             for name in crate::live::SECTIONS.into_iter().filter(|name|crate::live::section_allowed(name)) {
                 span {"data-available-live-section":name}
@@ -886,26 +866,19 @@ mod mode_navigation_tests {
     }
 
     fn app() -> Element {
-        let control = consume_context::<ActiveModeSignal>();
-        let active = use_signal(|| None);
         let mut preferred = use_signal(|| BroadcastMode::Live);
         let mut page = use_signal(|| "Live");
-        control.set(Some(active));
-        let mode = selected_mode(preferred(), active());
+        let mode = selected_mode(preferred());
         rsx! {
-            SidebarNavigation {mode,active:active(),current_page:mode.visible_page(page()),
+            SidebarNavigation {mode,current_page:mode.visible_page(page()),
                 onchange:move|next:BroadcastMode|{preferred.set(next);page.set(next.page());},
                 onnavigate:move|next|page.set(next)}
         }
     }
 
     #[tokio::test]
-    async fn sidebar_shows_one_mode_page_and_locks_switch_while_broadcasting() {
-        let running = ActiveModeSignal::default();
-        let mut doc = DioxusDocument::new(
-            VirtualDom::new(app).with_root_context(running.clone()),
-            DocumentConfig::default(),
-        );
+    async fn sidebar_shows_one_mode_page_and_allows_switching() {
+        let mut doc = DioxusDocument::new(VirtualDom::new(app), DocumentConfig::default());
         doc.initial_build();
         settle(&mut doc);
         assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
@@ -921,18 +894,8 @@ mod mode_navigation_tests {
         assert!(exists(&doc, "[data-section=Relay][aria-current=page]"));
         assert!(!exists(&doc, "[data-section=Live]"));
 
-        let mut active = running.get().unwrap();
-        active.set(Some(BroadcastMode::Live));
-        settle(&mut doc);
-        assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
-        assert!(!exists(&doc, "[data-section=Relay]"));
-        active.set(None);
-        settle(&mut doc);
-        assert!(exists(&doc, "[data-section=Relay][aria-current=page]"));
-        active.set(Some(BroadcastMode::Live));
-        settle(&mut doc);
         activate(&mut doc, MODE);
-        assert!(exists(&doc, &format!("{RELAY}[disabled]")));
+        assert!(!exists(&doc, &format!("{RELAY}[disabled]")));
         assert!(!exists(&doc, &format!("{MODERATION}[disabled]")));
         activate(&mut doc, MODERATION);
         assert!(exists(&doc, "[data-section=Moderation][aria-current=page]"));

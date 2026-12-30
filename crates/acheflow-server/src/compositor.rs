@@ -53,6 +53,7 @@ impl RenderSource {
 }
 
 pub struct RunningFormat {
+    _reservation: crate::media_capacity::Reservation<'static>,
     pub(crate) pinned: Option<Arc<PinnedProject>>,
     pub orientation: Orientation,
     pub(crate) workspace_id: String,
@@ -77,6 +78,7 @@ pub struct RunningFormat {
     error: Arc<Mutex<Option<String>>>,
 }
 struct OutputWorker {
+    generation: Option<String>,
     index: usize,
     config: Output,
     audio: broadcast::Sender<Arc<crate::audio_mixer::PcmBlock>>,
@@ -96,6 +98,7 @@ impl OutputWorker {
             let _ = task.await;
         }
         self.task = None;
+        self.generation = None;
         crate::output::mark_stopped(&mut self.status.lock().unwrap());
     }
 
@@ -127,6 +130,7 @@ impl OutputWorker {
             return Err(error);
         }
         self.stop().await;
+        self.generation = Some(acheflow_media_api::workspace::new_token());
         self.config.clone_from(configured);
         {
             let mut status = self.status.lock().unwrap();
@@ -173,6 +177,32 @@ impl OutputWorker {
 }
 
 impl RunningFormat {
+    pub(crate) fn jobs(&self, jobs: &mut Vec<crate::access::jobs::Job>) {
+        use crate::access::jobs::Job;
+        let orientation = self.orientation.label().to_ascii_lowercase();
+        let state = if self.error.lock().unwrap().is_some() {
+            "failed"
+        } else if self.frames.load(Ordering::Relaxed) == 0 {
+            "starting"
+        } else {
+            "running"
+        };
+        jobs.push(Job::new(
+            format!("render/{orientation}"),
+            self.run_id.clone(),
+            state.into(),
+        ));
+        for worker in &self.output_workers {
+            if let Some(generation) = &worker.generation {
+                jobs.push(Job::new(
+                    format!("publish/{orientation}/{}", worker.index),
+                    generation.clone(),
+                    format!("{:?}", worker.status.lock().unwrap().state).to_ascii_lowercase(),
+                ));
+            }
+        }
+    }
+
     pub(crate) async fn stop_output(&mut self, index: usize) -> Result<(), String> {
         let worker = self
             .output_workers
@@ -382,6 +412,7 @@ pub(crate) async fn start_with_source(
         .ok_or("No workspace configured")?;
     let stream = workspace.stream(orientation).clone();
     let cancel = runtime.shutdown.child_token();
+    let reservation = crate::media_capacity::Demand::render(&stream.base, stream.fps).reserve()?;
     let (video_tx, video_rx) = watch::channel(Arc::new(RgbImage::new(
         stream.base.width,
         stream.base.height,
@@ -528,6 +559,7 @@ pub(crate) async fn start_with_source(
         }
     };
     let mut running = RunningFormat {
+        _reservation: reservation,
         pinned,
         orientation,
         workspace_id: workspace.id,
@@ -595,6 +627,7 @@ pub(crate) async fn start_with_source(
         });
         running.outputs.push(status.clone());
         running.output_workers.push(OutputWorker {
+            generation: None,
             index,
             config: output,
             audio: audio_tx,

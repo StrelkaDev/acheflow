@@ -337,7 +337,6 @@ async fn apply(
             expected_revision: request.target_revision,
             workspace,
         },
-        true,
     )
     .await
 }
