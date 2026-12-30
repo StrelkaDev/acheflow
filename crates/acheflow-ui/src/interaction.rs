@@ -658,7 +658,7 @@ fn ServerProviders() -> Element {
     }
     rsx! {section {class:"panel server-providers",div {class:"panel-heading",div {h2 {{tr("Server integrations")}}p {class:"form-help",{tr("These channels are managed by the server, independently of this client.")}}}}
         div {class:"padded",for provider in providers {
-            div {key:"{provider.provider}",class:"server-provider row",strong {"{provider.name}"}
+            div {key:"{provider.provider}",class:"server-provider row",strong {"{provider.name}"} span{class:"badge",{provider.version.as_deref().unwrap_or_else(||tr("Unversioned"))}}
                 span {class:"badge",match provider.state.as_str(){"running"=>"Connected","needs_authorization"=>"Account authorization required","not_authorized"=>"Channel permission required","channel_mismatch"=>"Reconnect to select the account channel","reconnecting"=>"Reconnecting","failed"=>"Unavailable","stopped"=>"Stopped",_=>"Connecting"}}
                 if let Some(channel)=provider.channel_id {span {class:"form-help",{trf("Channel: {0}", &[&channel])}}}
             }
@@ -735,7 +735,7 @@ fn ExtensionCard(id: String, name: String, busy: bool) -> Element {
     rsx! {
         section {class:if enabled {"panel extension-card enabled"} else {"panel extension-card"},
             div {class:"panel-heading",
-                div {class:"extension-identity",h2 {"{name}"}if let Some(label) = state_label {span {class:"badge",{tr(label)}}}}
+                div {class:"extension-identity",h2 {"{name}"} span{class:"badge",{status.version.as_deref().unwrap_or_else(||tr("Unversioned"))}} if let Some(label) = state_label {span {class:"badge",{tr(label)}}}}
                 button {class:if enabled {"extension-toggle selected"} else {"extension-toggle"},
                     role:"switch", "aria-label":trf("Enable {0} for this workspace", &[&name]), "aria-checked":enabled.to_string(),
                     "aria-expanded":enabled.to_string(), "aria-controls":body_id.clone(), disabled:unavailable,
@@ -756,6 +756,10 @@ fn ExtensionCard(id: String, name: String, busy: bool) -> Element {
                     }}
                     div{class:"extension-functions",for setting in status.settings.iter().filter(|s|!s.secret && s.toggle).cloned(){ExtensionSetting{key:"{setting.id}",extension:id.clone(),setting,local:false}}}
                     if active {
+                        if let Some(instance) = status.instance_id {
+                            EntryPanel{key:"{instance}",entries:status.entries,values:status.entry_values,config:snapshot.extension_settings.get(&id).map(|s|s.config.clone()).unwrap_or_default(),busy:unavailable || !crate::server_access::allows_all(&acheflow_media_api::access::Permission::EXTENSION_PANEL_ACTION),
+                                invoke:{let id=id.clone();move |call|client.command(ControlAction::InvokeEntry{id:id.clone(),instance_id:instance.clone(),call})}}
+                        }
                         if let Some(account) = status.account {p {{trf("Account: {0}", &[&account])}}}
                         if !capabilities.is_empty() {p {class:"form-help",{trf("Capabilities: {0}", &[&capabilities])}}}
                         for panel in snapshot.panels.iter().filter(|p| p.extension_id == id) {
@@ -790,10 +794,24 @@ pub(crate) fn ExtensionSetting(
         .unwrap_or_default();
     drop(workspace);
     if setting.toggle {
+        let permission = !local
+            && client.state.read().as_ref().is_some_and(|snapshot| {
+                snapshot.workspace_id.as_deref() == Some(&client.project.read().id)
+                    && snapshot.extensions.iter().any(|e| {
+                        e.id == extension
+                            && e.entries.iter().any(|item| {
+                                item.point
+                                    == acheflow_extension_api::registration::Point::Permission
+                                    && item.id == setting.id
+                            })
+                    })
+            });
         let enabled = value != "false";
-        return rsx! {div{class:"extension-setting-toggle",button{class:if enabled{"selected"}else{""},role:"switch","aria-checked":enabled.to_string(),onclick:move |_|{
+        return rsx! {div{class:"extension-setting-toggle",button{class:if enabled{"selected"}else{""},role:"switch","aria-checked":enabled.to_string(),disabled:permission && ((client.busy)() || (client.sync_conflict)()),onclick:move |_|{
             let mut w=client.project.write();let map=if local{&mut w.client_extensions}else{&mut w.extensions};
             map.entry(extension.clone()).or_default().config.insert(setting.id.clone(),(!enabled).to_string());
+            drop(w);
+            if permission {client.set_extension(extension.clone(),true);}
         },span{class:"extension-function-mark","aria-hidden":"true",if enabled{"✓"}else{"−"}}{tr_text(&setting.label)}}}};
     }
     rsx! {label{class:"field",span{{tr_text(&setting.label)}}input{r#type:"text",value:value.clone(),maxlength:setting.max_length as i64,oninput:move|event|{let mut w=client.project.write();let map=if local{&mut w.client_extensions}else{&mut w.extensions};map.entry(extension.clone()).or_default().config.insert(setting.id.clone(),event.value());}}if !setting.help.is_empty(){p{class:"form-help",{tr_text(&setting.help)}}}}}
@@ -817,7 +835,7 @@ fn ClientIntegrationCard(id: String, name: String) -> Element {
     rsx! {
         section{class:if enabled{"panel extension-card enabled client-integration"}else{"panel extension-card client-integration"},
             div{class:"panel-heading",
-                div{class:"extension-identity",h2{{tr_text(&name)}}if enabled{if device_action{span{class:"badge",{tr("Device action")}}}else{crate::client_authorization::AccountSummary{id:id.clone()}}}else{span{class:"badge",{tr("Disabled")}}}}
+                div{class:"extension-identity",h2{{tr_text(&name)}}span{class:"badge",{manifest.version.as_deref().unwrap_or_else(||tr("Unversioned"))}}if enabled{if device_action{span{class:"badge",{tr("Device action")}}}else{crate::client_authorization::AccountSummary{id:id.clone()}}}else{span{class:"badge",{tr("Disabled")}}}}
                 div{class:"extension-card-actions",
                 if enabled{crate::server_settings::ActionButton{id:format!("client-settings-{id}"),expanded:Some(expanded()),onclick:move |_|expanded.set(!expanded()),if expanded(){{tr("Close settings")}}else if device_action{{tr("Local consent")}}else{{tr("Account & settings")}}}}
                 button{class:if enabled{"extension-toggle selected"}else{"extension-toggle"},role:"switch","aria-label":trf("Enable {0} locally for this workspace", &[&name]),"aria-checked":enabled.to_string(),"aria-controls":"client-extension-{id}",
@@ -836,6 +854,28 @@ fn ClientIntegrationCard(id: String, name: String) -> Element {
                     crate::client_authorization::ClientAuthorization{key:"{client.project.read().id}:{id}",id:id.clone(),name:name.clone()}
                 }
             }}
+        }
+    }
+}
+
+#[component]
+pub(crate) fn EntryPanel(
+    entries: Vec<acheflow_extension_api::registration::Entry>,
+    values: std::collections::BTreeMap<String, String>,
+    config: std::collections::BTreeMap<String, String>,
+    busy: bool,
+    invoke: EventHandler<acheflow_extension_api::registration::Invocation>,
+) -> Element {
+    use acheflow_extension_api::registration::Point;
+    let mut selected = use_signal(String::new);
+    let active = selected();
+    rsx! {
+        for entry in entries.iter().filter(|e|e.point!=Point::Permission && e.section.as_ref().is_none_or(|s|*s==active)).cloned(){
+            button{ key:"{entry.id}", "data-entry":"{entry.id}", class:if active==entry.id{"selected"}else{""},disabled:busy || !entry.allowed(&config),
+                onclick:{let item=entry.clone();move |_|{
+                    if item.view(){selected.set(item.id.clone());}
+                    invoke.call((&item).into())
+                }},"{entry.label}" if let Some(value)=values.get(&entry.id){span{class:"badge","{value}"}}}
         }
     }
 }

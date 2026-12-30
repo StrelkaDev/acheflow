@@ -10,7 +10,9 @@ are scoped to host + workspace + extension and never include secret values. See
 [local authorization](../docs/extension-authorization.md).
 
 1. Copy the small `sample/` Rust crate into your own directory and give it a unique
-   package/manifest ID. Add its crate to this Cargo workspace.
+   package/manifest ID. Replace the `sample:` prefix in all entry IDs, references
+   and permission settings with your own namespace. Set the package release in
+   `manifest.json` using SemVer and add its crate to this Cargo workspace.
 2. Declare only required settings, subscriptions, capabilities and external origins
    in `manifest.json`. Use a local `.wasm` module filename.
 3. Implement `State::handle(serde_json::Value) -> Vec<Value>` and export it with

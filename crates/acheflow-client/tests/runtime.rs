@@ -235,3 +235,61 @@ async fn client_executes_only_its_declared_interaction_once() {
 
 #[path = "runtime/reconciliation.rs"]
 mod reconciliation;
+
+#[tokio::test]
+async fn local_entries_use_the_selected_part_and_cannot_grant_host_authority() {
+    use acheflow_extension_api::parts::ExecutionHost;
+    for (id, module) in [
+        (
+            "counter",
+            include_bytes!("../../../extensions/sample/sample.wasm").as_slice(),
+        ),
+        (
+            "meter",
+            include_bytes!("../../acheflow-server/tests/fixtures/domain.wasm").as_slice(),
+        ),
+    ] {
+        let connection = runtime(id, None).identity().connection.clone();
+        let grant = format!("{id}:allow");
+        let key = format!("{id}:count");
+        let package:GuestManifest=serde_json::from_value(json!({
+            "id":id,"name":id,"version":"2.1.0","api_version":2,"parts_version":1,
+            "parts":{"client":{"kind":"provider","module":"local.wasm","capabilities":["panel","entry"],
+                "settings":[{"id":grant,"label":"Allow","toggle":true,"default_value":"false"}],
+                "entries":[{"point":"permission","label":"Allow","id":grant,"schema_version":1},
+                           {"point":"event","label":"Count","id":key,"permission":grant,"schema_version":3}]
+            }}
+        })).unwrap();
+        let manifest = package.select_part(ExecutionHost::Client).unwrap().unwrap();
+        assert!(!manifest.allows_action("chat.send"));
+        for enabled in [false, true, false] {
+            let config = [
+                (grant.clone(), enabled.to_string()),
+                ("visual_source_fixture".into(), "true".into()),
+            ]
+            .into();
+            let mut provider = ProviderRuntime::new(
+                manifest.clone(),
+                module,
+                Identity {
+                    workspace_id: "workspace".into(),
+                    client_id: "local".into(),
+                    generation: 1,
+                    connection: connection.clone(),
+                },
+                config,
+            )
+            .unwrap();
+            let input = json!({"type":"entry","call":{"id":key,"schema_version":3},"entry":{"point":"permission"}});
+            let result = provider.turn(input, 1).await;
+            if enabled {
+                let output = result.unwrap();
+                assert!(output.iter().any(|e| e["type"] == "entry"
+                    && e["update"]["id"] == key
+                    && e["update"]["value"] == "1"));
+            } else {
+                assert!(result.unwrap_err().contains("permission_denied"));
+            }
+        }
+    }
+}

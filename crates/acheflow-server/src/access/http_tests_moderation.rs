@@ -6,6 +6,37 @@ use std::time::Duration;
 pub(crate) async fn disconnect(runtime: crate::live::RuntimeState, workspace: &str) {
     let dir = tests::Directory::new();
     let host = crate::control::ControlHost::new(runtime.clone());
+    *host.installed.write().unwrap() = crate::extension_registry::discover_at(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions"),
+    );
+    host.snapshot(0, 1);
+    crate::workspace_extensions::set_extension(
+        &host,
+        workspace,
+        "sample",
+        true,
+        Some(&[("sample:write".into(), "true".into())].into()),
+    )
+    .await
+    .unwrap();
+    let snapshot = host.snapshot(0, 1);
+    let status = snapshot
+        .extensions
+        .iter()
+        .find(|e| e.id == "sample")
+        .unwrap();
+    let instance = status.instance_id.as_ref().unwrap();
+    let manage = |index: usize| {
+        let call = acheflow_extension_api::registration::Invocation::from(&status.entries[index]);
+        let host = host.clone();
+        async move {
+            host.invoke_entry(workspace, "sample", instance, &call)
+                .await
+                .unwrap()
+        }
+    };
+    manage(0).await;
+    manage(2).await;
     let access = Access::open(dir.path(), host.clone()).unwrap();
     let app = access.protect(
         access
@@ -14,7 +45,7 @@ pub(crate) async fn disconnect(runtime: crate::live::RuntimeState, workspace: &s
             .merge(crate::relay::routes(runtime.clone()))
             .route(
                 "/api/control/state",
-                get(crate::control::snapshot).with_state(host),
+                get(crate::control::snapshot).with_state(host.clone()),
             )
             .route(
                 "/api/live/status",
@@ -92,6 +123,25 @@ pub(crate) async fn disconnect(runtime: crate::live::RuntimeState, workspace: &s
     let frames = runtime.status().await.formats[0].frames;
     tokio::time::sleep(Duration::from_millis(250)).await;
     let running = runtime.status().await;
+    manage(0).await;
+    manage(2).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if serde_json::to_string(&host.snapshot(0, 1).panels)
+                .unwrap()
+                .contains(r#""value":"2""#)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(host.extension_is_live(workspace, "sample", instance));
+    crate::workspace_extensions::set_extension(&host, workspace, "sample", false, None)
+        .await
+        .unwrap();
     assert!(running.formats[0].frames > frames);
     assert!(running.formats[0].time_seconds > status.formats[0].time_seconds);
 }

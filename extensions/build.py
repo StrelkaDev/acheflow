@@ -11,6 +11,7 @@ packages={Path(package['manifest_path']).parent.resolve():package for package in
 artifacts=Path(metadata['target_directory'])/'wasm32-unknown-unknown/release'
 for manifest_path in sorted(root.glob('*/manifest.json')):
     manifest=json.loads(manifest_path.read_text())
+    print(f"Building {manifest['id']} {manifest.get('version', 'unversioned')}")
     package=packages[manifest_path.parent.resolve()]
     target=next(target['name'] for target in package['targets'] if 'cdylib' in target['crate_types'])
     parts=list(manifest['parts'].values()) if 'parts' in manifest else [manifest]

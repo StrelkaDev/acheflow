@@ -1,13 +1,22 @@
 {
   "id": "sample",
   "name": "Sample extension",
+  "version": "0.1.0",
   "api_version": 2,
   "parts_version": 1,
   "parts": {
     "server": {
       "descriptors": [
-        {"kind":"panel","id":"main","schema_version":1},
-        {"kind":"source","id":"actions","schema_version":1}
+        {
+          "kind": "panel",
+          "id": "main",
+          "schema_version": 1
+        },
+        {
+          "kind": "source",
+          "id": "actions",
+          "schema_version": 1
+        }
       ],
       "module": "sample.wasm",
       "capabilities": [
@@ -16,7 +25,14 @@
       ],
       "services": [],
       "subscriptions": [],
-      "settings": [],
+      "settings": [
+        {
+          "id": "sample:write",
+          "label": "Allow counter changes",
+          "toggle": true,
+          "default_value": "false"
+        }
+      ],
       "forwarding": [
         {
           "id": "increment",
@@ -31,7 +47,29 @@
         }
       ],
       "kind": "logic",
-      "supported_actions": []
+      "supported_actions": [],
+      "entries": [
+        {
+          "id": "sample:counter",
+          "point": "section",
+          "label": "Counter",
+          "schema_version": 1
+        },
+        {
+          "id": "sample:write",
+          "point": "permission",
+          "label": "Allow counter changes",
+          "schema_version": 1
+        },
+        {
+          "id": "sample:add",
+          "point": "command",
+          "label": "Add one",
+          "schema_version": 1,
+          "section": "sample:counter",
+          "permission": "sample:write"
+        }
+      ]
     }
   }
 }

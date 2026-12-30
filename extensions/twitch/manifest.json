@@ -1,6 +1,7 @@
 {
   "id": "twitch",
   "name": "Twitch",
+  "version": "0.1.0",
   "api_version": 2,
   "parts_version": 1,
   "parts": {

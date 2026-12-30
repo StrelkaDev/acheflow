@@ -285,9 +285,9 @@ impl ControlClient {
             _ => {}
         }
         let extension = match &action {
-            ControlAction::SetExtension { id, .. } | ControlAction::ExtensionEvent { id, .. } => {
-                Some(id.clone())
-            }
+            ControlAction::InvokeEntry { id, .. }
+            | ControlAction::SetExtension { id, .. }
+            | ControlAction::ExtensionEvent { id, .. } => Some(id.clone()),
             _ => None,
         };
         self.command_error(extension.as_deref(), None);

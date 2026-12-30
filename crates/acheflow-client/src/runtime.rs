@@ -221,6 +221,12 @@ impl ProviderRuntime {
             if turns > 512 {
                 return Err("client event queue exceeded".into());
             }
+            if input["type"] == "entry" {
+                let call =
+                    serde_json::from_value(input["call"].clone()).map_err(|_| "invalid entry")?;
+                let entry = self.manifest.resolve_entry(&call, &self.config)?;
+                input = json!({"type":"entry","entry":entry,"call":call});
+            }
             input["execution_host"] = json!(self.host);
             input["api_version"] = json!(acheflow_extension_api::API_VERSION);
             input["workspace_id"] = json!(self.identity.workspace_id);
@@ -264,6 +270,10 @@ impl ProviderRuntime {
                         if let Some(event) = self.stream_effect(&effect).await? {
                             pending.push_back(event);
                         }
+                    }
+                    Some("entry") => {
+                        let update = self.manifest.entry_update(&effect, &self.config)?;
+                        output.push(json!({"type":"entry","update":update}));
                     }
                     Some("storage") => {
                         if serde_json::to_vec(&effect["value"])

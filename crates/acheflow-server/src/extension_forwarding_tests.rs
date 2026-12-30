@@ -12,6 +12,10 @@ fn host() -> Arc<ControlHost> {
     for id in ["alpha", "beta"] {
         let mut manifest: Value =
             serde_json::from_str(include_str!("../../../extensions/sample/manifest.json")).unwrap();
+        // The copied package must own its registrations as well as its module.
+        manifest =
+            serde_json::from_str(&manifest.to_string().replace("sample:", &format!("{id}:")))
+                .unwrap();
         manifest["id"] = id.into();
         manifest["name"] = id.into();
         manifest["parts"]["server"]["forwarding"] = json!([{ "id": "increment", "mode": "event" }]);

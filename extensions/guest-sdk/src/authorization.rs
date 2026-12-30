@@ -897,7 +897,7 @@ pub fn manifest_for_input(input: &Value, text: &str) -> Value {
     }
     let mut selected = manifest["parts"][host].take();
     let fields = selected.as_object_mut().expect("declared execution host");
-    for key in ["id", "name", "api_version"] {
+    for key in ["id", "name", "version", "api_version"] {
         fields.insert(key.into(), manifest[key].take());
     }
     selected

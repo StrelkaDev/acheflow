@@ -13,6 +13,13 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
     let mut panel = use_signal(|| None::<ExtensionPanel>);
     let mut error = use_signal(String::new);
     let mut state = use_signal(|| "Waiting for local authorization".to_owned());
+    let entries = catalog
+        .installed
+        .get(&id)
+        .map(|i| i.manifest.entries.clone())
+        .unwrap_or_default();
+    let mut values = use_signal(std::collections::BTreeMap::<String, String>::new);
+    let mut running = use_signal(|| false);
     let mut actions = use_signal(VecDeque::<Value>::new);
     let mut generation = use_signal(now);
     let permissions = use_signal(std::collections::BTreeSet::<String>::new);
@@ -80,6 +87,7 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
             let actor = actor.clone();
             panel.set(None);
             error.set(String::new());
+            running.set(false);
             actions.write().clear();
             async move {
                 if !permitted {
@@ -144,12 +152,16 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
                         Ok(Some((revision, mut runtime))) => {
                             state.set("Finding live channels…".into());
                             error.set(String::new());
+                            actions.write().clear();
+                            values.write().clear();
+                            running.set(true);
                             let result = run(
                                 &mut runtime,
                                 &owner,
                                 &id,
                                 revision,
                                 ExecutionSignals {
+                                    values,
                                     client,
                                     sessions,
                                     panel,
@@ -159,6 +171,7 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
                                 },
                             )
                             .await;
+                            running.set(false);
                             generation.set(runtime.identity().generation);
                             panel.set(None);
                             if let Err(reason) = result {
@@ -201,6 +214,9 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
     rsx! {div{class:"local-execution-panel",
         p{class:"form-help",role:"status",{tr_text(state())}}
         if !error().is_empty(){p{class:"field-error",role:"alert",{tr_text(error())}}}
+        if running() && eligible(){
+            crate::interaction::EntryPanel{entries,values:values(),config:owner().2,busy:false,invoke:move |call|action.call(json!({"type":"entry","call":call}))}
+        }
         if let Some(panel)=panel.read().as_ref(){
             h3{{tr_text(&panel.title)}}
             for widget in panel.widgets.clone() {{widget_view(widget,action)}}
@@ -210,6 +226,7 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
 
 #[derive(Clone, Copy)]
 pub(super) struct ExecutionSignals {
+    pub(super) values: Signal<std::collections::BTreeMap<String, String>>,
     pub(super) client: crate::control_client::ControlClient,
     pub(super) sessions: Signal<Sessions>,
     pub(super) panel: Signal<Option<ExtensionPanel>>,
@@ -225,6 +242,7 @@ pub(super) async fn run(
     signals: ExecutionSignals,
 ) -> Result<(), String> {
     let ExecutionSignals {
+        mut values,
         client,
         sessions,
         mut panel,
@@ -247,6 +265,12 @@ pub(super) async fn run(
     loop {
         for effect in &output {
             match effect["type"].as_str() {
+                Some("entry") => {
+                    let update: acheflow_extension_api::registration::Invocation =
+                        serde_json::from_value(effect["update"].clone())
+                            .map_err(|_| "invalid entry update")?;
+                    values.write().insert(update.id, update.value);
+                }
                 Some("panel") => panel.set(Some(
                     serde_json::from_value(effect["panel"].clone())
                         .map_err(|_| "Invalid local provider panel")?,

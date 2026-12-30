@@ -1476,6 +1476,7 @@ async fn server_integrations_report_host_status_without_exposing_account_identif
     let mut client = harness.client.get().unwrap();
     client.state.write().as_mut().unwrap().server_providers =
         vec![acheflow_media_api::server_provider::ServerProviderStatus {
+            version: None,
             provider: "fixture".into(),
             name: "Shared provider".into(),
             state: "running".into(),

@@ -1,6 +1,6 @@
-use super::{SharedProject, SharedSourceKind as Kind};
+use super::SharedProject;
 use crate::{
-    visual::{ExtensionSource, SourceKind},
+    visual::SourceKind,
     workspace::{Source, Workspace},
 };
 use std::collections::BTreeMap;
@@ -56,75 +56,13 @@ impl SharedProject {
                 target.id = source.id;
                 target.name.clone_from(&source.name);
                 target.resolution.clone_from(&source.resolution);
-                match &source.kind {
-                    Kind::AudioIndicator { appearance } => {
-                        target.kind = SourceKind::AudioIndicator(appearance.clone());
-                        target.key.clear();
-                        target.url.clear();
-                    }
-                    Kind::Arcade {} => {
-                        target.kind = SourceKind::Arcade;
-                        target.key.clear();
-                        target.url.clear();
-                    }
-                    Kind::StaticImage { appearance } => {
-                        target.kind = SourceKind::StaticImage(appearance.clone());
-                        target.key.clear();
-                        target.url.clear();
-                    }
-                    Kind::Chat { appearance } => {
-                        let mut chat = appearance.clone();
-                        if let Some(Source {
-                            kind: SourceKind::Chat(old),
-                            ..
-                        }) = local
-                        {
-                            chat.channels.clone_from(&old.channels);
-                        }
-                        target.kind = SourceKind::Chat(chat);
-                        target.url.clear();
-                        target.key.clear();
-                    }
-                    Kind::Extension {
-                        extension_id,
-                        type_id,
-                        css,
-                    } => {
-                        if let SourceKind::Extension(extension) = &mut target.kind {
-                            extension.css.clone_from(css);
-                        } else {
-                            target.kind = SourceKind::Extension(ExtensionSource {
-                                extension_id: extension_id.clone(),
-                                type_id: type_id.clone(),
-                                settings: Default::default(),
-                                css: css.clone(),
-                            });
-                        }
-                    }
-                    Kind::Srt {} if local.is_none() => {
-                        target.kind = SourceKind::Srt {
-                            port: 1024 + index as u16,
-                        }
-                    }
-                    Kind::Camera {} if local.is_none() => {
-                        target.kind = SourceKind::Camera {
-                            device_id: source.id.to_string(),
-                            mode: None,
-                            mirrored: false,
-                        }
-                    }
-                    Kind::ApplicationAudio {} if local.is_none() => {
-                        target.kind = SourceKind::ApplicationAudio {
-                            bundle_id: format!("validation.application.{}", source.id),
-                        };
-                    }
-                    Kind::Microphone {} if local.is_none() => {
-                        target.kind = SourceKind::Microphone {
-                            device_id: source.id.to_string(),
-                            mode: None,
-                        }
-                    }
-                    _ => {}
+                target.kind = source
+                    .kind
+                    .restore(source.id, index, local.map(|s| &s.kind))
+                    .expect("validated shared source");
+                if !source.kind.descriptor().capture {
+                    target.key.clear();
+                    target.url.clear();
                 }
                 target
             })

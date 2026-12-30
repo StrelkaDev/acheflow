@@ -261,6 +261,7 @@ impl ControlHost {
                     .unwrap()
                     .values()
                     .map(|e| ExtensionStatus {
+                        version: e.manifest.version.clone(),
                         id: e.manifest.id.clone(),
                         name: e.manifest.name.clone(),
                         state: "stopped".into(),
@@ -307,6 +308,12 @@ impl ControlHost {
                 .read()
                 .unwrap()
                 .iter()
+                .filter(|(id, _)| {
+                    state.instances.contains_key(*id)
+                        && workspace
+                            .as_ref()
+                            .is_some_and(|w| w.extensions.get(*id).is_some_and(|s| s.enabled))
+                })
                 .flat_map(|(id, installed)| {
                     installed
                         .manifest
@@ -362,6 +369,24 @@ impl ControlHost {
                 .cloned()
                 .map(|mut status| {
                     status.instance_id = state.instances.get(&status.id).cloned();
+                    if status.instance_id.is_none()
+                        || !workspace.as_ref().is_some_and(|w| {
+                            w.extensions.get(&status.id).is_some_and(|s| s.enabled)
+                        })
+                    {
+                        status.entries.clear();
+                        status.entry_values.clear();
+                    } else if let Some(settings) = workspace
+                        .as_ref()
+                        .and_then(|w| w.extensions.get(&status.id))
+                    {
+                        status.entry_values.retain(|key, _| {
+                            status
+                                .entries
+                                .iter()
+                                .any(|e| &e.id == key && e.allowed(&settings.config))
+                        });
+                    }
                     status
                 })
                 .collect(),
@@ -481,6 +506,23 @@ impl ControlHost {
         if !client_authorized {
             crate::integration_host::validate_effect(self, origin, &effect)?;
         }
+        let update = if effect["type"] == "entry" {
+            if client_authorized {
+                return Err("local entry cannot publish on the server".into());
+            }
+            let installed = self.installed.read().unwrap();
+            let manifest = &installed.get(origin).ok_or("unknown extension")?.manifest;
+            let workspace = self.runtime.workspace.read().unwrap();
+            let settings = workspace
+                .as_ref()
+                .filter(|w| w.id == owner)
+                .and_then(|w| w.extensions.get(origin))
+                .filter(|s| s.enabled)
+                .ok_or("inactive extension")?;
+            Some(manifest.entry_update(&effect, &settings.config)?)
+        } else {
+            None
+        };
         let visual_frame = if effect["type"] == "source" {
             if client_authorized {
                 return Err("visual sources require server logic".into());
@@ -491,16 +533,17 @@ impl ControlHost {
             frame.extension_id = origin.into();
             frame.document.validate()?;
             acheflow_media_api::appearance::validate_css(&frame.document.css)?;
-            let declared = self.extension(origin).is_some_and(|installed| {
+            let declared = self.extension(origin).and_then(|installed| {
                 installed
                     .manifest
                     .source_types
                     .iter()
-                    .any(|s| s.id == frame.type_id)
+                    .find(|s| s.id == frame.type_id)
+                    .cloned()
             });
             let workspace = self.runtime.workspace.read().unwrap();
-            let allowed=workspace.as_ref().is_some_and(|w|w.id==owner&&w.extensions.get(origin).is_some_and(|s|s.enabled)&&w.sources.iter().any(|s|s.id==frame.source_id&&matches!(&s.kind,acheflow_media_api::visual::SourceKind::Extension(config) if config.extension_id==origin&&config.type_id==frame.type_id)));
-            if !declared || !allowed {
+            let allowed=workspace.as_ref().is_some_and(|w|w.id==owner&&w.extensions.get(origin).is_some_and(|s|s.enabled)&&w.sources.iter().any(|s|s.id==frame.source_id&&matches!(&s.kind,acheflow_media_api::visual::SourceKind::Extension(config) if config.extension_id==origin&&config.type_id==frame.type_id && declared.as_ref().is_some_and(|t|t.accepts(&config.settings)))));
+            if !allowed {
                 return Err("undeclared or inactive visual source".into());
             }
             Some(frame)
@@ -518,6 +561,15 @@ impl ControlHost {
             return Err("extension instance is no longer active".into());
         }
         match effect["type"].as_str() {
+            Some("entry") => {
+                let update = update.ok_or("invalid entry")?;
+                let status = state
+                    .extensions
+                    .iter_mut()
+                    .find(|s| s.id == origin)
+                    .ok_or("inactive extension")?;
+                status.entry_values.insert(update.id, update.value);
+            }
             Some("source") => {
                 let frame = visual_frame.expect("validated visual frame");
                 state.source_frames.insert(frame.source_id, frame);

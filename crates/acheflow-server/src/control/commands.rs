@@ -285,6 +285,37 @@ impl ControlHost {
         Ok(())
     }
 
+    pub(crate) async fn invoke_entry(
+        &self,
+        owner: &str,
+        id: &str,
+        instance: &str,
+        call: &acheflow_extension_api::registration::Invocation,
+    ) -> Result<(), String> {
+        if !self.extension_is_live(owner, id, instance) {
+            return Err("unavailable: extension instance changed".into());
+        }
+        let input = {
+            let installed = self.installed.read().unwrap();
+            let manifest = &installed.get(id).ok_or("not_found: extension")?.manifest;
+            let workspace = self.runtime.workspace.read().unwrap();
+            let settings = workspace
+                .as_ref()
+                .filter(|w| w.id == owner)
+                .and_then(|w| w.extensions.get(id))
+                .filter(|s| s.enabled)
+                .ok_or("unavailable: extension disabled")?;
+            let entry = manifest.resolve_entry(call, &settings.config)?;
+            json!({"type":"entry","entry":entry,"call":call})
+        };
+        self.guests
+            .lock()
+            .await
+            .get(id)
+            .ok_or("unavailable: extension stopped")?
+            .forward(owner, instance, input)
+    }
+
     fn extension_event(
         self: &Arc<Self>,
         request: &ControlRequest,
@@ -341,6 +372,14 @@ impl ControlHost {
                     .await?;
             }
 
+            ControlAction::InvokeEntry {
+                id,
+                instance_id,
+                call,
+            } => {
+                self.invoke_entry(&request.workspace_id, id, instance_id, call)
+                    .await?;
+            }
             ControlAction::ExtensionEvent {
                 id,
                 action_id,

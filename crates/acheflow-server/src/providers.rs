@@ -39,6 +39,7 @@ struct Entry {
 mod discovery;
 mod journal;
 struct Running {
+    version: Option<String>,
     descriptors: Vec<acheflow_extension_api::discovery::Descriptor>,
     spec: Spec,
     actor: String,
@@ -199,6 +200,7 @@ impl Manager {
                 });
                 let missing = installed.is_none() && binding.is_some_and(|b| b.enabled);
                 ServerProviderStatus {
+                    version: installed.and_then(|i| i.manifest.version.clone()),
                     provider: id.clone(),
                     name: installed
                         .map(|i| i.manifest.name.clone())
@@ -377,6 +379,7 @@ impl Manager {
             running.insert(
                 provider,
                 Running {
+                    version: installed.manifest.version,
                     descriptors: installed.manifest.descriptors,
                     spec,
                     actor,

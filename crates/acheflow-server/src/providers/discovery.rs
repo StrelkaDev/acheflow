@@ -69,6 +69,7 @@ impl Manager {
                     .cloned()
                     .collect();
                 Some(Instance {
+                    version: task.version.clone(),
                     host_id: host_id.into(),
                     instance_id: format!("provider.{id}"),
                     extension_id: id.clone(),

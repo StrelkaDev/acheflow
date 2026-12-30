@@ -11,7 +11,20 @@ impl Fixture {
         let origin = input["extension_id"].as_str().unwrap_or("fixture");
         let now = input["now_ms"].as_u64().unwrap_or(0);
         if input["config"]["visual_source_fixture"] == "true" {
-            return input["sources"].as_array().into_iter().flatten().map(|source|json!({"type":"source","frame":{"source_id":source["id"],"type_id":source["kind"]["type_id"],"document":{"css":".fixture {color:white;background:blue;}","nodes":[{"tag":"div","classes":"fixture","text":origin}]}}})).collect();
+            if input["type"] == "entry" {
+                self.events += 1;
+            }
+            let origin = format!("{origin}:{}", self.events);
+            let mut out:Vec<Value>=input["sources"].as_array().into_iter().flatten().map(|source|json!({"type":"source","frame":{"source_id":source["id"],"type_id":source["kind"]["type_id"],"document":{"css":".fixture {color:white;background:blue;}","nodes":[{"tag":"div","classes":"fixture","text":origin}]}}})).collect();
+            if input["type"] == "entry"
+                && matches!(
+                    input["entry"]["point"].as_str(),
+                    Some("channel" | "event" | "capability")
+                )
+            {
+                out.push(json!({"type":"entry","update":{"id":input["call"]["id"],"schema_version":input["call"]["schema_version"],"value":self.events.to_string()}}));
+            }
+            return out;
         }
 
         if input["config"]["loop"] == "true"

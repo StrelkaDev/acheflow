@@ -50,7 +50,7 @@ Send an authenticated `POST /api/server-membership/extension-instances` with
 local instances. Workspace members also query authenticated peers through
 the anchor transport. Unreachable peers are omitted. The response contains
 `version`, `workspace_id` and an `instances` array. Each entry contains
-`host_id`, `instance_id`, `extension_id`, opaque `generation`,
+`host_id`, `instance_id`, `extension_id`, optional package `version`, opaque `generation`,
 `expires_at_ms` (Unix milliseconds) and the permitted `operations`.
 Credentials, account settings and guest subscription details stay on the host.
 
@@ -136,13 +136,14 @@ to recover a missing acknowledgment.
 
 New packages use `api_version: 2`, `parts_version: 1` and an explicit `parts`
 object. Declare `client`, `server`, or both; omitted parts are unavailable, never
-substituted by the sibling. Only `id`, `name`, API/parts versions and `parts` belong
+substituted by the sibling. Only `id`, `name`, `version`, API/parts versions and `parts` belong
 at package level. Mixing legacy runtime fields into this root is rejected.
 
 ```json
 {
   "id": "example",
   "name": "Example integration",
+  "version": "1.3.0",
   "api_version": 2,
   "parts_version": 1,
   "parts": {
@@ -166,10 +167,64 @@ at package level. Mixing legacy runtime fields into this root is rejected.
 }
 ```
 
+The root `version` is the package release in SemVer format. Change it in
+`manifest.json` when releasing that package. Both parts, build reports, installed
+package reviews and running inventories use this value. A missing version is
+shown as unversioned. Cargo crate versions, the Acheflow release, the ABI,
+parts format and operation schemas have independent lifecycles.
+
+### Registering workspace entries
+
+| Surface | Declaration | Host behavior |
+| --- | --- | --- |
+| Capture, mixer and visual sources | Built-in `acheflow:<kind>` or server logic `source_types` with local ID, name and public settings | Resolve schema 1, validate settings and bind by exact package and type. The guest receives matching sources and returns bounded visual documents. |
+| Settings and credentials | Part-local `settings`, `application_setup`, `secret_fields` | Store by workspace, execution side and package. Credential capture stays with the authorized provider. |
+| Provider channels and platform operations | `capabilities`, `subscriptions`, `supported_actions`, `descriptors` | Existing typed effects, channel grants and service restrictions apply. |
+| Package channels, events and capabilities | `entries` with point `channel`, `event` or `capability` | Invoke the guest and display its latest validated public value for the running instance. |
+| Commands and actions | Points `command` and `action` | Send a bounded invocation to one instance. Guest effects still require their own capabilities. |
+| Views and panels | Points `section` and `mode`, optional child `section` reference, panel widgets | Select a view in the extension card without stopping media or provider tasks. |
+| Permissions | Point `permission` and matching visible toggle with the same label and default `"false"` | Require an explicit host grant in this workspace. The grant cannot authorize a platform or Studio operation. |
+| Links and delivery | `forwarding`, provider authentication and delivery declarations | Route by recipient and instance under the existing forwarding and execution checks. |
+
+A client provider or server logic part can include this fragment.
+
+```json
+{
+  "settings": [
+    {"id":"example:manage","label":"Allow edits","toggle":true,"default_value":"false"}
+  ],
+  "entries": [
+    {"point":"permission","id":"example:manage","label":"Allow edits","schema_version":1},
+    {"point":"section","id":"example:library","label":"Library","schema_version":1},
+    {"point":"command","id":"example:refresh","label":"Refresh","schema_version":1,
+     "section":"example:library","permission":"example:manage"}
+  ]
+}
+```
+
+Use the package ID as the namespace. Each part allows up to 64 entries.
+The host rejects duplicate IDs, foreign namespaces, missing references and
+zero schema versions. It supplies the resolved descriptor as `entry` in a
+`type: "entry"` input. The `call` contains `id`, `schema_version` and a string
+`value` of up to 4096 bytes. To publish a channel, event or capability value,
+declare the `entry` effect capability and emit `{"type":"entry","update":
+{"id":"example:count","schema_version":1,"value":"12"}}` for a declared
+entry of that kind. This data stays within the owning host and workspace.
+Disabling or replacing an instance withdraws its operations and values.
+Saved settings remain available for the next activation.
+
+Shared projects preserve the existing source wire format. Transfer includes
+appearance, extension identity and source type. The destination supplies
+capture devices, stream keys, chat channels and local extension settings.
+An unavailable extension source keeps its saved data so the user can restore
+the package and re-enable it.
+
+### Part capabilities
+
 Each part independently declares `module`, `entry_point` (default `handle`),
 `kind`, `capabilities`, `supported_actions`, `services`, `settings`, `secret_fields`,
 `authentication`, `application_setup`, `forwarding`, `subscriptions`, `source_types`,
-`chat_presentation` and `unique_viewers`. There is no root/sibling inheritance.
+`entries`, `chat_presentation` and `unique_viewers`. There is no root/sibling inheritance.
 Service origins, settings and captured secret slots are validated separately.
 Actions are bounded to `chat.send`, `chat.delete`, `user.timeout`, `poll.create`,
 `poll.close` and `interaction.trigger`. A declaration does not implement an action, authorize an

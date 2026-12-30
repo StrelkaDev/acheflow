@@ -4,12 +4,27 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceType {
+    #[serde(default = "source_schema")]
+    pub schema_version: u32,
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub settings: Vec<crate::integration::Setting>,
 }
+fn source_schema() -> u32 {
+    1
+}
 impl SourceType {
+    pub fn accepts(&self, settings: &std::collections::BTreeMap<String, String>) -> bool {
+        settings.iter().all(|(key, value)| {
+            self.settings.iter().any(|s| {
+                s.id == *key
+                    && !s.secret
+                    && value.len() <= s.max_length
+                    && (!s.toggle || matches!(value.as_str(), "true" | "false"))
+            })
+        })
+    }
     pub fn validate(&self) -> Result<(), String> {
         let mut ids = std::collections::BTreeSet::new();
         if self.settings.iter().any(|s| {
@@ -20,10 +35,14 @@ impl SourceType {
                 || s.label.len() > 128
                 || s.max_length > 8192
                 || s.max_length == 0
+                || s.default_value.as_ref().is_some_and(|v| {
+                    v.len() > s.max_length || (s.toggle && !matches!(v.as_str(), "true" | "false"))
+                })
         }) {
             return Err("invalid visual source settings".into());
         }
-        if !crate::integration::valid_id(&self.id, 64)
+        if self.schema_version != source_schema()
+            || !crate::integration::valid_id(&self.id, 64)
             || self.id.contains([':', '.'])
             || self.name.trim().is_empty()
             || self.name.len() > 128

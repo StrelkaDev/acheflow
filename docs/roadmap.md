@@ -494,7 +494,7 @@ placement. Each step includes regression coverage for single-server operation.
 
 ### Extension registration across Acheflow
 
-- [ ] **SRC-01 — Let extensions register new types at every extension point after DIST-08.**
+- [x] **SRC-01 — Let extensions register new types at every extension point after DIST-08.**
   Inventory all extensible areas, including sources, settings, channels,
   capabilities, events, commands and actions. For each area, define how an
   extension declares its own entries through its v2 client or server manifest

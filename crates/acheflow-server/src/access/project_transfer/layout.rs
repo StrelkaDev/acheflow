@@ -1,9 +1,8 @@
 use acheflow_media_api::{
     server_workspace::{
-        ProjectSourceBinding, ProjectSourceBindingPlan, ProjectSourceChoice, ProjectSourceType,
-        SharedCanvas, SharedProject, SharedSource, SharedSourceKind as Kind,
+        ProjectSourceBinding, ProjectSourceBindingPlan, ProjectSourceChoice, SharedCanvas,
+        SharedProject, SharedSource, SharedSourceKind as Kind,
     },
-    visual::SourceKind,
     workspace::{Orientation, Source, Workspace},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,58 +30,12 @@ pub(in crate::access) fn export(workspace: &Workspace) -> SharedProject {
                 id: source.id,
                 name: source.name.clone(),
                 resolution: source.resolution.clone(),
-                kind: match &source.kind {
-                    SourceKind::Arcade => Kind::Arcade {},
-                    SourceKind::Rtmp => Kind::Rtmp {},
-                    SourceKind::Srt { .. } => Kind::Srt {},
-                    SourceKind::Camera { .. } => Kind::Camera {},
-                    SourceKind::Microphone { .. } => Kind::Microphone {},
-                    SourceKind::ApplicationAudio { .. } => Kind::ApplicationAudio {},
-                    SourceKind::AudioIndicator(indicator) => Kind::AudioIndicator {
-                        appearance: indicator.clone(),
-                    },
-                    SourceKind::StaticImage(image) => Kind::StaticImage {
-                        appearance: image.clone(),
-                    },
-                    SourceKind::Chat(chat) => {
-                        let mut appearance = chat.clone();
-                        appearance.channels.clear();
-                        Kind::Chat { appearance }
-                    }
-                    SourceKind::Extension(source) => Kind::Extension {
-                        extension_id: source.extension_id.clone(),
-                        type_id: source.type_id.clone(),
-                        css: source.css.clone(),
-                    },
-                },
+                kind: Kind::export(&source.kind),
             })
             .collect(),
         horizontal_scene: workspace.horizontal_scene,
         vertical_scene: workspace.vertical_scene,
         executor_rules: Some(workspace.executor_rules.clone()),
-    }
-}
-
-fn compatible(shared: &Kind, local: &SourceKind) -> bool {
-    match (shared, local) {
-        (Kind::Rtmp {}, SourceKind::Rtmp)
-        | (Kind::Srt {}, SourceKind::Srt { .. })
-        | (Kind::Camera {}, SourceKind::Camera { .. })
-        | (Kind::Microphone {}, SourceKind::Microphone { .. })
-        | (Kind::ApplicationAudio {}, SourceKind::ApplicationAudio { .. })
-        | (Kind::AudioIndicator { .. }, SourceKind::AudioIndicator(_))
-        | (Kind::Arcade {}, SourceKind::Arcade)
-        | (Kind::StaticImage { .. }, SourceKind::StaticImage(_))
-        | (Kind::Chat { .. }, SourceKind::Chat(_)) => true,
-        (
-            Kind::Extension {
-                extension_id,
-                type_id,
-                ..
-            },
-            SourceKind::Extension(extension),
-        ) => extension_id == &extension.extension_id && type_id == &extension.type_id,
-        _ => false,
     }
 }
 
@@ -123,7 +76,7 @@ fn plan(
         .map(|source| {
             let choices: Vec<_> = locals
                 .iter()
-                .filter(|candidate| compatible(&source.kind, &candidate.kind))
+                .filter(|candidate| source.kind.compatible(&candidate.kind))
                 .map(|candidate| ProjectSourceChoice {
                     id: candidate.id,
                     name: candidate.name.clone(),
@@ -134,29 +87,12 @@ fn plan(
                 .find(|candidate| same_project && candidate.id == source.id)
                 .map(|choice| choice.id);
             ProjectSourceBindingPlan {
-                kind: match source.kind {
-                    Kind::Rtmp {} => ProjectSourceType::Rtmp,
-                    Kind::Srt {} => ProjectSourceType::Srt,
-                    Kind::Camera {} => ProjectSourceType::Camera,
-                    Kind::Microphone {} => ProjectSourceType::Microphone,
-                    Kind::ApplicationAudio {} => ProjectSourceType::ApplicationAudio,
-                    Kind::AudioIndicator { .. } => ProjectSourceType::AudioIndicator,
-                    Kind::Arcade {} => ProjectSourceType::Arcade,
-                    Kind::StaticImage { .. } => ProjectSourceType::StaticImage,
-                    Kind::Chat { .. } => ProjectSourceType::Chat,
-                    Kind::Extension { .. } => ProjectSourceType::Extension,
-                },
+                kind: source.kind.type_key(),
                 source: ProjectSourceChoice {
                     id: source.id,
                     name: source.name.clone(),
                 },
-                required: !matches!(
-                    source.kind,
-                    Kind::Arcade {}
-                        | Kind::Chat { .. }
-                        | Kind::StaticImage { .. }
-                        | Kind::AudioIndicator { .. }
-                ),
+                required: source.kind.descriptor().binding,
                 selected,
                 choices,
             }
@@ -179,9 +115,7 @@ pub(in crate::access) fn validate(project: &SharedProject) -> Result<(), String>
     if let Some(rules) = &project.executor_rules {
         rules.validate()?;
     }
-    if project.sources.len() > 8 || project.sources.iter().any(|source| {
-        matches!(&source.kind, Kind::Chat { appearance } if !appearance.channels.is_empty())
-    }) {
+    if project.sources.len() > 8 {
         return Err("Invalid shared project sources.".into());
     }
     crate::live::validate(&project.draft())

@@ -6,7 +6,7 @@ use crate::{
     server_settings::ActionButton,
 };
 use acheflow_media_api::server_workspace::{
-    ProjectCopyRequest, ProjectSourceBinding, ProjectSourceBindingPlan, ProjectSourceType,
+    ProjectCopyRequest, ProjectSourceBinding, ProjectSourceBindingPlan,
 };
 use dioxus_native::prelude::*;
 use std::time::Duration;
@@ -67,20 +67,11 @@ pub(super) fn BindingEditor(
             if let Some(items) = items {
                 for (index, item) in items.into_iter().enumerate() {
                     {
-                        let kind = match item.kind {
-                            ProjectSourceType::Rtmp => "RTMP",
-                            ProjectSourceType::Srt => "SRT",
-                            ProjectSourceType::Camera => tr("Camera"),
-                            ProjectSourceType::Microphone => tr("Microphone"),
-                            ProjectSourceType::ApplicationAudio => tr("Application audio"),
-                            ProjectSourceType::AudioIndicator => tr("Audio indicator"),
-                            ProjectSourceType::Arcade => "Acheflow Arcade",
-                            ProjectSourceType::StaticImage => tr("Static Image"),
-                            ProjectSourceType::Chat => tr("Chat"),
-                            ProjectSourceType::Extension => tr("Extension source"),
-                        };
+                        let kind = item.kind.strip_prefix("acheflow:")
+                            .and_then(acheflow_media_api::source_descriptor::descriptor)
+                            .map(|spec| tr(spec.label)).unwrap_or(item.kind.as_str());
                         let current = choices[index].local_source_id;
-                        let mut options = vec![("unbound".into(), tr(if item.required {"Choose a local source"} else {"Use shared chat appearance"}).into())];
+                        let mut options = vec![("unbound".into(), tr(if item.required {"Choose a local source"} else {"Use shared appearance"}).into())];
                         let mut unavailable = Vec::new();
                         for choice in &item.choices {
                             let key = choice.id.to_string();

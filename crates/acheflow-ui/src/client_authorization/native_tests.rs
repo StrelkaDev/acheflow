@@ -728,6 +728,7 @@ async fn native_live_loop_publishes_real_guest_events_and_unregisters_when_cance
         .unwrap();
         let task = fixture.scope(|| {
             let context = ExecutionSignals {
+                values: Signal::new(Default::default()),
                 client: signals.client,
                 sessions: signals.sessions,
                 panel: signals.panel,

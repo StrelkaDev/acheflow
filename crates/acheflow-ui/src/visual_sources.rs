@@ -70,6 +70,10 @@ pub(crate) fn AddSourceOptions(
     let snapshot = control.state.read();
     let source_types = snapshot
         .as_ref()
+        .filter(|s| {
+            s.workspace_id.as_deref() == Some(&project.read().id)
+                && s.project_id.as_ref() == Some(&project.read().project_id)
+        })
         .map(|s| s.source_types.clone())
         .unwrap_or_default();
     rsx! {
@@ -114,7 +118,7 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
     rsx! {
         for source in project.read().sources.iter().filter(|s|!s.kind.is_media_input()).cloned().collect::<Vec<_>>() {
             section{key:"visual-{source.id}",class:"panel",
-                div{class:"panel-heading",button{id:"toggle-visual-{source.id}",class:"destination-toggle",onkeydown:move |event|{if activates(&event){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2{"{source.name}"}}span{class:"badge",if matches!(source.kind,SourceKind::Arcade){"Arcade"}else if matches!(source.kind,SourceKind::StaticImage(_)){{tr("Static Image")}}else if matches!(source.kind,SourceKind::AudioIndicator(_)){{tr("Audio indicator")}}else if matches!(source.kind,SourceKind::Chat(_)){{tr("Chat overlay")}}else{{tr("Extension source")}}}crate::source_settings::RemoveSource {project,source_id:source.id}}
+                div{class:"panel-heading",button{id:"toggle-visual-{source.id}",class:"destination-toggle",onkeydown:move |event|{if activates(&event){event.prevent_default();let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}}},"aria-expanded":expanded.read().contains(&source.id).to_string(),onclick:move |_|{let mut open=expanded.write();if !open.remove(&source.id){open.insert(source.id);}},span{if expanded.read().contains(&source.id){"▾"}else{"▸"}}h2{"{source.name}"}}span{class:"badge",{tr(source.kind.descriptor().label)}}crate::source_settings::RemoveSource {project,source_id:source.id}}
                 div{style:if expanded.read().contains(&source.id){"display:block"}else{"display:none"},
                 crate::source_settings::SourceCaptureActions {source:source.clone()}
                 div{class:"form-grid",
@@ -129,14 +133,16 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
                         ChatSettings{project,source_id:source.id}
                     },
                     SourceKind::Extension(settings)=>{
-                        let definition=snapshot.as_ref().and_then(|s|s.source_types.iter().find(|t|t.extension_id==settings.extension_id&&t.source_type.id==settings.type_id)).cloned();
+                        let definition=snapshot.as_ref().filter(|s|s.workspace_id.as_deref()==Some(&project.read().id) && s.project_id.as_ref()==Some(&project.read().project_id)).and_then(|s|s.source_types.iter().find(|t|t.extension_id==settings.extension_id&&t.source_type.id==settings.type_id)).cloned();
                         rsx!{div{class:"padded",
                             p{class:"form-help",{tr("This source receives visual documents from its enabled extension. Save overlay settings to update that instance.")}}
                             if let Some(definition)=definition {
+                                if !definition.source_type.accepts(&settings.settings){p{role:"status",{tr("Unavailable")}" · {settings.extension_id}:{settings.type_id}"}}
+
                                 for setting in definition.source_type.settings {
-                                    {let key=setting.id.clone();let value=settings.settings.get(&key).cloned().unwrap_or_default();rsx!{div{class:"field",span{{tr_text(&setting.label)}}input{"aria-label":setting.label,value,maxlength:setting.max_length,oninput:move|event|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.settings.insert(key.clone(),event.value());})}}}}
+                                    {let key=setting.id.clone();let value=settings.settings.get(&key).cloned().or_else(||setting.default_value.clone()).unwrap_or_default();rsx!{div{class:"field",span{{tr_text(&setting.label)}}input{"aria-label":setting.label,value,maxlength:setting.max_length,oninput:move|event|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.settings.insert(key.clone(),event.value());})}}}}
                                 }
-                            }
+                            } else {p{role:"status",{tr("Unavailable")}" · {settings.extension_id}:{settings.type_id}"}}
                             CodeEditor{label:tr("Source CSS"),kind:CodeKind::Css,value:settings.css,change:move|v|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.css=v;})}
                         }}
                     },

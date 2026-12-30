@@ -51,10 +51,14 @@ pub enum ExecutionSide {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuestManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_types: Vec<crate::visual::SourceType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<crate::registration::Entry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_presentation: Option<ChatPresentation>,
     pub api_version: u32,
@@ -202,6 +206,11 @@ impl GuestManifest {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(version) = &self.version
+            && (version.len() > 128 || semver::Version::parse(version).is_err())
+        {
+            return Err("invalid extension release version".into());
+        }
         if self.parts.is_some() {
             return crate::parts::validate_package(self);
         }
@@ -211,6 +220,7 @@ impl GuestManifest {
         if !crate::parts::valid_entry_point(&self.entry_point) {
             return Err("invalid WASM entry point".into());
         }
+        self.validate_entries()?;
         crate::discovery::validate_part(self)?;
         crate::parts::validate_actions(self.supported_actions.as_deref())?;
         if self.source_types.len() > 16
@@ -281,6 +291,7 @@ impl GuestManifest {
                         | "device_action"
                         | "reward"
                         | "failure"
+                        | "entry"
                         | "panel"
                         | "scene"
                         | "source"

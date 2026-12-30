@@ -12,6 +12,8 @@ pub struct Query {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub host_id: String,
     pub instance_id: String,
     pub extension_id: String,

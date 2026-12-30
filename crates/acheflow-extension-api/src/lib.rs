@@ -12,6 +12,7 @@ pub mod integration;
 pub mod interaction;
 pub mod package;
 pub mod parts;
+pub mod registration;
 pub mod visual;
 
 pub const API_VERSION: u32 = 2;

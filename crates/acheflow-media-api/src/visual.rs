@@ -83,26 +83,17 @@ impl SourceKind {
         matches!(self, Self::Rtmp)
     }
     pub fn is_video_input(&self) -> bool {
-        matches!(self, Self::Rtmp | Self::Srt { .. } | Self::Camera { .. })
+        let descriptor = self.descriptor();
+        descriptor.capture && descriptor.video
     }
     pub fn is_audio_only(&self) -> bool {
-        matches!(
-            self,
-            Self::Microphone { .. } | Self::ApplicationAudio { .. }
-        )
+        !self.descriptor().video && self.descriptor().audio
     }
     pub fn is_media_input(&self) -> bool {
-        self.is_video_input() || self.is_audio_only()
+        self.descriptor().capture
     }
     pub fn has_audio_input(&self) -> bool {
-        matches!(
-            self,
-            Self::Arcade
-                | Self::Rtmp
-                | Self::Srt { .. }
-                | Self::Microphone { .. }
-                | Self::ApplicationAudio { .. }
-        )
+        self.descriptor().audio
     }
     pub fn validate(&self) -> Result<(), String> {
         match self {
@@ -160,7 +151,8 @@ impl SourceKind {
             }
             Self::Chat(config) => config.validate(),
             Self::Extension(config) => {
-                if !acheflow_extension_api::integration::valid_id(&config.extension_id, 64)
+                if !acheflow_extension_api::integration::valid_provider_id(&config.extension_id)
+                    || config.type_id.contains([':', '.'])
                     || !acheflow_extension_api::integration::valid_id(&config.type_id, 64)
                     || config.settings.len() > 32
                     || config

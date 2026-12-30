@@ -2,10 +2,7 @@ mod identity;
 mod layout;
 pub use identity::{ProjectId, WorkspaceId};
 
-use crate::{
-    visual::ChatSource,
-    workspace::{Resolution, Scene, Workspace},
-};
+use crate::workspace::{Resolution, Scene, Workspace};
 use acheflow_extension_api::{
     client_execution::CapabilityGrant,
     integration::{valid_id, valid_provider_id},
@@ -171,30 +168,7 @@ pub struct SharedSource {
     pub kind: SharedSourceKind,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SharedSourceKind {
-    Rtmp {},
-    Srt {},
-    Camera {},
-    Microphone {},
-    ApplicationAudio {},
-    AudioIndicator {
-        appearance: crate::visual::AudioIndicatorSource,
-    },
-    Arcade {},
-    StaticImage {
-        appearance: crate::visual::StaticImageSource,
-    },
-    Chat {
-        appearance: ChatSource,
-    },
-    Extension {
-        extension_id: String,
-        type_id: String,
-        css: String,
-    },
-}
+pub use crate::source_descriptor::SharedSourceKind;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -265,25 +239,10 @@ pub struct ProjectSourceBinding {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProjectSourceBindingPlan {
     pub source: ProjectSourceChoice,
-    pub kind: ProjectSourceType,
+    pub kind: String,
     pub required: bool,
     pub selected: Option<u32>,
     pub choices: Vec<ProjectSourceChoice>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectSourceType {
-    Rtmp,
-    Srt,
-    Camera,
-    Microphone,
-    ApplicationAudio,
-    AudioIndicator,
-    Arcade,
-    StaticImage,
-    Chat,
-    Extension,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

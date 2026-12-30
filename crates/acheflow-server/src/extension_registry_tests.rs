@@ -25,6 +25,10 @@ impl Installations {
         std::fs::create_dir(&destination).unwrap();
         let mut manifest: Value =
             serde_json::from_slice(&std::fs::read(source.join("manifest.json")).unwrap()).unwrap();
+        // The copied package must own its registrations as well as its module.
+        manifest =
+            serde_json::from_str(&manifest.to_string().replace("sample:", &format!("{id}:")))
+                .unwrap();
         manifest["id"] = id.into();
         let module = manifest["parts"]["server"]["module"].as_str().unwrap();
         std::fs::copy(source.join(module), destination.join(module)).unwrap();
@@ -111,4 +115,29 @@ fn an_incomplete_server_directory_scan_cannot_publish_a_partial_catalog() {
         "{:?}",
         catalog.errors
     );
+}
+
+#[test]
+fn discovery_uses_only_each_installed_manifest_for_release_versions() {
+    let root = Installations::new();
+    root.install("one", "one");
+    root.install("two", "two");
+    let releases = || {
+        let catalog = discover_catalog_at(&root.0);
+        assert!(catalog.errors.is_empty());
+        ["one", "two"].map(|id| catalog.installed[id].manifest.version.clone())
+    };
+    let original = releases();
+    assert!(original.iter().all(Option::is_some));
+    let path = root.0.join("one/manifest.json");
+    let mut package: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    package["version"] = "12.3.4-rc.1".into();
+    std::fs::write(&path, serde_json::to_vec(&package).unwrap()).unwrap();
+    assert_eq!(
+        releases(),
+        [Some("12.3.4-rc.1".into()), original[1].clone()]
+    );
+    package.as_object_mut().unwrap().remove("version");
+    std::fs::write(&path, serde_json::to_vec(&package).unwrap()).unwrap();
+    assert_eq!(releases(), [None, original[1].clone()]);
 }

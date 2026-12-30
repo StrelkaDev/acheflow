@@ -14,6 +14,7 @@ pub mod live;
 pub mod relay;
 pub mod server;
 pub mod server_workspace;
+pub mod source_descriptor;
 pub mod spatial;
 pub mod visual;
 pub mod workspace;

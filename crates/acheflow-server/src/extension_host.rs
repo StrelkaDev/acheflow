@@ -10,6 +10,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub struct Running {
+    pub(crate) version: Option<String>,
     descriptors: Vec<acheflow_extension_api::discovery::Descriptor>,
     cancel: CancellationToken,
     join: tokio::task::JoinHandle<()>,
@@ -53,6 +54,7 @@ pub fn failed(host: &ControlHost, owner: &str, id: &str, error: String) {
     host.extension_status(
         owner,
         ExtensionStatus {
+            version: extension.manifest.version.clone(),
             id: id.into(),
             name: extension.manifest.name.clone(),
             state: "failed".into(),
@@ -91,10 +93,10 @@ pub(crate) async fn set_enabled_with_commit(
     }
     let manifest = extension.manifest.clone();
     manifest.require_host(acheflow_extension_api::parts::ExecutionHost::Server)?;
-    manifest.validate()?;
     if manifest.execution_side == acheflow_extension_api::integration::ExecutionSide::Client {
         return Err("client integrations cannot be installed or activated on the server".into());
     }
+    manifest.validate()?;
     let mut running = host.guests.lock().await;
     let guest = enabled
         .then(|| Guest::load_part(&extension.module, &manifest))
@@ -107,6 +109,8 @@ pub(crate) async fn set_enabled_with_commit(
         let _ = old.join.await;
     }
     let status = ExtensionStatus {
+        entries: manifest.entries.clone(),
+        version: manifest.version.clone(),
         id: id.into(),
         name: manifest.name.clone(),
         capabilities: manifest.capabilities.clone(),
@@ -135,6 +139,7 @@ pub(crate) async fn set_enabled_with_commit(
     let task_host = host.clone();
     let owner = owner.to_owned();
     let id = id.to_owned();
+    let version = manifest.version.clone();
     let descriptors = manifest.descriptors.clone();
     let installed_id = manifest.id.clone();
     let instance_id = instance.clone();
@@ -152,6 +157,7 @@ pub(crate) async fn set_enabled_with_commit(
     running.insert(
         installed_id,
         Running {
+            version,
             descriptors,
             cancel,
             join,
@@ -225,9 +231,29 @@ async fn run(
                     .unwrap_or_default(),
             )
             .unwrap();
+            if input["type"] == "entry" {
+                let call =
+                    serde_json::from_value(input["call"].clone()).map_err(|_| "invalid entry")?;
+                let config = serde_json::from_value(input["config"].clone())
+                    .map_err(|_| "invalid settings")?;
+                if manifest.resolve_entry(&call, &config).is_err() {
+                    continue;
+                }
+            }
             input["storage"] = storage.clone();
             if !manifest.source_types.is_empty() {
-                input["sources"] = json!(host.runtime.workspace.read().unwrap().as_ref().map(|w|w.sources.iter().filter(|s|matches!(&s.kind,acheflow_media_api::visual::SourceKind::Extension(config) if config.extension_id==id)).cloned().collect::<Vec<_>>()).unwrap_or_default());
+                let workspace = host.runtime.workspace.read().unwrap();
+                let sources=workspace.as_ref().filter(|w|w.id==owner).into_iter().flat_map(|w|&w.sources).filter_map(|source|{
+                    let acheflow_media_api::visual::SourceKind::Extension(config)=&source.kind else{return None};
+                    if config.extension_id!=id{return None}
+                    let spec=manifest.source_types.iter().find(|t|t.id==config.type_id && t.accepts(&config.settings))?;
+                    let mut config=config.clone();
+                    for field in &spec.settings{
+                        if let Some(value)=&field.default_value{config.settings.entry(field.id.clone()).or_insert_with(||value.clone());}
+                    }
+                    Some(json!({"id":source.id,"name":source.name,"resolution":source.resolution,"kind":acheflow_media_api::visual::SourceKind::Extension(config),"schema_version":spec.schema_version}))
+                }).collect::<Vec<_>>();
+                input["sources"] = json!(sources);
             }
             let scene_project = if manifest.capabilities.iter().any(|c| c == "scene") {
                 let state = host.snapshot(0, 1);

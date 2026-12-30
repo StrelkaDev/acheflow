@@ -794,6 +794,8 @@ async fn verify_moderator_disconnect(with_relay: bool) {
         std::sync::Arc::new(Mutex::new(caps)),
         "127.0.0.1:1935".into(),
     );
+    // A failed assertion must also release the blocking compositor worker.
+    let _shutdown = runtime.shutdown.clone().drop_guard();
     let sink_url = format!("rtmp://127.0.0.1:{}/live/test", free_tcp_port());
     let sink = capture_destination(&crate::ffmpeg::executable(), &sink_url);
     let port = free_tcp_port();

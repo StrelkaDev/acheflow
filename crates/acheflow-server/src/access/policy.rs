@@ -45,7 +45,9 @@ impl Principal {
                 self.all(&[P::ExtensionsConfigure, P::ExtensionsRun])
             }
             // A generic guest panel action can run arbitrary declared effects.
-            ControlAction::ExtensionEvent { .. } => self.all(&P::EXTENSION_PANEL_ACTION),
+            ControlAction::InvokeEntry { .. } | ControlAction::ExtensionEvent { .. } => {
+                self.all(&P::EXTENSION_PANEL_ACTION)
+            }
         }
     }
     pub fn snapshot(&self, mut snapshot: ControlSnapshot) -> ControlSnapshot {
@@ -93,6 +95,9 @@ impl Principal {
             snapshot.extension_settings.clear();
             snapshot.client_capabilities.clear();
             snapshot.panels.clear();
+            for extension in &mut snapshot.extensions {
+                extension.entry_values.clear();
+            }
         }
         if !self.allows(P::ExtensionsRun) {
             snapshot.client_executors.clear();

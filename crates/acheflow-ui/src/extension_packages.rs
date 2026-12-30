@@ -67,7 +67,7 @@ pub(crate) fn Packages(server: bool) -> Element {
                 });
             }}}}
             if let Some(package)=review(){
-                div{class:"package-review",h3{"{package.name}"}p{class:"form-help","{package.id} · {package.digest}"}
+                div{class:"package-review",h3{"{package.name}"}p{class:"form-help","{package.id} · "{package.version.as_deref().unwrap_or_else(|| tr("Unversioned"))}" · {package.digest}"}
                     p{{tr("Capabilities: ")} {package.capabilities.join(", ")}}
                     p{{tr("Actions: ")} {package.supported_actions.join(", ")}}
                     p{{tr("Network access: ")} {package.services.join(", ")}}
@@ -84,7 +84,7 @@ pub(crate) fn Packages(server: bool) -> Element {
                     if !can_install {p{class:"form-help",{tr("Your device can upload this package but cannot install it.")}}}
                 }
             }
-            for package in installed(){div{class:"package-installed",strong{"{package.name}"}p{class:"form-help","{package.id} · {package.digest}"}
+            for package in installed(){div{class:"package-installed",strong{"{package.name}"}p{class:"form-help","{package.id} · "{package.version.as_deref().unwrap_or_else(|| tr("Unversioned"))}" · {package.digest}"}
                 if package.execution_allowed {p{class:"form-help",{tr("Execution allowed; workspace controls and grants still apply.")}}}
                 else {PackageAction{id:format!("package-allow-{server}-{}",package.id),label:"Allow execution".to_owned(),disabled:busy()||!can_run,onclick:move|_|{
                     if busy(){return;}let target=owner_now(client);let package=package.clone();busy.set(true);error.set(String::new());

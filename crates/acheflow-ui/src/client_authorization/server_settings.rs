@@ -96,7 +96,7 @@ fn ServerCard(source: String) -> Element {
     rsx! {section{class:"panel extension-card server-integration",
         div{class:"panel-heading",
             div{class:"extension-card-heading",
-                div{class:"extension-identity",h2{"{manifest.name}"}span{class:if state=="running"{"badge account-connected"}else{"badge"},{tr(label)}}}
+                div{class:"extension-identity",h2{"{manifest.name} · "{manifest.version.as_deref().unwrap_or_else(|| tr("Unversioned"))}}span{class:if state=="running"{"badge account-connected"}else{"badge"},{tr(label)}}}
                 if let Some(binding)=current {p{class:"form-help",{trf("{0} · Channel {1}", &[&binding.account_id, &binding.channel_id])}}}
                 else{p{class:"form-help",{tr("Connect the server account to collect shared chat.")}}}
             }

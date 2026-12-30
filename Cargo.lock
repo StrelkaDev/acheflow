@@ -126,6 +126,7 @@ name = "acheflow-extension-api"
 version = "0.1.20"
 dependencies = [
  "schemars",
+ "semver",
  "serde",
  "serde_json",
  "url",

@@ -64,6 +64,7 @@ pub(super) async fn local(access: &Access, workspace: &str, p: &Principal) -> Di
     for (id, task) in guests.iter() {
         if let Some((generation, operations)) = task.advertisement(host, workspace, id) {
             instances.push(Instance {
+                version: task.version.clone(),
                 host_id: host_id.clone(),
                 instance_id: format!("logic.{id}"),
                 extension_id: id.clone(),

@@ -5,7 +5,8 @@ pub struct Sample {
 }
 impl Sample {
     pub fn handle(&mut self, input: Value) -> Vec<Value> {
-        if (input["type"] == "action" && input["action_id"] == "increment")
+        if (input["type"] == "entry" && input["entry"]["point"] != "section")
+            || (input["type"] == "action" && input["action_id"] == "increment")
             || (input["type"] == "forwarded" && input["action"] == "increment")
         {
             self.count += 1;
@@ -19,6 +20,14 @@ impl Sample {
                     out.push(json!({"type":"source","frame":{"source_id":source["id"],"type_id":"actions","document":{"css":".counter {color:white;background:#10151d;padding:16px;border-radius:12px;font-size:48px;}","nodes":[{"tag":"strong","classes":"counter","text":format!("Actions: {}",self.count)}]}}}));
                 }
             }
+        }
+        if input["type"] == "entry"
+            && matches!(
+                input["entry"]["point"].as_str(),
+                Some("channel" | "event" | "capability")
+            )
+        {
+            out.push(json!({"type":"entry","update":{"id":input["call"]["id"],"schema_version":input["call"]["schema_version"],"value":self.count.to_string()}}));
         }
         out
     }

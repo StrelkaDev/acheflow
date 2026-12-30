@@ -18,6 +18,12 @@ pub struct StudioExecutorRequest {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ExtensionStatus {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub entry_values: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<acheflow_extension_api::registration::Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub id: String,
     pub name: String,
     pub state: String,
@@ -110,6 +116,11 @@ pub enum ControlAction {
     },
     SetClientCapabilities {
         grants: Vec<acheflow_extension_api::client_execution::CapabilityGrant>,
+    },
+    InvokeEntry {
+        id: String,
+        instance_id: String,
+        call: acheflow_extension_api::registration::Invocation,
     },
     ExtensionEvent {
         id: String,

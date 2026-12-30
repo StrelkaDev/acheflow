@@ -213,6 +213,7 @@ pub fn inspect(bytes: &[u8], host: ExecutionHost) -> Result<Prepared, String> {
         serde_json::to_vec(&disk_package).map_err(|_| "Could not encode selected package.")?,
     );
     let review = PackageReview {
+        version: manifest.version.clone(),
         id: manifest.id.clone(),
         name: manifest.name.clone(),
         digest: digest(bytes),
@@ -510,6 +511,7 @@ impl Store {
                 None
             };
             let review = PackageReview {
+                version: manifest.version.clone(),
                 id: id.clone(),
                 name: manifest.name.clone(),
                 digest: entry.digest.clone(),

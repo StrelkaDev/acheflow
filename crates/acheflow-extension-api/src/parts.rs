@@ -56,6 +56,8 @@ pub struct ExtensionPart {
     pub forwarding: Vec<crate::forwarding::ForwardAction>,
     #[serde(default)]
     pub source_types: Vec<crate::visual::SourceType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<crate::registration::Entry>,
     #[serde(default)]
     pub chat_presentation: Option<crate::integration::ChatPresentation>,
 }
@@ -93,6 +95,7 @@ impl ExtensionPart {
         );
         let mut manifest: GuestManifest =
             serde_json::from_value(value).map_err(|e| format!("invalid extension part: {e}"))?;
+        manifest.version.clone_from(&package.version);
         manifest.selected_host = Some(host);
         manifest.validate()?;
         Ok(manifest)
@@ -154,6 +157,7 @@ pub(crate) fn validate_package(package: &GuestManifest) -> Result<(), String> {
         ("authentication", package.authentication.is_some()),
         ("application_setup", package.application_setup.is_some()),
         ("forwarding", !package.forwarding.is_empty()),
+        ("entries", !package.entries.is_empty()),
         ("source_types", !package.source_types.is_empty()),
         ("chat_presentation", package.chat_presentation.is_some()),
     ];
