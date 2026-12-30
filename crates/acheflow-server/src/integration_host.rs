@@ -43,7 +43,8 @@ fn dispatch(
             payload["text"].as_str().ok_or("missing text")?,
             None,
             None,
-        ).map(|_| ());
+        )
+        .map(|_| ());
     }
     if !host
         .services
@@ -68,7 +69,11 @@ fn dispatch(
 }
 pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), String> {
     match &request.action {
-        ControlAction::SendChatAs { target, sender, text } if sender.route.is_some() => {
+        ControlAction::SendChatAs {
+            target,
+            sender,
+            text,
+        } if sender.route.is_some() => {
             if text.trim().is_empty() || text.len() > 8192 {
                 return Err("invalid_argument: invalid chat text".into());
             }
@@ -87,22 +92,42 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
             )?;
             if queued {
                 host.services.lock().unwrap().interaction.begin_send(
-                    &request.request_id, text, std::slice::from_ref(target), crate::control::now_ms(),
+                    &request.request_id,
+                    text,
+                    std::slice::from_ref(target),
+                    crate::control::now_ms(),
                 )?;
             }
         }
-        ControlAction::SendChatAs { target, sender, text } => {
-            let channel = host.services.lock().unwrap().integrations
+        ControlAction::SendChatAs {
+            target,
+            sender,
+            text,
+        } => {
+            let channel = host
+                .services
+                .lock()
+                .unwrap()
+                .integrations
                 .targets(std::slice::from_ref(target), "chat.send")?
-                .into_iter().next().ok_or("unavailable: selected channel disconnected")?;
-            if text.trim().is_empty() || text.len() > 8192
-                || channel.constraints.get("chat.max_chars").is_some_and(|limit| text.chars().count() as u64 > *limit)
+                .into_iter()
+                .next()
+                .ok_or("unavailable: selected channel disconnected")?;
+            if text.trim().is_empty()
+                || text.len() > 8192
+                || channel
+                    .constraints
+                    .get("chat.max_chars")
+                    .is_some_and(|limit| text.chars().count() as u64 > *limit)
             {
                 return Err("invalid_argument: invalid chat text or channel limit exceeded".into());
             }
             crate::client_bridge::enqueue_chat(host, request, &channel, text, Some(sender), None)?;
             host.services.lock().unwrap().interaction.begin_send(
-                &request.request_id, text, std::slice::from_ref(target), crate::control::now_ms(),
+                &request.request_id,
+                text,
+                std::slice::from_ref(target),
+                crate::control::now_ms(),
             )?;
         }
         ControlAction::SendChat { targets, text } => {
@@ -264,7 +289,9 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                 let executors =
                     access.remote_interaction_executors(&request.workspace_id, &request.project_id);
                 let mut available = executors.iter().filter(|offer| offer.supports(id));
-                let target = available.next().ok_or("unavailable: no authorized interaction executor")?;
+                let target = available
+                    .next()
+                    .ok_or("unavailable: no authorized interaction executor")?;
                 if available.next().is_some() {
                     return Err("conflict: choose an interaction executor".into());
                 }

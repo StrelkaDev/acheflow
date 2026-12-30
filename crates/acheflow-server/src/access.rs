@@ -1,25 +1,25 @@
 //! Device authentication is required even for requests arriving over loopback.
 mod anchor_transport;
 mod browser_login;
-mod directory_quorum;
-mod workspace_quorum;
+mod catalog;
 mod direct_actions;
+mod directory_quorum;
+mod discovery;
+pub(crate) mod jobs;
 mod packages;
-mod personal_accounts;
-mod policy;
 mod peer_messages;
 mod peer_subscriptions;
+mod personal_accounts;
+mod policy;
 mod project_events;
-mod catalog;
-mod discovery;
-mod routing;
-pub(crate) mod jobs;
 mod project_transfer;
 pub(crate) mod quorum_relay;
-mod remote_chat;
 mod registry;
+mod remote_chat;
+mod routing;
 mod server_accounts;
 mod server_membership;
+mod workspace_quorum;
 use acheflow_media_api::{
     access::{Devices, InviteRequest, PairRequest, Permission as P, ProfileRequest},
     control::ControlRequest,
@@ -176,7 +176,10 @@ impl Access {
                 post(jobs::control).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
             )
             .route(routing::RECEIPT, post(routing::receipt))
-            .route(routing::PATH, post(routing::handle).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)))
+            .route(
+                routing::PATH,
+                post(routing::handle).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+            )
             .route(discovery::PATH, post(discovery::handle))
             .route(catalog::PATH, post(catalog::handle))
             .route(
@@ -281,7 +284,8 @@ impl Access {
     }
 
     pub(crate) fn share_chat(
-        &self, workspace_id: &str,
+        &self,
+        workspace_id: &str,
         assignment: &acheflow_media_api::server_membership::ChatCollectorRequest,
         event: acheflow_media_api::server_membership::SharedChatEvent,
     ) {
@@ -289,7 +293,9 @@ impl Access {
     }
 
     pub(crate) fn queue_project_event(
-        &self, workspace_id: &str, input: acheflow_media_api::project_events::EventInput,
+        &self,
+        workspace_id: &str,
+        input: acheflow_media_api::project_events::EventInput,
     ) {
         if let Err(error) = project_events::queue(self, workspace_id, input) {
             eprintln!("Could not queue project observation: {}", error.1);
@@ -494,8 +500,14 @@ async fn authorize(
             | (&Method::GET, "/api/server-membership/peer-roster")
             | (&Method::POST, server_membership::DISCOVERY_PATH)
             | (&Method::POST, server_membership::DIRECTORY_COMMIT_PATH)
-            | (&Method::POST, server_membership::DIRECTORY_RECOVERY_RECEIPT_PATH)
-            | (&Method::GET, server_membership::DIRECTORY_RECOVERY_CERTIFICATE_PATH)
+            | (
+                &Method::POST,
+                server_membership::DIRECTORY_RECOVERY_RECEIPT_PATH
+            )
+            | (
+                &Method::GET,
+                server_membership::DIRECTORY_RECOVERY_CERTIFICATE_PATH
+            )
             | (&Method::GET, server_membership::DIRECTORY_REPLICA_PATH)
             | (&Method::POST, server_membership::HANDOFF_READY_PATH)
             | (&Method::POST, server_membership::HANDOFF_CHALLENGE_PATH)
@@ -505,7 +517,10 @@ async fn authorize(
             | (&Method::POST, quorum_relay::PATH)
             | (&Method::POST, quorum_relay::REPLICATION_PATH)
             | (&Method::POST, "/api/server-membership/chat-collector")
-            | (&Method::GET | &Method::POST, "/api/server-membership/chat-feed")
+            | (
+                &Method::GET | &Method::POST,
+                "/api/server-membership/chat-feed"
+            )
             | (&Method::GET, "/api/server-membership/chat-history")
             | (&Method::GET, project_transfer::EXPORT)
             | (&Method::GET | &Method::POST, project_events::PEER_PATH)
@@ -595,7 +610,9 @@ async fn authorize(
         (&Method::GET, path) if path.starts_with("/api/extensions/server-providers/") => {
             principal.server_accounts()
         }
-        (&Method::POST, "/api/access/actions/authorize") => principal.any(&[P::ChatSend, P::ChatDelete, P::UserTimeout]),
+        (&Method::POST, "/api/access/actions/authorize") => {
+            principal.any(&[P::ChatSend, P::ChatDelete, P::UserTimeout])
+        }
         (&Method::GET, "/api/extensions/packages") => {
             principal.any(&[P::ExtensionsUpload, P::ExtensionsInstall, P::ExtensionsRun])
         }
@@ -664,13 +681,27 @@ async fn authorize(
         (&Method::PUT, path) if path.starts_with(server_membership::DIRECTORY_LEARNERS_PATH) => {
             principal.allows(P::AccessManage)
         }
-        (&Method::PUT, path) if path.starts_with("/api/server-membership/workspaces/")
-            && path.ends_with("/voters") => principal.allows(P::AccessManage),
-        (&Method::GET | &Method::PUT, path) if path.starts_with("/api/server-membership/workspaces/")
-            && path.ends_with("/voter-replacement") => principal.allows(P::AccessManage),
-        (&Method::POST, path) if path.starts_with("/api/server-membership/workspaces/")
-            && path.ends_with("/leadership-transfer") => principal.allows(P::AccessManage),
-        (&Method::DELETE | &Method::PUT, path) if path.starts_with("/api/server-membership/members/") => {
+        (&Method::PUT, path)
+            if path.starts_with("/api/server-membership/workspaces/")
+                && path.ends_with("/voters") =>
+        {
+            principal.allows(P::AccessManage)
+        }
+        (&Method::GET | &Method::PUT, path)
+            if path.starts_with("/api/server-membership/workspaces/")
+                && path.ends_with("/voter-replacement") =>
+        {
+            principal.allows(P::AccessManage)
+        }
+        (&Method::POST, path)
+            if path.starts_with("/api/server-membership/workspaces/")
+                && path.ends_with("/leadership-transfer") =>
+        {
+            principal.allows(P::AccessManage)
+        }
+        (&Method::DELETE | &Method::PUT, path)
+            if path.starts_with("/api/server-membership/members/") =>
+        {
             principal.allows(P::AccessManage)
         }
         (&Method::DELETE, path) if path.starts_with("/api/access/devices/") => {
@@ -715,24 +746,36 @@ async fn authorize(
                 &principal.0.device.permissions,
             )
         }
-        (&Method::GET, "/api/project-events") => principal.any(&[P::InteractiveView, P::InteractiveManage, P::TeamChatRead]),
-        (&Method::GET, project_events::ARCHIVE_PATH) => principal.any(&[P::InteractiveView, P::InteractiveManage]),
+        (&Method::GET, "/api/project-events") => {
+            principal.any(&[P::InteractiveView, P::InteractiveManage, P::TeamChatRead])
+        }
+        (&Method::GET, project_events::ARCHIVE_PATH) => {
+            principal.any(&[P::InteractiveView, P::InteractiveManage])
+        }
         (&Method::GET, "/api/project-team-chat/history") => principal.allows(P::TeamChatRead),
         (&Method::POST, "/api/project-team-chat") => principal.allows(P::TeamChatSend),
         (&Method::GET, "/api/project-chat-history") => principal.allows(P::ChatRead),
         (&Method::POST, jobs::PATH | jobs::HOSTS | jobs::RULES | jobs::RECONCILE) => {
             principal.workspace_management()
         }
-        (&Method::POST, routing::PATH | routing::RECEIPT | discovery::PATH) => discovery::allowed(&principal),
+        (&Method::POST, routing::PATH | routing::RECEIPT | discovery::PATH) => {
+            discovery::allowed(&principal)
+        }
         (&Method::POST, anchor_transport::media::PATH) => {
             principal.workspace_management() && principal.all(&[P::StudioView, P::ChatRead])
         }
-        (&Method::POST, catalog::PATH | catalog::PREVIEW | catalog::STOP) => principal.workspace_management(),
-        (&Method::GET, project_transfer::TRANSFER | project_transfer::COPIES | project_transfer::BINDINGS)
-        | (&Method::GET | &Method::PUT, project_transfer::RULES | project_transfer::ASSIGNMENTS)
-        | (&Method::POST, project_transfer::TRANSFER | project_transfer::RESTORE | project_transfer::APPLY) => {
-            project_transfer::allowed(&principal)
+        (&Method::POST, catalog::PATH | catalog::PREVIEW | catalog::STOP) => {
+            principal.workspace_management()
         }
+        (
+            &Method::GET,
+            project_transfer::TRANSFER | project_transfer::COPIES | project_transfer::BINDINGS,
+        )
+        | (&Method::GET | &Method::PUT, project_transfer::RULES | project_transfer::ASSIGNMENTS)
+        | (
+            &Method::POST,
+            project_transfer::TRANSFER | project_transfer::RESTORE | project_transfer::APPLY,
+        ) => project_transfer::allowed(&principal),
         (&Method::GET, "/api/control/state") => principal.any(&[
             P::StudioView,
             P::ChatRead,

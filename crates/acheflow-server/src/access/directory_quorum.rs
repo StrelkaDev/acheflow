@@ -40,7 +40,7 @@ const CERTIFICATE_PREFIX: &str = "acheflow-directory-recovery-certificate-v1:";
 #[serde(untagged)]
 pub(super) enum DirectoryState {
     Prepared {
-        checkpoint: DirectoryCheckpoint,
+        checkpoint: Box<DirectoryCheckpoint>,
         recovery: RecoveryReadiness,
         #[serde(default)]
         recovery_index: Option<u64>,
@@ -112,7 +112,7 @@ impl ReplicatedState<VoteConfig> for DirectoryState {
                         *certificate = None;
                         *recovery_index = None;
                     } else {
-                        *self = Self::Checkpoint(Some(checkpoint.clone()));
+                        *self = Self::Checkpoint(Some(*checkpoint.clone()));
                     }
                 }
             }
@@ -138,7 +138,7 @@ impl ReplicatedState<VoteConfig> for DirectoryState {
                     })
                 {
                     *self = Self::Prepared {
-                        checkpoint: checkpoint.clone(),
+                        checkpoint: Box::new(checkpoint.clone()),
                         recovery,
                         recovery_index: Some(entry.log_id().index()),
                         certificate: None,

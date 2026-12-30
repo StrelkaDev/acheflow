@@ -250,9 +250,16 @@ impl Registry {
                 *id != local
                     && in_roster(&roster, id)
                     && confirmed_workspace(Some(entry), workspace, now)
-                    && entry.support.versions.contains(&acheflow_media_api::peer_messages::PROTOCOL_VERSION)
+                    && entry
+                        .support
+                        .versions
+                        .contains(&acheflow_media_api::peer_messages::PROTOCOL_VERSION)
                     && topics.iter().all(|topic| {
-                        entry.support.topics.iter().any(|supported| supported == *topic)
+                        entry
+                            .support
+                            .topics
+                            .iter()
+                            .any(|supported| supported == *topic)
                     })
             })
             .map(|(id, _)| id.clone())
@@ -304,12 +311,14 @@ impl Registry {
         }
         if quorum_proof.is_some() || agreement.is_some() {
             let mut next = inner.disk.clone();
-            let signing_changed = quorum_proof.map(|proof| {
-                quorum_identity::register_quorum_key(&mut next, &peer, proof)
-            }).transpose()?.unwrap_or(false);
-            let agreement_changed = agreement.map(|agreement| {
-                quorum_identity::register_agreement(&mut next, &peer, agreement)
-            }).transpose()?.unwrap_or(false);
+            let signing_changed = quorum_proof
+                .map(|proof| quorum_identity::register_quorum_key(&mut next, &peer, proof))
+                .transpose()?
+                .unwrap_or(false);
+            let agreement_changed = agreement
+                .map(|agreement| quorum_identity::register_agreement(&mut next, &peer, agreement))
+                .transpose()?
+                .unwrap_or(false);
             if signing_changed || agreement_changed {
                 next.server_membership.advance(&next.server_id)?;
                 persist(&self.path, &next)?;

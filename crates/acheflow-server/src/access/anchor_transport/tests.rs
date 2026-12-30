@@ -2092,6 +2092,22 @@ async fn directory_anchor_publishes_majority_recovery_certificate_with_coordinat
     use openraft::async_runtime::watch::WatchReceiver;
     use tokio_util::sync::CancellationToken;
 
+    // Shutdown stops new work, but an in-flight Raft RPC may still own the
+    // relay and its Access. Drop the last owner here before reopening the file.
+    async fn close_store(mut access: Arc<Access>, node: &str) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match Arc::try_unwrap(access) {
+                    Ok(store) => return drop(store),
+                    Err(shared) => access = shared,
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{node} still owns the access store after shutdown"));
+    }
+
     let (coord_dir, coordinator, coord_app) = node("coordinator");
     let (anchor_dir, anchor, anchor_app) = node("anchor");
     let (witness_dir, witness, witness_app) = node("witness");
@@ -2990,7 +3006,7 @@ async fn directory_anchor_publishes_majority_recovery_certificate_with_coordinat
     drop(follower_relay);
     witness_http.cancel();
     witness_task.await.unwrap();
-    drop(witness);
+    close_store(witness, "witness").await;
     let (witness, _) = open(&witness_dir, "witness");
     let recovered = witness.registry.upstream().unwrap();
     assert!(recovered.roster.as_ref().unwrap().directory_writes_sealed);
@@ -3023,7 +3039,7 @@ async fn directory_anchor_publishes_majority_recovery_certificate_with_coordinat
             .any(|entry| entry.id == witness.server_id() && entry.role == ServerRole::Moderation)
     );
     drop(coord_app);
-    drop(coordinator);
+    close_store(coordinator, "coordinator").await;
     let (reopened, restarted_app) = open(&coord_dir, "coordinator");
     let owner_token = coord_dir.owner();
     let owner = reopened.registry.authenticate(&owner_token, now()).unwrap();
@@ -3147,8 +3163,8 @@ async fn workspace_network() -> ([TestMember; 4], JoinHandle<()>) {
 async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker() {
     use crate::access::{remote_chat, workspace_quorum};
     use acheflow_extension_api::client_execution::{
-        CLIENT_EXECUTION_VERSION, Capability, CapabilityGrant, ClientAction, ClientRegistration, Connection,
-        ExecutionOutcome, ExecutionReceipt,
+        CLIENT_EXECUTION_VERSION, Capability, CapabilityGrant, ClientAction, ClientRegistration,
+        Connection, ExecutionOutcome, ExecutionReceipt,
     };
     use acheflow_media_api::{
         control::{ControlAction, ControlRequest},
@@ -3204,17 +3220,20 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     let leader_id = leader.server_id();
     let worker_id = worker.server_id();
     let rules = SharedExecutorRules::Restricted {
-        grants: vec![CapabilityGrant {
-            provider: "fixture".into(),
-            account_id: "worker-account".into(),
-            channel_id: "channel".into(),
-            capabilities: [Capability::ChatSend].into(),
-        }, CapabilityGrant {
-            provider: "fixture".into(),
-            account_id: "native-account".into(),
-            channel_id: "channel".into(),
-            capabilities: [Capability::InteractionTrigger].into(),
-        }],
+        grants: vec![
+            CapabilityGrant {
+                provider: "fixture".into(),
+                account_id: "worker-account".into(),
+                channel_id: "channel".into(),
+                capabilities: [Capability::ChatSend].into(),
+            },
+            CapabilityGrant {
+                provider: "fixture".into(),
+                account_id: "native-account".into(),
+                channel_id: "channel".into(),
+                capabilities: [Capability::InteractionTrigger].into(),
+            },
+        ],
     };
     workspace_quorum::save_rules(
         &leader,
@@ -3589,32 +3608,83 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
             .unwrap();
         assert_eq!(claimed.len(), usize::from(!stale));
         if let Some(claim) = claimed.first() {
-            worker.host.client_execution.lock().unwrap().report("live", executor, 1, ExecutionReceipt {
-                instruction_id: claim.instruction.id.clone(), lease: claim.lease,
-                outcome: ExecutionOutcome::Sent, external_id: None,
-            }, now()).unwrap();
+            worker
+                .host
+                .client_execution
+                .lock()
+                .unwrap()
+                .report(
+                    "live",
+                    executor,
+                    1,
+                    ExecutionReceipt {
+                        instruction_id: claim.instruction.id.clone(),
+                        lease: claim.lease,
+                        outcome: ExecutionOutcome::Sent,
+                        external_id: None,
+                    },
+                    now(),
+                )
+                .unwrap();
         }
     }
-    worker.host.services.lock().unwrap().integrations.configure_interaction(
-        "acheflow", acheflow_extension_api::integration::Interaction {
-            id: "launch".into(), label: "Launch".into(), enabled: true, action: None,
-        },
-    ).unwrap();
+    worker
+        .host
+        .services
+        .lock()
+        .unwrap()
+        .integrations
+        .configure_interaction(
+            "acheflow",
+            acheflow_extension_api::integration::Interaction {
+                id: "launch".into(),
+                label: "Launch".into(),
+                enabled: true,
+                action: None,
+            },
+        )
+        .unwrap();
     let client = "native-fixture";
-    worker.host.runtime.workspace.write().unwrap().as_mut().unwrap().client_capabilities =
-        vec![CapabilityGrant {
-            provider: "fixture".into(), account_id: "native-account".into(), channel_id: "channel".into(),
-            capabilities: [Capability::InteractionTrigger].into(),
-        }];
+    worker
+        .host
+        .runtime
+        .workspace
+        .write()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .client_capabilities = vec![CapabilityGrant {
+        provider: "fixture".into(),
+        account_id: "native-account".into(),
+        channel_id: "channel".into(),
+        capabilities: [Capability::InteractionTrigger].into(),
+    }];
     worker.host.snapshot(0, 0);
-    worker.host.client_execution.lock().unwrap().register(
-        "live", client,
-        ClientRegistration { version: CLIENT_EXECUTION_VERSION, generation: 1, connections: vec![Connection {
-            id: "client-interaction".into(), provider: "fixture".into(), account_id: "native-account".into(),
-            channel_id: "channel".into(), channel_label: None, player_url: None, stream_id: None,
-            capabilities: [Capability::InteractionTrigger].into(),
-        }] }, now(),
-    ).unwrap();
+    worker
+        .host
+        .client_execution
+        .lock()
+        .unwrap()
+        .register(
+            "live",
+            client,
+            ClientRegistration {
+                version: CLIENT_EXECUTION_VERSION,
+                generation: 1,
+                connections: vec![Connection {
+                    id: "client-interaction".into(),
+                    provider: "fixture".into(),
+                    account_id: "native-account".into(),
+                    channel_id: "channel".into(),
+                    channel_label: None,
+                    player_url: None,
+                    stream_id: None,
+                    capabilities: [Capability::InteractionTrigger].into(),
+                }],
+            },
+            now(),
+        )
+        .unwrap();
     let mut handler_events = worker.host.events.subscribe();
     let mut origin_events = origin.host.events.subscribe();
     for _ in 0..3 {
@@ -3623,11 +3693,22 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     exchange(&origin, &leader).await;
     for (id, native) in [("acheflow:launch", false), ("fixture:launch", true)] {
         let state = origin.host.snapshot(0, 0);
-        let mut destination = state.interaction_executors.into_iter()
+        let mut destination = state
+            .interaction_executors
+            .into_iter()
             .find(|offer| offer.supports(id) && offer.target.client.is_some() == native)
-            .expect("matching interaction executor advertised").target;
+            .expect("matching interaction executor advertised")
+            .target;
         assert_eq!(destination.route.as_ref().unwrap().server_id, worker_id);
-        let request_id = format!("{}:{}", now(), if native { "client-interaction" } else { "server-interaction" });
+        let request_id = format!(
+            "{}:{}",
+            now(),
+            if native {
+                "client-interaction"
+            } else {
+                "server-interaction"
+            }
+        );
         if let Some(target) = destination.client.as_mut() {
             target.generation += 1;
             assert!(
@@ -3650,8 +3731,13 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
         }
         let request = ControlRequest {
             project_id: state.project_id.clone().unwrap(),
-            workspace_id: "live".into(), expected_revision: origin.host.snapshot(0, 0).revision,
-            request_id, action: ControlAction::TriggerInteractionOn { id: id.into(), executor: destination },
+            workspace_id: "live".into(),
+            expected_revision: origin.host.snapshot(0, 0).revision,
+            request_id,
+            action: ControlAction::TriggerInteractionOn {
+                id: id.into(),
+                executor: destination,
+            },
         };
         origin.host.execute(request.clone()).await.unwrap();
         origin.host.execute(request).await.unwrap();
@@ -3676,14 +3762,23 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
         while let Ok(event) = origin_events.try_recv() {
             assert_ne!(event["name"], "interaction.triggered");
         }
-        let mut registry = worker.host.client_execution.lock().unwrap();
-        let instructions = registry.claim("live", client, 1, 10, now()).unwrap();
-        assert_eq!(instructions.len(), usize::from(native));
-        if let Some(instruction) = instructions.first() {
-            assert_eq!(instruction.instruction.action, ClientAction::TriggerInteraction { id: id.into() });
+        {
+            let mut registry = worker.host.client_execution.lock().unwrap();
+            let instructions = registry.claim("live", client, 1, 10, now()).unwrap();
+            assert_eq!(instructions.len(), usize::from(native));
+            if let Some(instruction) = instructions.first() {
+                assert_eq!(
+                    instruction.instruction.action,
+                    ClientAction::TriggerInteraction { id: id.into() }
+                );
+            }
+            assert!(
+                registry
+                    .claim("live", executor, 1, 10, now())
+                    .unwrap()
+                    .is_empty()
+            );
         }
-        assert!(registry.claim("live", executor, 1, 10, now()).unwrap().is_empty());
-        drop(registry);
         if !native {
             exchange(&worker, &leader).await;
             exchange(&origin, &leader).await;
@@ -3718,7 +3813,16 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     let recovered = read(response).await;
     assert_eq!(recovered["selected"], newer["selected"]);
     assert!(recovered["preview"].is_null());
-    assert!(observer.host.runtime.saved_state().1.unwrap().sources.is_empty());
+    assert!(
+        observer
+            .host
+            .runtime
+            .saved_state()
+            .1
+            .unwrap()
+            .sources
+            .is_empty()
+    );
     stop.cancel();
     for task in raft {
         task.await.unwrap();
@@ -3731,8 +3835,10 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     use super::super::{project_transfer, remote_chat, workspace_quorum};
     use acheflow_media_api::{
         control::{ChatSender, ChatSenderRef},
-        remote_chat::{Exchange, ExchangePage, InteractionExecutor, InteractionRequest, InteractionTarget,
-            Report, SendOutcome, SendRequest, VERSION, WorkspaceCommand},
+        remote_chat::{
+            Exchange, ExchangePage, InteractionExecutor, InteractionRequest, InteractionTarget,
+            Report, SendOutcome, SendRequest, VERSION, WorkspaceCommand,
+        },
         server_membership::SetWorkspaceVoters,
     };
     use tokio_util::sync::CancellationToken;
@@ -3868,14 +3974,24 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     let (first_leader, assignments) = write(initial.clone(), None).await;
     let (dir, leader, app) = members[first_leader];
     assert_eq!(
-        workspace_quorum::chat_dispatch(leader, "live").await.unwrap().assigned_server,
+        workspace_quorum::chat_dispatch(leader, "live")
+            .await
+            .unwrap()
+            .assigned_server,
         Some(target.clone())
     );
     assert_eq!(
-        workspace_quorum::chat_dispatch(&other, "other").await.unwrap().assigned_server,
+        workspace_quorum::chat_dispatch(&other, "other")
+            .await
+            .unwrap()
+            .assigned_server,
         Some(other_target.clone())
     );
-    assert!(workspace_quorum::chat_dispatch(&other, "live").await.is_err());
+    assert!(
+        workspace_quorum::chat_dispatch(&other, "live")
+            .await
+            .is_err()
+    );
     let token = dir.owner();
     let rules_request = json!({
         "workspace_id":"live","project_id":test_project(),"revision":0,
@@ -4110,7 +4226,10 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     }
 
     let offer = InteractionExecutor {
-        target: InteractionTarget { route: None, client: None },
+        target: InteractionTarget {
+            route: None,
+            client: None,
+        },
         server_name: None,
         interactions: vec!["acheflow:failover".into()],
         connection: None,
@@ -4126,15 +4245,31 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
         interaction_id: "acheflow:failover".into(),
         executor: directory.interaction_executors[0].target.clone(),
     });
-    exchange(leader, &origin, packet(vec![], vec![interaction.clone()], vec![], vec![])).await;
+    exchange(
+        leader,
+        &origin,
+        packet(vec![], vec![interaction.clone()], vec![], vec![]),
+    )
+    .await;
     let mut dispatched = exchange(leader, &target, advertise()).await;
-    let assigned = dispatched.take.pop().expect("interaction handoff committed before failover");
+    let assigned = dispatched
+        .take
+        .pop()
+        .expect("interaction handoff committed before failover");
     assert_eq!(assigned.send, interaction);
     let accepted = Report {
-        id: assigned.id, coordinator_id: leader.server_id(),
-        node_epoch: "fixture-epoch".into(), outcome: None, replicated: true,
+        id: assigned.id,
+        coordinator_id: leader.server_id(),
+        node_epoch: "fixture-epoch".into(),
+        outcome: None,
+        replicated: true,
     };
-    exchange(leader, &target, packet(vec![], vec![], vec![accepted.clone()], vec![])).await;
+    exchange(
+        leader,
+        &target,
+        packet(vec![], vec![], vec![accepted.clone()], vec![]),
+    )
+    .await;
 
     let saved = request(app,Method::POST,catalog::PATH,json!({
         "version":1,"workspace_id":"live",
@@ -4174,10 +4309,17 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
     assert_eq!(reopened.status(), 200);
     assert_eq!(read(reopened).await["selected"], saved["selected"]);
     assert_eq!(
-        workspace_quorum::chat_dispatch(member, "live").await.unwrap().assigned_server,
+        workspace_quorum::chat_dispatch(member, "live")
+            .await
+            .unwrap()
+            .assigned_server,
         Some(replacement.clone())
     );
-    assert!(workspace_quorum::chat_dispatch(leader, "live").await.is_err());
+    assert!(
+        workspace_quorum::chat_dispatch(leader, "live")
+            .await
+            .is_err()
+    );
     let lookup = sends
         .iter()
         .map(|send| send.request_id.clone())
@@ -4229,19 +4371,46 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
             .map(|report| report.outcome.unwrap())
             .collect::<Vec<_>>(),
     );
-    let retry = exchange(member, &origin, packet(vec![], vec![interaction.clone()], vec![], vec![])).await;
+    let retry = exchange(
+        member,
+        &origin,
+        packet(vec![], vec![interaction.clone()], vec![], vec![]),
+    )
+    .await;
     assert!(retry.results.is_empty());
     assert!(exchange(member, &target, advertise()).await.take.is_empty());
     let outcome = SendOutcome::Sent { external_id: None };
-    exchange(member, &target, packet(vec![], vec![], vec![Report {
-        outcome: Some(outcome.clone()), ..accepted
-    }], vec![])).await;
+    exchange(
+        member,
+        &target,
+        packet(
+            vec![],
+            vec![],
+            vec![Report {
+                outcome: Some(outcome.clone()),
+                ..accepted
+            }],
+            vec![],
+        ),
+    )
+    .await;
     let lookup = vec![interaction.request_id().to_owned()];
-    let recovered = exchange(member, &origin, packet(vec![], vec![], vec![], lookup.clone())).await;
+    let recovered = exchange(
+        member,
+        &origin,
+        packet(vec![], vec![], vec![], lookup.clone()),
+    )
+    .await;
     assert_eq!(recovered.results[0].outcome, outcome);
-    let foreign = exchange(&other, &origin, Exchange { workspace_id: "other".into(),
-        ..packet(vec![], vec![], vec![], lookup)
-    }).await;
+    let foreign = exchange(
+        &other,
+        &origin,
+        Exchange {
+            workspace_id: "other".into(),
+            ..packet(vec![], vec![], vec![], lookup)
+        },
+    )
+    .await;
     assert!(foreign.results.is_empty());
 
     let response = request(

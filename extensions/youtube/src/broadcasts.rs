@@ -23,12 +23,21 @@ impl YouTube {
         if self.broadcasts.len() > 1 && self.configured_video.is_empty() {
             widgets.push(json!({"type":"select","id":"select_broadcast","label":"Live broadcast","value":self.video,"options":self.broadcasts.iter().filter_map(|v|v["id"].as_str()).collect::<Vec<_>>()}));
         }
-        let options: Vec<_> = self.broadcasts.iter().filter_map(|video| {
-            let id = video["id"].as_str()?;
-            let label: String = video["snippet"]["title"].as_str().unwrap_or(id)
-                .chars().filter(|ch| !ch.is_control()).take(120).collect();
-            Some(json!({"value":id,"label":label}))
-        }).collect();
+        let options: Vec<_> = self
+            .broadcasts
+            .iter()
+            .filter_map(|video| {
+                let id = video["id"].as_str()?;
+                let label: String = video["snippet"]["title"]
+                    .as_str()
+                    .unwrap_or(id)
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(120)
+                    .collect();
+                Some(json!({"value":id,"label":label}))
+            })
+            .collect();
         widgets.push(json!({"type":"setting_options","id":"video_id","options":options}));
         if !self.video.is_empty() {
             widgets.push(json!({"type":"copy_text","label":"Current video ID","value":self.video}));
@@ -73,9 +82,7 @@ impl YouTube {
                     && (input["execution_host"] != "server"
                         || (!live_chat_id(v).is_empty()
                             && v["liveStreamingDetails"]["actualEndTime"].is_null()))
-                    && v["id"]
-                    .as_str()
-                    .is_some_and(acheflow_channel_id)
+                    && v["id"].as_str().is_some_and(acheflow_channel_id)
             })
             .cloned()
             .collect();
@@ -87,10 +94,16 @@ impl YouTube {
             .or_else(|| (self.broadcasts.len() == 1).then(|| &self.broadcasts[0]))
             .or_else(|| {
                 (input["execution_host"] == "server" && self.configured_video.is_empty())
-                    .then(|| self.broadcasts.iter().max_by_key(|video| {
-                        (video["liveStreamingDetails"]["actualStartTime"].as_str()
-                            .or_else(|| video["snippet"]["actualStartTime"].as_str()), video["id"].as_str())
-                    }))
+                    .then(|| {
+                        self.broadcasts.iter().max_by_key(|video| {
+                            (
+                                video["liveStreamingDetails"]["actualStartTime"]
+                                    .as_str()
+                                    .or_else(|| video["snippet"]["actualStartTime"].as_str()),
+                                video["id"].as_str(),
+                            )
+                        })
+                    })
                     .flatten()
             })
             .cloned();
@@ -151,8 +164,10 @@ impl YouTube {
             let capabilities: Vec<_> = [
                 enabled("read_chat").then_some("chat.read"),
                 enabled("send_chat").then_some("chat.send"),
-                (self.action_only && guest_sdk::moderation::enabled(input, "chat.delete")).then_some("chat.delete"),
-                (self.action_only && guest_sdk::moderation::enabled(input, "user.timeout")).then_some("user.timeout"),
+                (self.action_only && guest_sdk::moderation::enabled(input, "chat.delete"))
+                    .then_some("chat.delete"),
+                (self.action_only && guest_sdk::moderation::enabled(input, "user.timeout"))
+                    .then_some("user.timeout"),
                 enabled("read_audience").then_some("audience.read"),
             ]
             .into_iter()

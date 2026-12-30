@@ -39,7 +39,9 @@ impl LogStore<VoteConfig> {
         // A later directory revision is not a Raft membership change. Never
         // initialize a second electorate for an already configured workspace.
         if identity.workspace_id.is_none() || voters_revision != 1 {
-            return Err(invalid("Workspace voter changes require an agreed Raft transition"));
+            return Err(invalid(
+                "Workspace voter changes require an agreed Raft transition",
+            ));
         }
         Self::open_bootstrapped(path, identity, voters_revision, members).await
     }

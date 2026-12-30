@@ -115,7 +115,7 @@ where
     F: std::future::Future<Output = Option<String>> + 'static,
 {
     let target = use_memo(move || crate::media::server_url(&project.read(), "/api/access/session"));
-    provide_session_at(move || target(), restore)
+    provide_session_at(move || target.read().clone(), restore)
 }
 
 pub(crate) fn provide_monitor_session(endpoint: String) {

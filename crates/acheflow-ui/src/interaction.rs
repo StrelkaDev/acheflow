@@ -1,6 +1,6 @@
 mod permissions;
-mod rewards;
 mod personal_chat;
+mod rewards;
 use crate::localization::{tr, tr_text, trf};
 use crate::{
     control_client::ControlClient,
@@ -244,8 +244,14 @@ pub fn ChatPanel() -> Element {
         .cloned()
         .collect::<Vec<_>>();
     let mut remote_only = Vec::new();
-    for sender in state.chat_senders.iter().filter(|sender| sender.sender.route.is_some()) {
-        if !channels.iter().any(|channel| channel.key() == sender.target)
+    for sender in state
+        .chat_senders
+        .iter()
+        .filter(|sender| sender.sender.route.is_some())
+    {
+        if !channels
+            .iter()
+            .any(|channel| channel.key() == sender.target)
             && let Some((provider, channel)) = sender.target.split_once(':')
         {
             channels.push(acheflow_extension_api::integration::Channel {
@@ -253,7 +259,10 @@ pub fn ChatPanel() -> Element {
                 player_url: None,
                 extension_id: provider.into(),
                 id: channel.into(),
-                label: sender.channel_label.clone().unwrap_or_else(|| sender.target.clone()),
+                label: sender
+                    .channel_label
+                    .clone()
+                    .unwrap_or_else(|| sender.target.clone()),
                 capabilities: vec!["chat.send".into()],
                 constraints: Default::default(),
             });
@@ -314,7 +323,10 @@ fn delivery_symbol(state: &str) -> &'static str {
 }
 
 #[component]
-pub fn InteractivePage(#[props(default)] relay_mode: bool, #[props(default)] read_only: bool) -> Element {
+pub fn InteractivePage(
+    #[props(default)] relay_mode: bool,
+    #[props(default)] read_only: bool,
+) -> Element {
     let client = use_context::<ControlClient>();
     let mut channel = use_signal(String::new);
     let mut question = use_signal(String::new);
@@ -454,7 +466,10 @@ fn interaction_triggers(
     for interaction in executors.iter().flat_map(|offer| &offer.interactions) {
         if !interactions.iter().any(|entry| entry.id == *interaction) {
             interactions.push(acheflow_extension_api::integration::Interaction {
-                id: interaction.clone(), label: interaction.clone(), action: None, enabled: true,
+                id: interaction.clone(),
+                label: interaction.clone(),
+                action: None,
+                enabled: true,
             });
         }
     }
@@ -554,7 +569,8 @@ pub fn ExtensionsPage() -> Element {
     let snapshot = client.state.read().clone().unwrap_or_default();
     let extensions = snapshot.extensions.clone();
     let local = use_context::<Rc<ClientCatalog>>();
-    let client_visible = crate::server_access::section_allowed(&[P::ChatSend, P::ChatDelete, P::UserTimeout]);
+    let client_visible =
+        crate::server_access::section_allowed(&[P::ChatSend, P::ChatDelete, P::UserTimeout]);
     let server_visible = crate::server_access::section_allowed(&[
         P::ExtensionsConfigure,
         P::ExtensionsRun,
@@ -823,7 +839,10 @@ fn ClientIntegrationCard(id: String, name: String) -> Element {
     let mut client = use_context::<ControlClient>();
     let catalog = use_context::<Rc<ClientCatalog>>();
     let manifest = &catalog.installed[&id].manifest;
-    let device_action=manifest.capabilities.iter().any(|cap|cap=="device_action");
+    let device_action = manifest
+        .capabilities
+        .iter()
+        .any(|cap| cap == "device_action");
     let enabled = client
         .project
         .read()
@@ -894,15 +913,24 @@ pub(crate) fn money(amount: u64, places: u8) -> String {
     }
 }
 
-#[cfg(not(target_arch="wasm32"))]
-fn local_device(id:String,client:ControlClient)->Element{
- let w=client.project.read();
- let identity=crate::server_access::identity().unwrap_or_default();
- let key=format!("{}:{}:{}:{}:{}",w.id,w.project_id.as_str(),w.server_url,identity,id);
- let Ok(path)=crate::workspaces::storage_path() else{return rsx!{p{role:"alert",{tr("Execution journal unavailable. Provider actions suspended.")}}}};
- rsx!{crate::client_authorization::device::DeviceConsent{key:"{key}",id,journal:path.with_extension("executions")}}
+#[cfg(not(target_arch = "wasm32"))]
+fn local_device(id: String, client: ControlClient) -> Element {
+    let w = client.project.read();
+    let identity = crate::server_access::identity().unwrap_or_default();
+    let key = format!(
+        "{}:{}:{}:{}:{}",
+        w.id,
+        w.project_id.as_str(),
+        w.server_url,
+        identity,
+        id
+    );
+    let Ok(path) = crate::workspaces::storage_path() else {
+        return rsx! {p{role:"alert",{tr("Execution journal unavailable. Provider actions suspended.")}}};
+    };
+    rsx! {crate::client_authorization::device::DeviceConsent{key:"{key}",id,journal:path.with_extension("executions")}}
 }
-#[cfg(target_arch="wasm32")]
-fn local_device(_:String,_:ControlClient)->Element{
- rsx!{p{class:"form-help",{tr("Local cues require the desktop app.")}}}
+#[cfg(target_arch = "wasm32")]
+fn local_device(_: String, _: ControlClient) -> Element {
+    rsx! {p{class:"form-help",{tr("Local cues require the desktop app.")}}}
 }

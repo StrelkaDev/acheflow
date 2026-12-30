@@ -109,13 +109,12 @@ async fn call_inner(
 ) -> Result<Value, String> {
     use acheflow_media_api::access::Permission as P;
     let _command = host.command_lock.lock().await;
-    let _report_control = if server_provider.is_none()
-        && matches!(&request, ExecutorRequest::Report { .. })
-    {
-        Some(host.runtime.control.lock().await)
-    } else {
-        None
-    };
+    let _report_control =
+        if server_provider.is_none() && matches!(&request, ExecutorRequest::Report { .. }) {
+            Some(host.runtime.control.lock().await)
+        } else {
+            None
+        };
     let device = if let Some(grant) = device_grant {
         let actor = grant.current().ok_or("forbidden: device session expired")?;
         if !actor.allows(P::ExtensionsRun) {
@@ -125,26 +124,36 @@ async fn call_inner(
     } else {
         None
     };
-    let allows = |capability| device.as_ref().is_none_or(|actor| match capability {
-        Capability::InteractionTrigger => actor.allows(P::InteractiveManage),
-        Capability::ChatSend | Capability::ChatDelete | Capability::UserTimeout => actor.allows(P::ServerChatSend),
-        _ => true,
-    });
-    if matches!(&request, ExecutorRequest::Claim { .. } | ExecutorRequest::Report { .. })
-        && !allows(Capability::ChatSend)
+    let allows = |capability| {
+        device.as_ref().is_none_or(|actor| match capability {
+            Capability::InteractionTrigger => actor.allows(P::InteractiveManage),
+            Capability::ChatSend | Capability::ChatDelete | Capability::UserTimeout => {
+                actor.allows(P::ServerChatSend)
+            }
+            _ => true,
+        })
+    };
+    if matches!(
+        &request,
+        ExecutorRequest::Claim { .. } | ExecutorRequest::Report { .. }
+    ) && !allows(Capability::ChatSend)
         && !allows(Capability::InteractionTrigger)
     {
         return Err("forbidden: device cannot send chat".into());
     }
     if let ExecutorRequest::Register { registration } = &request
-        && let Some(capability) = registration.connections.iter()
-            .flat_map(|connection| &connection.capabilities).find(|capability| !allows(**capability))
+        && let Some(capability) = registration
+            .connections
+            .iter()
+            .flat_map(|connection| &connection.capabilities)
+            .find(|capability| !allows(**capability))
     {
         return Err(if *capability == Capability::InteractionTrigger {
             "forbidden: device cannot execute interactions"
         } else {
             "forbidden: device cannot send chat"
-        }.into());
+        }
+        .into());
     }
     if server_provider.is_none() && actor.token.is_empty() {
         match &request {
@@ -216,9 +225,9 @@ async fn call_inner(
                     }
                 } else if server_binding.is_some_and(|binding| {
                     binding.account_id == connection.account_id
-                        || connection.capabilities.iter().any(|capability| matches!(
-                            capability, Capability::ChatRead | Capability::AudienceRead,
-                        ))
+                        || connection.capabilities.iter().any(|capability| {
+                            matches!(capability, Capability::ChatRead | Capability::AudienceRead,)
+                        })
                 }) {
                     return Err("forbidden: this channel is collected by the server".into());
                 }
@@ -246,12 +255,11 @@ async fn call_inner(
                 .unregister(workspace, &actor.id, generation, now)?;
             Ok(json!({"ok":true}))
         }
-        ExecutorRequest::Claim { generation, limit } => Ok(json!(
-            host.client_execution
-                .lock()
-                .unwrap()
-                .claim_allowed(workspace, &actor.id, generation, limit, now, allows)?
-        )),
+        ExecutorRequest::Claim { generation, limit } => {
+            Ok(json!(host.client_execution.lock().unwrap().claim_allowed(
+                workspace, &actor.id, generation, limit, now, allows
+            )?))
+        }
         ExecutorRequest::Report {
             generation,
             receipt,
@@ -263,13 +271,22 @@ async fn call_inner(
             };
             let project_id = &actor.project_id;
             let mut registry = host.client_execution.lock().unwrap();
-            if device.is_some() && registry.instruction(workspace, &receipt.instruction_id, now)
-                .is_some_and(|instruction| !allows(instruction.action.capability()))
+            if device.is_some()
+                && registry
+                    .instruction(workspace, &receipt.instruction_id, now)
+                    .is_some_and(|instruction| !allows(instruction.action.capability()))
             {
-                return Err("forbidden: device no longer has permission for this instruction".into());
+                return Err(
+                    "forbidden: device no longer has permission for this instruction".into(),
+                );
             }
-            registry
-                .report_with(workspace, &actor.id, generation, receipt, now, |instruction, receipt| {
+            registry.report_with(
+                workspace,
+                &actor.id,
+                generation,
+                receipt,
+                now,
+                |instruction, receipt| {
                     if let Some(access) = &access {
                         access.stage_project_event(
                             workspace,
@@ -286,7 +303,8 @@ async fn call_inner(
                         )?;
                     }
                     Ok(())
-                })?;
+                },
+            )?;
             drop(registry);
             host.snapshot(0, 1);
             Ok(json!({"ok":true}))
@@ -308,13 +326,30 @@ async fn call_inner(
                 return Err("forbidden: event capability is not granted".into());
             }
             let effect = match event {
-                ClientEvent::Reward {platform,channel_id,reward_id,redemption_id,occurred_at_ms} => {
-                    if server_provider!=Some(platform.as_str()) || platform!=connection.provider || channel_id!=connection.channel_id ||
-                    ![&reward_id,&redemption_id].iter().all(|v|acheflow_extension_api::integration::valid_id(v,128)) {
+                ClientEvent::Reward {
+                    platform,
+                    channel_id,
+                    reward_id,
+                    redemption_id,
+                    occurred_at_ms,
+                } => {
+                    if server_provider != Some(platform.as_str())
+                        || platform != connection.provider
+                        || channel_id != connection.channel_id
+                        || ![&reward_id, &redemption_id]
+                            .iter()
+                            .all(|v| acheflow_extension_api::integration::valid_id(v, 128))
+                    {
                         return Err("forbidden: invalid reward source".into());
                     }
-                    let payload=json!({"platform":platform,"channel_id":channel_id,"reward_id":reward_id,"redemption_id":redemption_id,"occurred_at_ms":occurred_at_ms});
-                    host.providers.record_event(&connection.provider,&actor.id,&connection_id,&json!({"type":"reward","reward":payload}),now_ms());
+                    let payload = json!({"platform":platform,"channel_id":channel_id,"reward_id":reward_id,"redemption_id":redemption_id,"occurred_at_ms":occurred_at_ms});
+                    host.providers.record_event(
+                        &connection.provider,
+                        &actor.id,
+                        &connection_id,
+                        &json!({"type":"reward","reward":payload}),
+                        now_ms(),
+                    );
                     return Ok(json!({"ok":true}));
                 }
                 ClientEvent::Chat { message } => {
@@ -346,7 +381,13 @@ async fn call_inner(
             let routed = server_provider.map(|_| effect.clone());
             host.publish_inner(workspace, &connection.provider, "", effect, 0, true)?;
             if let Some(effect) = routed {
-                host.providers.record_event(&connection.provider, &actor.id, &connection_id, &effect, now_ms());
+                host.providers.record_event(
+                    &connection.provider,
+                    &actor.id,
+                    &connection_id,
+                    &effect,
+                    now_ms(),
+                );
             }
             Ok(json!({"ok":true}))
         }
@@ -354,25 +395,35 @@ async fn call_inner(
 }
 
 pub(crate) fn chat_senders(executors: &[ExecutorStatus]) -> Vec<ChatSender> {
-    executors.iter().flat_map(|executor| {
-        executor.connections.iter().filter(|connection| {
-            connection.capabilities.contains(&Capability::ChatSend)
-        }).map(|connection| ChatSender {
-            target: acheflow_extension_api::interaction::channel_key(&connection.provider, &connection.channel_id),
-            account_id: connection.account_id.clone(),
-            server_owned: executor.client_id.starts_with("server-"),
-            channel_label: connection.channel_label.as_ref().filter(|label| {
-                !label.chars().any(char::is_control)
-            }).cloned(),
-            server_name: None,
-            sender: ChatSenderRef {
-                client_id: executor.client_id.clone(),
-                generation: executor.generation,
-                connection_id: connection.id.clone(),
-                route: None,
-            },
+    executors
+        .iter()
+        .flat_map(|executor| {
+            executor
+                .connections
+                .iter()
+                .filter(|connection| connection.capabilities.contains(&Capability::ChatSend))
+                .map(|connection| ChatSender {
+                    target: acheflow_extension_api::interaction::channel_key(
+                        &connection.provider,
+                        &connection.channel_id,
+                    ),
+                    account_id: connection.account_id.clone(),
+                    server_owned: executor.client_id.starts_with("server-"),
+                    channel_label: connection
+                        .channel_label
+                        .as_ref()
+                        .filter(|label| !label.chars().any(char::is_control))
+                        .cloned(),
+                    server_name: None,
+                    sender: ChatSenderRef {
+                        client_id: executor.client_id.clone(),
+                        generation: executor.generation,
+                        connection_id: connection.id.clone(),
+                        route: None,
+                    },
+                })
         })
-    }).collect()
+        .collect()
 }
 
 pub fn enqueue_chat(
@@ -386,17 +437,24 @@ pub fn enqueue_chat(
     let now = now_ms();
     let mut registry = host.client_execution.lock().unwrap();
     let executors = registry.connections(&request.workspace_id, now);
-    let mut candidates = executors.iter().flat_map(|executor| {
-        executor.connections.iter().map(move |connection| (executor, connection))
-    }).filter(|(executor, connection)| {
-        connection.provider == channel.extension_id
-            && connection.channel_id == channel.id
-            && connection.capabilities.contains(&Capability::ChatSend)
-            && sender.is_none_or(|sender| {
-                sender.client_id == executor.client_id && sender.generation == executor.generation
-                    && sender.connection_id == connection.id
-            })
-    });
+    let mut candidates = executors
+        .iter()
+        .flat_map(|executor| {
+            executor
+                .connections
+                .iter()
+                .map(move |connection| (executor, connection))
+        })
+        .filter(|(executor, connection)| {
+            connection.provider == channel.extension_id
+                && connection.channel_id == channel.id
+                && connection.capabilities.contains(&Capability::ChatSend)
+                && sender.is_none_or(|sender| {
+                    sender.client_id == executor.client_id
+                        && sender.generation == executor.generation
+                        && sender.connection_id == connection.id
+                })
+        });
     let (executor, connection) = candidates.next().ok_or(if sender.is_some() {
         "unavailable: selected chat sender disconnected or lost permission"
     } else {
@@ -447,9 +505,17 @@ pub fn refresh(
         .map(|owner| {
             let mut registry = host.client_execution.lock().unwrap();
             let workspace = workspace.unwrap();
-            if registry.set_channel_policies(
-                owner, workspace.client_capabilities.clone(), host.workspace_executor_rules(workspace).grants().map(<[_]>::to_vec), now,
-            ).is_err() {
+            if registry
+                .set_channel_policies(
+                    owner,
+                    workspace.client_capabilities.clone(),
+                    host.workspace_executor_rules(workspace)
+                        .grants()
+                        .map(<[_]>::to_vec),
+                    now,
+                )
+                .is_err()
+            {
                 registry.withdraw_workspace(owner, now);
             }
             registry.connections(owner, now)
@@ -493,16 +559,34 @@ pub fn refresh(
         }
         let mut channels = std::collections::BTreeMap::<&str, Vec<&Connection>>::new();
         for connection in connections {
-            channels.entry(&connection.channel_id).or_default().push(connection);
+            channels
+                .entry(&connection.channel_id)
+                .or_default()
+                .push(connection);
         }
         for (channel_id, connections) in channels {
-            let primary = connections.iter().copied().max_by_key(|connection| {
-                (connection.capabilities.contains(&Capability::ChatRead), connection.stream_id.is_some())
-            }).expect("channel has at least one connection");
-            let capabilities = [(Capability::ChatRead, "chat.read"), (Capability::ChatSend, "chat.send")]
-                .into_iter().filter(|(capability, _)| connections.iter().any(|connection| {
-                    connection.capabilities.contains(capability)
-                })).map(|(_, label)| label.into()).collect();
+            let primary = connections
+                .iter()
+                .copied()
+                .max_by_key(|connection| {
+                    (
+                        connection.capabilities.contains(&Capability::ChatRead),
+                        connection.stream_id.is_some(),
+                    )
+                })
+                .expect("channel has at least one connection");
+            let capabilities = [
+                (Capability::ChatRead, "chat.read"),
+                (Capability::ChatSend, "chat.send"),
+            ]
+            .into_iter()
+            .filter(|(capability, _)| {
+                connections
+                    .iter()
+                    .any(|connection| connection.capabilities.contains(capability))
+            })
+            .map(|(_, label)| label.into())
+            .collect();
             let _ = state.integrations.register_channel(
                 id,
                 Channel {
@@ -510,7 +594,10 @@ pub fn refresh(
                     player_url: primary.player_url.clone(),
                     id: channel_id.into(),
                     extension_id: id.clone(),
-                    label: primary.channel_label.clone().unwrap_or_else(|| format!("{id} channel")),
+                    label: primary
+                        .channel_label
+                        .clone()
+                        .unwrap_or_else(|| format!("{id} channel")),
                     capabilities,
                     constraints: Default::default(),
                 },

@@ -126,7 +126,10 @@ impl ControlHost {
         }
         self.snapshot(0, 1);
         let workspace = self.runtime.workspace.read().unwrap();
-        if !workspace.as_ref().is_some_and(|workspace| workspace.id == workspace_id) {
+        if !workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.id == workspace_id)
+        {
             return false;
         }
         let mut services = self.services.lock().unwrap();
@@ -136,13 +139,24 @@ impl ControlHost {
         for record in records {
             match &record.event {
                 SharedChatEvent::Message { message } => {
-                    let _ = services.interaction.mirror_message(message, epoch, record.cursor);
+                    let _ = services
+                        .interaction
+                        .mirror_message(message, epoch, record.cursor);
                 }
                 SharedChatEvent::Delete { message_id } => {
-                    services.interaction.delete(&record.provider, &record.channel_id, Some(message_id));
+                    services.interaction.delete(
+                        &record.provider,
+                        &record.channel_id,
+                        Some(message_id),
+                    );
                 }
                 SharedChatEvent::Clear {} => {
-                    services.interaction.mirror_clear(&record.provider, &record.channel_id, epoch, record.cursor);
+                    services.interaction.mirror_clear(
+                        &record.provider,
+                        &record.channel_id,
+                        epoch,
+                        record.cursor,
+                    );
                 }
             }
         }
@@ -344,7 +358,8 @@ impl ControlHost {
                 })
                 .unwrap_or_default(),
             workspace_command_routing: owner.as_deref().is_some_and(|workspace| {
-                self.access().is_some_and(|access| access.workspace_command_routing(workspace))
+                self.access()
+                    .is_some_and(|access| access.workspace_command_routing(workspace))
             }),
             extension_settings: workspace
                 .as_ref()
@@ -468,7 +483,9 @@ impl ControlHost {
         let _control = if matches!(
             effect["type"].as_str(),
             Some("chat" | "interaction" | "poll" | "source")
-        ) || (effect["type"] == "donation" && effect.get("source_revision").is_some()) {
+        ) || (effect["type"] == "donation"
+            && effect.get("source_revision").is_some())
+        {
             Some(self.runtime.control.lock().await)
         } else {
             None
@@ -693,7 +710,8 @@ impl ControlHost {
             Some("poll") => {
                 let update = serde_json::from_value(effect["update"].clone())
                     .map_err(|_| "invalid poll update")?;
-                let event = crate::integration_host::poll_history(&mut state, origin, update, now_ms())?;
+                let event =
+                    crate::integration_host::poll_history(&mut state, origin, update, now_ms())?;
                 drop(state);
                 if let Some(event) = event {
                     self.record_project_event(owner, &project_id, origin, event);
@@ -703,7 +721,9 @@ impl ControlHost {
                 if client_authorized {
                     return Err("forbidden: donation corrections require server logic".into());
                 }
-                let source_revision = effect["source_revision"].as_u64().filter(|revision| *revision > 0)
+                let source_revision = effect["source_revision"]
+                    .as_u64()
+                    .filter(|revision| *revision > 0)
                     .ok_or("invalid_argument: donation source revision")?;
                 let donation = serde_json::from_value(effect["donation"].clone())
                     .map_err(|_| "invalid donation")?;
@@ -741,13 +761,16 @@ impl ControlHost {
                 if !changed {
                     return Ok(());
                 }
-                let interaction = if effect["type"] == "interaction" && effect["action"] == "trigger" {
-                    effect["id"].as_str().zip(effect["event_id"].as_str()).map(
-                        |(local_id, event_id)| (event_id.to_owned(), format!("{origin}:{local_id}")),
-                    )
-                } else {
-                    None
-                };
+                let interaction =
+                    if effect["type"] == "interaction" && effect["action"] == "trigger" {
+                        effect["id"].as_str().zip(effect["event_id"].as_str()).map(
+                            |(local_id, event_id)| {
+                                (event_id.to_owned(), format!("{origin}:{local_id}"))
+                            },
+                        )
+                    } else {
+                        None
+                    };
                 if let Some((event_id, interaction_id)) = &interaction {
                     self.record_project_event(
                         owner,
@@ -759,7 +782,9 @@ impl ControlHost {
                         },
                     );
                 }
-                let result = action.as_ref().map_or(Ok(()), |action| self.apply_rotation(owner, action));
+                let result = action
+                    .as_ref()
+                    .map_or(Ok(()), |action| self.apply_rotation(owner, action));
                 if let Some((event_id, interaction_id)) = interaction {
                     self.record_project_event(
                         owner,

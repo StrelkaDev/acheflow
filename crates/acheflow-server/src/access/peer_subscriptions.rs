@@ -42,7 +42,9 @@ fn page(
     token: &str,
     mut subscription: PeerSubscription,
 ) -> Result<PeerSubscriptionPage, Error> {
-    access.registry.authorize_peer_project(token, &subscription.workspace_id)?;
+    access
+        .registry
+        .authorize_peer_project(token, &subscription.workspace_id)?;
     if subscription.version != PROTOCOL_VERSION {
         return Err(Error(426, "Unsupported server message protocol version."));
     }

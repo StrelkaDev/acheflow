@@ -17,8 +17,8 @@ use std::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
-mod reactor;
 mod chat_assignment;
+mod reactor;
 #[derive(Clone, PartialEq)]
 struct Spec {
     workspace: String,
@@ -361,7 +361,13 @@ impl Manager {
                 self.mark(&provider, &actor, "not_authorized", 0);
                 continue;
             }
-            retire_external(host, &workspace.id, &provider, &spec.binding.channel_id, &spec.binding.account_id);
+            retire_external(
+                host,
+                &workspace.id,
+                &provider,
+                &spec.binding.channel_id,
+                &spec.binding.account_id,
+            );
             let Some(server) = self.server.lock().unwrap().clone() else {
                 self.mark(&provider, &actor, "needs_authorization", 0);
                 continue;
@@ -401,19 +407,24 @@ fn withdraw(host: &ControlHost, workspace: &str, actor: &str) {
         let _ = registry.unregister(workspace, actor, status.generation, now);
     }
 }
-fn retire_external(host: &ControlHost, workspace: &str, provider: &str, channel: &str, account: &str) {
+fn retire_external(
+    host: &ControlHost,
+    workspace: &str,
+    provider: &str,
+    channel: &str,
+    account: &str,
+) {
     let mut registry = host.client_execution.lock().unwrap();
     let now = crate::control::now_ms();
     for status in registry.connections(workspace, now) {
-        if status
-            .connections
-            .iter()
-            .any(|c| c.provider == provider && c.channel_id == channel && (
-                c.account_id == account || c.capabilities.iter().any(|capability| matches!(
-                    capability, Capability::ChatRead | Capability::AudienceRead,
-                ))
-            ))
-        {
+        if status.connections.iter().any(|c| {
+            c.provider == provider
+                && c.channel_id == channel
+                && (c.account_id == account
+                    || c.capabilities.iter().any(|capability| {
+                        matches!(capability, Capability::ChatRead | Capability::AudienceRead,)
+                    }))
+        }) {
             let _ = registry.unregister(workspace, &status.client_id, status.generation, now);
         }
     }
@@ -489,7 +500,9 @@ async fn worker(
             mark("needs_authorization", generation);
             return;
         }
-        let Some(current_host) = host.upgrade() else { return };
+        let Some(current_host) = host.upgrade() else {
+            return;
+        };
         if let Some(root) = current_host.runtime.execution_directory()
             && runtime.enable_execution_journal(root, &server).is_err()
         {

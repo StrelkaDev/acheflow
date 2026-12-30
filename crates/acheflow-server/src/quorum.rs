@@ -17,12 +17,12 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::{Mutex, Semaphore};
 
-mod snapshot;
 mod directory;
 pub mod relay;
 pub mod replication;
-pub use snapshot::{ReplicatedState, StateMachine};
+mod snapshot;
 pub(crate) use snapshot::MAX_CHECKPOINT_BYTES;
+pub use snapshot::{ReplicatedState, StateMachine};
 
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_metadata_v1");
 const ENTRIES: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_entries_v1");

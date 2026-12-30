@@ -1,4 +1,3 @@
-use acheflow_media_api::{server_workspace::ProjectId, workspace::Workspace};
 use super::*;
 use crate::access::denied;
 use acheflow_extension_api::{client_execution::Capability, integration::valid_id};
@@ -7,6 +6,7 @@ use acheflow_media_api::project_events::{
     RunTransition, TEAM_CHAT_TEXT_LIMIT,
 };
 use acheflow_media_api::server_membership::ServerRoster;
+use acheflow_media_api::{server_workspace::ProjectId, workspace::Workspace};
 use std::{collections::VecDeque, fs};
 
 const BATCH_LIMIT: usize = acheflow_media_api::peer_messages::MAX_MESSAGES;
@@ -43,14 +43,22 @@ impl Key {
                 donation.channel_id.clone(),
                 donation.id.clone(),
             ),
-            ProjectEvent::DonationCorrection { donation, source_revision } => Self::DonationCorrection(
+            ProjectEvent::DonationCorrection {
+                donation,
+                source_revision,
+            } => Self::DonationCorrection(
                 input.source.clone(),
                 donation.channel_id.clone(),
                 donation.id.clone(),
                 *source_revision,
             ),
-            ProjectEvent::Interaction { event_id, outcome, .. } => {
-                let key = if matches!(outcome, acheflow_media_api::project_events::InteractionOutcome::Unknown) {
+            ProjectEvent::Interaction {
+                event_id, outcome, ..
+            } => {
+                let key = if matches!(
+                    outcome,
+                    acheflow_media_api::project_events::InteractionOutcome::Unknown
+                ) {
                     format!("{event_id}:unknown")
                 } else {
                     event_id.clone()
@@ -63,12 +71,12 @@ impl Key {
             ProjectEvent::ClientExecution { event_id, .. } => {
                 Self::ClientExecution(server.into(), event_id.clone())
             }
-            ProjectEvent::LiveFormat { run_id, transition, .. } => {
-                Self::LiveFormat(server.into(), run_id.clone(), *transition)
-            }
-            ProjectEvent::RelayRoute { run_id, transition, .. } => {
-                Self::RelayRoute(server.into(), run_id.clone(), *transition)
-            }
+            ProjectEvent::LiveFormat {
+                run_id, transition, ..
+            } => Self::LiveFormat(server.into(), run_id.clone(), *transition),
+            ProjectEvent::RelayRoute {
+                run_id, transition, ..
+            } => Self::RelayRoute(server.into(), run_id.clone(), *transition),
             ProjectEvent::Poll { update } => {
                 Self::Poll(input.source.clone(), update.event_id.clone())
             }
@@ -349,7 +357,10 @@ impl Store {
             input,
         });
         if next.staged.len() > STAGED_LIMIT
-            || serde_json::to_vec(&next.staged).map_err(|_| storage_error())?.len() > STAGED_BYTES
+            || serde_json::to_vec(&next.staged)
+                .map_err(|_| storage_error())?
+                .len()
+                > STAGED_BYTES
         {
             return Err(Error(503, "Project observation queue is full."));
         }
@@ -543,7 +554,10 @@ pub(in crate::access) fn validate_input(input: &EventInput) -> Result<()> {
         ProjectEvent::Donation { donation } => {
             acheflow_control::integrations::validate_donation(donation).map_err(|_| invalid())?;
         }
-        ProjectEvent::DonationCorrection { donation, source_revision } => {
+        ProjectEvent::DonationCorrection {
+            donation,
+            source_revision,
+        } => {
             if *source_revision == 0 {
                 return Err(invalid());
             }
@@ -562,9 +576,17 @@ pub(in crate::access) fn validate_input(input: &EventInput) -> Result<()> {
                 return Err(invalid());
             }
         }
-        ProjectEvent::ClientExecution { event_id, action, .. } => {
+        ProjectEvent::ClientExecution {
+            event_id, action, ..
+        } => {
             if !valid_id(event_id, 256)
-                || !matches!(action, Capability::ChatSend | Capability::ChatDelete | Capability::UserTimeout | Capability::InteractionTrigger)
+                || !matches!(
+                    action,
+                    Capability::ChatSend
+                        | Capability::ChatDelete
+                        | Capability::UserTimeout
+                        | Capability::InteractionTrigger
+                )
             {
                 return Err(invalid());
             }
@@ -626,7 +648,9 @@ impl Registry {
             .server_membership
             .anchor_roster(&inner.disk.server_id)
             .ok_or_else(unavailable)?;
-        inner.project_events.stage(workspace, roster.network_id(), input)
+        inner
+            .project_events
+            .stage(workspace, roster.network_id(), input)
     }
 
     pub(in crate::access) fn staged_project_events(

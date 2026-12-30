@@ -38,7 +38,10 @@ fn status(state: &str, error: Option<&str>, account: &str) -> Value {
 }
 impl Twitch {
     fn channel(&self) -> &str {
-        self.action_channel.as_deref().or(self.monitored_channel.as_deref()).unwrap_or(&self.user)
+        self.action_channel
+            .as_deref()
+            .or(self.monitored_channel.as_deref())
+            .unwrap_or(&self.user)
     }
 
     fn panel(&self) -> Value {
@@ -134,13 +137,18 @@ impl Twitch {
         let mut out = vec![];
         match input["type"].as_str().unwrap_or_default() {
             "start" => {
-                self.monitored_channel = input["channel_id"].as_str()
+                self.monitored_channel = input["channel_id"]
+                    .as_str()
                     .filter(|channel| input["execution_host"] == "server" && !channel.is_empty())
                     .map(str::to_owned);
                 if self.monitored_channel.as_ref().is_some_and(|channel| {
                     channel.len() > 128 || !channel.bytes().all(|byte| byte.is_ascii_digit())
                 }) {
-                    return vec![status("failed", Some("Enter the numeric Twitch channel ID."), "")];
+                    return vec![status(
+                        "failed",
+                        Some("Enter the numeric Twitch channel ID."),
+                        "",
+                    )];
                 }
                 self.expires = input["storage"]["expires"].as_u64().unwrap_or(0);
                 if input["secrets"]
@@ -243,7 +251,11 @@ impl Twitch {
                     let was_authed = self.authed;
                     self.authed = true;
                     let channel = self.channel();
-                    let label = if channel == self.user { &self.login } else { channel };
+                    let label = if channel == self.user {
+                        &self.login
+                    } else {
+                        channel
+                    };
                     out.push(json!({"type":"channel","channel":{"id":channel,"label":format!("Twitch / {}",label),"capabilities":([read_chat.then_some("chat.read"),read_audience.then_some("audience.read"),send_chat.then_some("chat.send"),
                         (self.action_channel.is_some() && moderation::enabled(&input, "chat.delete")).then_some("chat.delete"),
                         (self.action_channel.is_some() && moderation::enabled(&input, "user.timeout")).then_some("user.timeout"),(manage_polls && channel == self.user).then_some("poll.create")].into_iter().flatten().collect::<Vec<_>>()),"constraints":{"chat.max_chars":500,"poll.max_options":5,"poll.min_duration_seconds":15,"poll.max_duration_seconds":1800,"poll.max_question_chars":45,"poll.max_option_chars":25}}}));
@@ -380,19 +392,31 @@ impl Twitch {
                 let name = input["name"].as_str().unwrap_or_default();
                 let channel = input["channel_id"].as_str().unwrap_or_default();
                 if matches!(name, "chat.delete" | "user.timeout") {
-                    if !self.authed || self.action_channel.as_deref() != Some(channel) || self.pending.len() >= 128 {
+                    if !self.authed
+                        || self.action_channel.as_deref() != Some(channel)
+                        || self.pending.len() >= 128
+                    {
                         return out;
                     }
-                    let Some(action) = moderation::parse(&input, channel) else { return out };
-                    let id = format!("moderate:{}", input["request_id"].as_str().unwrap_or_default());
+                    let Some(action) = moderation::parse(&input, channel) else {
+                        return out;
+                    };
+                    let id = format!(
+                        "moderate:{}",
+                        input["request_id"].as_str().unwrap_or_default()
+                    );
                     let mut query = json!({"broadcaster_id":channel, "moderator_id":self.user});
                     let mut effect = match action {
                         Moderation::Delete(message) => {
                             query["message_id"] = json!(message);
                             self.http(&id, "DELETE", "moderation/chat", Value::Null)
                         }
-                        Moderation::Timeout(user, duration) => self.http(&id, "POST", "moderation/bans",
-                            json!({"data":{"user_id":user, "duration":duration}})),
+                        Moderation::Timeout(user, duration) => self.http(
+                            &id,
+                            "POST",
+                            "moderation/bans",
+                            json!({"data":{"user_id":user, "duration":duration}}),
+                        ),
                     };
                     effect["query"] = query;
                     self.pending.insert(id, json!({"kind":"moderation","name":name,"request_id":input["request_id"],"channel_id":channel,"user_id":input["user_id"]}));

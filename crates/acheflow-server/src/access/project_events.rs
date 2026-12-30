@@ -193,8 +193,16 @@ async fn read_device_page(
                 Some(_) => return Err(unavailable()),
                 None => load(access.clone(), None, query.clone()).await?,
             }
-    };
-    if !access.host.runtime.workspace.read().unwrap().as_ref().is_some_and(|active| query.matches(active)) {
+        };
+    if !access
+        .host
+        .runtime
+        .workspace
+        .read()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|active| query.matches(active))
+    {
         return Err(Error(409, "Project is not active on this server."));
     }
     if !grant.current().is_some_and(allowed) {
@@ -406,9 +414,13 @@ pub(super) async fn flush(access: &Arc<Access>) {
         .is_ok()
     } else {
         match access.registry.upstream() {
-            Some(upstream) if !upstream.revoked && upstream.roster.as_ref().is_some_and(|current| {
-                current.network_id() == network && current.coordinator_id == roster.coordinator_id
-            }) => {
+            Some(upstream)
+                if !upstream.revoked
+                    && upstream.roster.as_ref().is_some_and(|current| {
+                        current.network_id() == network
+                            && current.coordinator_id == roster.coordinator_id
+                    }) =>
+            {
                 let Ok(messages) = tickets
                     .iter()
                     .cloned()
@@ -429,10 +441,11 @@ pub(super) async fn flush(access: &Arc<Access>) {
                         .events
                         .into_iter()
                         .filter(|input| {
-                            !requires_explicit_topic(&input.event) && !matches!(
-                                input.event,
-                                ProjectEvent::Poll { .. } | ProjectEvent::TeamChat { .. }
-                            )
+                            !requires_explicit_topic(&input.event)
+                                && !matches!(
+                                    input.event,
+                                    ProjectEvent::Poll { .. } | ProjectEvent::TeamChat { .. }
+                                )
                         })
                         .collect(),
                 };

@@ -1,7 +1,7 @@
 //! Authenticated encryption for one bounded quorum replication frame.
 pub use crate::access::quorum_relay::ReceivedFrame;
 
-use super::relay::{MESSAGE_TTL_MS, Poll, Signed, QuorumGroup};
+use super::relay::{MESSAGE_TTL_MS, Poll, QuorumGroup, Signed};
 use acheflow_media_api::server_membership::DirectoryAttestation;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -64,17 +64,22 @@ pub(crate) fn signing_bytes(
 
 impl Header {
     pub(crate) fn route_allowed(
-        &self, is_voter: impl Fn(&str) -> bool, is_learner: impl Fn(&str) -> bool,
+        &self,
+        is_voter: impl Fn(&str) -> bool,
+        is_learner: impl Fn(&str) -> bool,
     ) -> bool {
         let sender = &self.sender_id;
         let recipient = &self.recipient_id;
         match self.kind {
-            ReplicationKind::AppendEntries | ReplicationKind::SnapshotChunk =>
-                is_voter(sender) && (is_voter(recipient) || is_learner(recipient)),
-            ReplicationKind::AppendReply | ReplicationKind::SnapshotReply =>
-                (is_voter(sender) || is_learner(sender)) && is_voter(recipient),
-            ReplicationKind::TransferLeader | ReplicationKind::TransferLeaderReply =>
-                self.group.workspace_raft() && is_voter(sender) && is_voter(recipient),
+            ReplicationKind::AppendEntries | ReplicationKind::SnapshotChunk => {
+                is_voter(sender) && (is_voter(recipient) || is_learner(recipient))
+            }
+            ReplicationKind::AppendReply | ReplicationKind::SnapshotReply => {
+                (is_voter(sender) || is_learner(sender)) && is_voter(recipient)
+            }
+            ReplicationKind::TransferLeader | ReplicationKind::TransferLeaderReply => {
+                self.group.workspace_raft() && is_voter(sender) && is_voter(recipient)
+            }
         }
     }
 

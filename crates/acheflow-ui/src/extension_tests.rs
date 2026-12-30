@@ -70,7 +70,7 @@ fn settle(doc: &mut DioxusDocument) {
 fn toggle(doc: &mut DioxusDocument) {
     toggle_selected(doc, "[role='tabpanel']:not([hidden]) button[role='switch']");
 }
-fn toggle_selected(doc: &mut DioxusDocument, selector:&str) {
+fn toggle_selected(doc: &mut DioxusDocument, selector: &str) {
     let id = doc
         .inner
         .borrow()
@@ -764,7 +764,10 @@ async fn client_installations_are_editable_offline_and_never_mutate_server_setti
     let mut client = harness.client.get().unwrap();
     assert!(exists(&doc, ".client-integration"));
     assert!(client.state.read().is_none());
-    toggle_selected(&mut doc, "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']");
+    toggle_selected(
+        &mut doc,
+        "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']",
+    );
     let catalog = acheflow_client::catalog::ClientCatalog::bundled();
     let id = "twitch";
     assert!(client.project.read().client_extensions[id].enabled);
@@ -817,7 +820,10 @@ async fn local_guest_panel_keeps_manual_tokens_out_of_workspace_and_server_paylo
     );
     doc.initial_build();
     settle(&mut doc);
-    toggle_selected(&mut doc, "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']");
+    toggle_selected(
+        &mut doc,
+        "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']",
+    );
     open_client_settings(&mut doc, "twitch");
     assert!(!exists(
         &doc,
@@ -977,7 +983,10 @@ async fn extension_scope_tabs_keep_drafts_separate_and_follow_keyboard_focus() {
     assert!(exists(&doc, "#extensions-tab-client[aria-selected='true']"));
     assert!(exists(&doc, "#extensions-panel-client:not([hidden])"));
     assert!(exists(&doc, "#extensions-panel-server[hidden]"));
-    toggle_selected(&mut doc, "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']");
+    toggle_selected(
+        &mut doc,
+        "#extensions-panel-client:not([hidden]) button[aria-controls='client-extension-twitch']",
+    );
     let catalog = acheflow_client::catalog::ClientCatalog::bundled();
     let local = "twitch";
     open_application_credentials(&mut doc, local);
@@ -1236,9 +1245,14 @@ async fn client_sender_has_no_collection_toggles_and_setup_fits_narrow_viewports
         settle(&mut doc);
         {
             let document = doc.inner.borrow();
-            let buttons = document.query_selector_all("#client-extension-youtube .extension-functions button").unwrap();
+            let buttons = document
+                .query_selector_all("#client-extension-youtube .extension-functions button")
+                .unwrap();
             assert_eq!(buttons.len(), 2);
-            for (id, label) in buttons.into_iter().zip(["Delete chat messages", "Timeout chat users"]) {
+            for (id, label) in buttons
+                .into_iter()
+                .zip(["Delete chat messages", "Timeout chat users"])
+            {
                 let button = document.get_node(id).unwrap().outer_html();
                 assert!(button.contains(crate::localization::tr(label)));
                 assert!(button.contains("aria-checked=\"false\""));
@@ -1524,13 +1538,19 @@ async fn cue_card_is_off_by_default_and_requires_session_consent() {
     );
     doc.initial_build();
     settle(&mut doc);
-    let switch="button[aria-controls='client-extension-cue']";
-    assert!(!exists(&doc,"#client-extension-cue"));
-    toggle_selected(&mut doc,switch);
-    assert!(!exists(&doc,"#client-extension-cue .local-extension-action"));
-    open_client_settings(&mut doc,"cue");
-    assert!(exists(&doc,"#client-extension-cue .local-extension-action"));
-    assert!(!exists(&doc,"#client-extension-cue .client-authorization"));
-    toggle_selected(&mut doc,switch);
-    assert!(!exists(&doc,"#client-extension-cue"));
+    let switch = "button[aria-controls='client-extension-cue']";
+    assert!(!exists(&doc, "#client-extension-cue"));
+    toggle_selected(&mut doc, switch);
+    assert!(!exists(
+        &doc,
+        "#client-extension-cue .local-extension-action"
+    ));
+    open_client_settings(&mut doc, "cue");
+    assert!(exists(
+        &doc,
+        "#client-extension-cue .local-extension-action"
+    ));
+    assert!(!exists(&doc, "#client-extension-cue .client-authorization"));
+    toggle_selected(&mut doc, switch);
+    assert!(!exists(&doc, "#client-extension-cue"));
 }

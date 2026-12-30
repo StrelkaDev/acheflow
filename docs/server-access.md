@@ -185,8 +185,9 @@ pages restore it after reload. Static clients on a different explicitly allowed
 UI origin keep a Bearer token in memory and need a new invitation after reload.
 No token is put in a URL, workspace export, localStorage or IndexedDB. macOS native
 sessions use one separate OS-vault container with endpoint-scoped entries, inaccessible
-through provider workspace storage; native platforms
-without a vault adapter retain device tokens in memory only.
+through provider workspace storage. Linux and Windows retain device tokens
+in memory only, even when [provider credentials](extension-authorization.md#storage-and-lifetime)
+persist across restarts.
 Native device-session reads and writes run off the UI executor so an OS-vault
 permission prompt does not block the studio interface.
 
@@ -548,14 +549,20 @@ holds membership, anchor addresses, workspace voter lists and peer credential
 verifiers. The coordinator retains its pending invitations, device credentials
 and transport signing key locally. A network revocation removes the peer from the
 next replica. Removing a server's anchor designation clears its local replica.
-The current coordinator still manages the directory and issues credentials.
+In the original configuration the coordinator manages the directory and
+issues credentials. Directory voters are separate from workspace voters.
+After legacy writes are sealed, recovery requires a matching checkpoint,
+a ready anchor and a certificate from a majority of directory voters.
+A verified replica alone cannot authorize writes. A certified leader can
+commit membership changes. Losing the issuer before sealing remains a
+[recovery gap](roadmap.md#multi-server-operation).
 The directory keeps a stable network ID separate from the coordinator's
 server identity. Existing directories retain their original network ID.
 Transport credentials and outgoing journal deliveries use that ID across
 restarts. An unexpected coordinator or network identity in a roster refresh
 is rejected. Members pin the directory signing key and verify later snapshots.
 
-Each server also has a signing key for future quorum traffic. During discovery,
+Each server also has a signing key for quorum traffic. During discovery,
 the coordinator verifies possession and includes the public key in the signed
 directory. A restart or planned transfer preserves the keys. Removing a
 server removes its key from the next roster. Members retain their last verified

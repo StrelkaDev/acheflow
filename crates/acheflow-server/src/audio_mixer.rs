@@ -331,14 +331,18 @@ struct Subscription {
     playout: Playout,
 }
 
+pub(crate) struct MixClock {
+    pub epoch: std::time::Instant,
+    pub sync: Arc<FormatSync>,
+}
+
 pub(crate) async fn run(
-    epoch: std::time::Instant,
+    MixClock { epoch, sync }: MixClock,
     source: crate::compositor::RenderSource,
     orientation: Orientation,
     destinations: Vec<Destination>,
     status: Arc<Mutex<Vec<AudioBusStatus>>>,
     monitors: Arc<crate::audio_monitor::BusMonitors>,
-    sync: Arc<FormatSync>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
     use crate::audio_meter::PeakHold;

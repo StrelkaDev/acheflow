@@ -269,7 +269,9 @@ where
 {
     let checkpoint = parse::<C, S>(bytes, identity)?;
     if &checkpoint.meta != meta {
-        return Err(invalid("Raft snapshot metadata does not match its contents"));
+        return Err(invalid(
+            "Raft snapshot metadata does not match its contents",
+        ));
     }
     Ok(checkpoint)
 }

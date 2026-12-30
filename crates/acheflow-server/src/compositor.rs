@@ -397,7 +397,7 @@ pub async fn start(
     capabilities: &MediaCapabilities,
     preview_only: bool,
 ) -> Result<RunningFormat, String> {
-    start_with_source(runtime,orientation,capabilities,preview_only,None).await
+    start_with_source(runtime, orientation, capabilities, preview_only, None).await
 }
 
 pub(crate) async fn start_with_source(
@@ -407,9 +407,11 @@ pub(crate) async fn start_with_source(
     preview_only: bool,
     pinned: Option<Arc<PinnedProject>>,
 ) -> Result<RunningFormat, String> {
-    let source = RenderSource { runtime: runtime.clone(), pinned: pinned.clone() };
-    let workspace = source.workspace()
-        .ok_or("No workspace configured")?;
+    let source = RenderSource {
+        runtime: runtime.clone(),
+        pinned: pinned.clone(),
+    };
+    let workspace = source.workspace().ok_or("No workspace configured")?;
     let stream = workspace.stream(orientation).clone();
     let cancel = runtime.shutdown.child_token();
     let reservation = crate::media_capacity::Demand::render(&stream.base, stream.fps).reserve()?;
@@ -487,7 +489,13 @@ pub(crate) async fn start_with_source(
                     },
                 );
                 frame.epoch_ms = visual_epoch_ms;
-                if let Some(services) = video_source.runtime.visual_services.read().unwrap().as_ref() {
+                if let Some(services) = video_source
+                    .runtime
+                    .visual_services
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                {
                     frame.source_documents = services.lock().unwrap().visual_documents(
                         &workspace,
                         visual_epoch_ms.saturating_add((frame.time * 1000.) as u64),
@@ -648,13 +656,15 @@ pub(crate) async fn start_with_source(
         return Err(error);
     }
     running.tasks.push(tokio::spawn(crate::audio_mixer::run(
-        started,
+        crate::audio_mixer::MixClock {
+            epoch: started,
+            sync,
+        },
         source,
         orientation,
         destinations,
         audio_buses,
         running.bus_monitors.clone(),
-        sync,
         running.cancel.clone(),
     )));
     Ok(running)

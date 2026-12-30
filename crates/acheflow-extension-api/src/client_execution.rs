@@ -220,9 +220,10 @@ pub enum ClientEvent {
 impl ClientEvent {
     pub fn capability(&self) -> Capability {
         match self {
-            Self::Reward { .. } | Self::Chat { .. } | Self::Delete { .. } | Self::ClearChat { .. } => {
-                Capability::ChatRead
-            }
+            Self::Reward { .. }
+            | Self::Chat { .. }
+            | Self::Delete { .. }
+            | Self::ClearChat { .. } => Capability::ChatRead,
             Self::Audience { .. } => Capability::AudienceRead,
         }
     }

@@ -150,9 +150,10 @@ allow that exact origin. Browser and native catalogs are separate.
 
 Set an explicit server listener for remote access, such as `--listen 0.0.0.0`;
 use `--rtmp-listen 0.0.0.0` only when remote publishers need it. Connect the native
-workspace to the server's actual HTTP(S) endpoint in Network / Servers.
-The media/control HTTP API has no user-login system: provide a trusted network or
-an authenticated proxy rather than exposing it directly. Configure TLS as needed.
+workspace to the server's trusted HTTPS endpoint in **Network → Servers**.
+Use a [device link or participant invitation](server-access.md) from the owner.
+The server checks the paired device's permissions for each Studio operation.
+Native pairing accepts plain HTTP only on loopback.
 A browser on another origin also needs `ACHEFLOW_UI_ORIGINS` with its exact origin;
 an HTTPS browser page requires an HTTPS server to avoid mixed-content blocking.
 MCP has a separate authenticated loopback listener; media CORS does not grant MCP access.

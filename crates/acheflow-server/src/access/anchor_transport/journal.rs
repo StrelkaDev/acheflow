@@ -1,9 +1,7 @@
 use super::*;
 use crate::access::registry::project_events::{DeliveryReceipt, PendingDelivery};
 use acheflow_extension_api::integration::valid_id;
-use acheflow_media_api::peer_messages::{
-    ANCHOR_PROJECT_EVENTS, ANCHOR_TEAM_CHAT, project_topic,
-};
+use acheflow_media_api::peer_messages::{ANCHOR_PROJECT_EVENTS, ANCHOR_TEAM_CHAT, project_topic};
 use acheflow_media_api::project_events::{EventInput, EventKind, ProjectEvent};
 use futures_util::{StreamExt, stream};
 use std::sync::atomic::Ordering;
@@ -95,7 +93,9 @@ pub(in crate::access) async fn queue_observations(
             let recipients = match recipients_by_topic.entry(topics) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let peers = access.registry.anchor_delivery_peers(&workspace, entry.key())?;
+                    let peers = access
+                        .registry
+                        .anchor_delivery_peers(&workspace, entry.key())?;
                     entry.insert(peers)
                 }
             };

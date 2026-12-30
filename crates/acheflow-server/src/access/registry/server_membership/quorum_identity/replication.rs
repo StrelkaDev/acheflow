@@ -65,8 +65,7 @@ impl ReplicationPeer for Access {
             .lock()
             .map_err(|_| to_io(unavailable()))?;
         let disk = &disk.disk;
-        let context =
-            keys(disk, header, &header.recipient_id, &header.sender_id).map_err(to_io)?;
+        let context = keys(disk, header, &header.recipient_id, &header.sender_id).map_err(to_io)?;
         let signed = signing_bytes(header, &frame.nonce, &frame.tag, &frame.ciphertext)?;
         directory_authority::verify_message(&context.remote_signing, &frame.proof, &signed)
             .map_err(|_| to_io(invalid()))?;
@@ -87,8 +86,9 @@ impl Access {
     fn replication_workspace(
         &self,
         group: &QuorumGroup,
-    ) -> io::Result<Option<std::sync::RwLockReadGuard<'_, Option<acheflow_media_api::workspace::Workspace>>>>
-    {
+    ) -> io::Result<
+        Option<std::sync::RwLockReadGuard<'_, Option<acheflow_media_api::workspace::Workspace>>>,
+    > {
         let Some(workspace_id) = group.workspace_id.as_deref() else {
             return Ok(None);
         };

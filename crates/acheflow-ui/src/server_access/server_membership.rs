@@ -580,10 +580,8 @@ fn MembershipControls(
                             ActionButton {class:"access-text-button", onclick:move |_| {
                                 let code = invitation.peek().clone();
                                 spawn(async move {
-                                    if let Some(code) = code {
-                                        if !client.copy_text(code).await {
-                                            show_code.set(true);
-                                        }
+                                    if let Some(code) = code && !client.copy_text(code).await {
+                                        show_code.set(true);
                                     }
                                 });
                             }, {tr("Copy invitation")}}

@@ -195,7 +195,12 @@ pub(crate) fn validate_actions(actions: Option<&[String]>) -> Result<(), String>
     if actions.iter().any(|action| {
         !matches!(
             action.as_str(),
-            "chat.send" | "chat.delete" | "user.timeout" | "poll.create" | "poll.close" | "interaction.trigger"
+            "chat.send"
+                | "chat.delete"
+                | "user.timeout"
+                | "poll.create"
+                | "poll.close"
+                | "interaction.trigger"
         )
     }) {
         return Err("invalid supported action declaration".into());

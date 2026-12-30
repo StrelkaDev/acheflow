@@ -149,16 +149,15 @@ impl MembershipCommand {
                 if member != &roster.coordinator_id && !view.contains(roster, member) {
                     return Err(Error(404, "Server member was not found."));
                 }
-                if let Some(endpoint) = endpoint {
-                    if crate::access::registry::server_membership::normalize_anchor(endpoint)?
+                if let Some(endpoint) = endpoint
+                    && (crate::access::registry::server_membership::normalize_anchor(endpoint)?
                         != *endpoint
-                        || QuorumNode::from_roster(roster, member).is_none()
-                    {
-                        return Err(Error(
-                            409,
-                            "Register quorum keys before enabling an anchor.",
-                        ));
-                    }
+                        || QuorumNode::from_roster(roster, member).is_none())
+                {
+                    return Err(Error(
+                        409,
+                        "Register quorum keys before enabling an anchor.",
+                    ));
                 }
                 view.anchors.insert(member.clone(), endpoint.clone());
             }
@@ -666,7 +665,7 @@ async fn submit(
             .get(&local)
             .cloned()
             .ok_or_else(unavailable)?;
-        let publication = publication(access, checkpoint, recovery, certificate, managed_roles)?;
+        let publication = publication(access, *checkpoint, recovery, certificate, managed_roles)?;
         let upstream = access.registry.upstream().ok_or_else(unavailable)?;
         access.registry.accept_recovered_directory(
             &upstream.token,

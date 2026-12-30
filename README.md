@@ -14,19 +14,21 @@ implemented features in the [roadmap](docs/roadmap.md).
 
 - Receive RTMP and SRT sources at their native resolution and add local macOS
   cameras as separate scene sources. SRT requires an FFmpeg build with SRT input.
-- Add local macOS microphones as audio-only sources and route them per scene.
+- Route a macOS microphone or audio from a selected application per scene.
+  Overlay a track-driven audio indicator on an independent static image.
 - Compose scenes with CSS layout, crop, animation, WGSL effects and 3D viewports.
 - Add merged chat and extension visual sources, with message CSS and entry/exit animations.
 - Mix audio from multiple sources and tracks with scene buses, stereo controls
   and per-track sync modes.
 - Broadcast horizontal and vertical formats to independent RTMP and SRT destinations,
   with CBR/VBR profiles, encoder selection and per-output restart and reconnect.
-- Manage local or remote servers, saved workspaces, previews and traffic status.
+- Open shared projects through authorized servers, inspect task hosts and
+  monitor previews and traffic. See [network setup](docs/server-access.md).
 - Author client integrations and server logic as sandboxed Rust/WASM extensions.
 - Connect provider accounts locally and expose authorized application control via MCP.
 
-The desktop runs enabled, locally authorized provider integrations continuously.
-Continuous browser execution and production provider qualification remain unfinished.
+The server collects shared chat with its own account. Personal sends and moderation
+run on the originating device. Browser support depends on provider OAuth and CORS.
 See [integration boundaries](docs/client-executor.md) before relying on chat,
 audience or automation for a production broadcast.
 
@@ -128,6 +130,7 @@ Start with the [documentation index](docs/README.md).
 | Product direction and current gaps | [Roadmap](docs/roadmap.md) |
 
 Acheflow is under active development. Workspace exports contain RTMP keys and
-should be handled as sensitive configuration. Provider credentials stay local to
-the client; the logic server does not store them. The media/control HTTP API has
-no user-login system and should remain behind an appropriate access boundary.
+should be handled as sensitive configuration. Personal accounts stay on each
+device. The server stores its own authorized provider credentials separately.
+[Pair each device](docs/server-access.md) to use the Studio API. Use trusted
+HTTPS for remote access.

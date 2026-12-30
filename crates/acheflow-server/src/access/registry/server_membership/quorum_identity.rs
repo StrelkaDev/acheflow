@@ -75,15 +75,27 @@ impl Registry {
         let inner = self.inner.lock().ok()?;
         let membership = &inner.disk.server_membership;
         let (network_id, voters) = if let Some(upstream) = &membership.upstream {
-            (upstream.roster.as_ref()?.network_id(), upstream.workspace_configuration(workspace)?)
+            (
+                upstream.roster.as_ref()?.network_id(),
+                upstream.workspace_configuration(workspace)?,
+            )
         } else {
-            (membership.network_id.as_deref().unwrap_or(&inner.disk.server_id),
-                membership.workspace_voters.get(workspace)?)
+            (
+                membership
+                    .network_id
+                    .as_deref()
+                    .unwrap_or(&inner.disk.server_id),
+                membership.workspace_voters.get(workspace)?,
+            )
         };
         Some(QuorumGroup {
             network_id: network_id.to_owned(),
             workspace_id: Some(workspace.to_owned()),
-            voters_revision: if voters.revision == 1 { 0 } else { voters.revision },
+            voters_revision: if voters.revision == 1 {
+                0
+            } else {
+                voters.revision
+            },
         })
     }
 
@@ -285,10 +297,7 @@ pub(super) fn register_agreement(
     Ok(true)
 }
 
-fn quorum_routing_for(
-    disk: &Disk,
-    group: &QuorumGroup,
-) -> Result<(ServerRoster, QuorumVoters)> {
+fn quorum_routing_for(disk: &Disk, group: &QuorumGroup) -> Result<(ServerRoster, QuorumVoters)> {
     let membership = &disk.server_membership;
     let roster = membership
         .routing_roster(&disk.server_id)
@@ -304,10 +313,7 @@ fn quorum_routing_for(
         (None, _) => roster.directory_voters.as_ref(),
     }
     .filter(|voters| voters.revision == group.bootstrap_revision())
-        .cloned()
-        .ok_or(Error(
-            409,
-            "Quorum voting configuration is not available.",
-        ))?;
+    .cloned()
+    .ok_or(Error(409, "Quorum voting configuration is not available."))?;
     Ok((roster, voters))
 }

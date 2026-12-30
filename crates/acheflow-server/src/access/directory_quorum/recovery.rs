@@ -128,6 +128,7 @@ pub(super) async fn sync(access: &Access, raft: &DirectoryRaft) -> io::Result<()
             inbox.clear();
             continue;
         };
+        let checkpoint = *checkpoint;
         let Some(voters) = recovery.voters(&checkpoint) else {
             inbox.clear();
             continue;

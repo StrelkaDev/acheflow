@@ -28,7 +28,11 @@ pub(crate) fn Monitor(project: Signal<Workspace>, #[props(default)] hide_chat: b
 }
 
 #[component]
-pub(crate) fn MonitorSources(endpoint: String, hide_chat: bool, workspace_id: Option<String>) -> Element {
+pub(crate) fn MonitorSources(
+    endpoint: String,
+    hide_chat: bool,
+    workspace_id: Option<String>,
+) -> Element {
     let mut routes = use_signal(Vec::<RelayPreviewSource>::new);
     let mut error = use_signal(String::new);
     let mut selected = use_signal(|| None::<RelayPreviewSource>);
@@ -131,10 +135,18 @@ fn source_label(source: RelayPreviewSource) -> String {
     )
 }
 
-async fn sources(endpoint: &str, workspace_id: Option<&str>) -> Result<Vec<RelayPreviewSource>, String> {
+async fn sources(
+    endpoint: &str,
+    workspace_id: Option<&str>,
+) -> Result<Vec<RelayPreviewSource>, String> {
     let response = server_access::request(reqwest::Method::GET, endpoint)?;
-    let response = if let Some(id) = workspace_id { response.query(&[("workspace", id)]) } else { response };
-    let response = response.timeout(Duration::from_secs(5))
+    let response = if let Some(id) = workspace_id {
+        response.query(&[("workspace", id)])
+    } else {
+        response
+    };
+    let response = response
+        .timeout(Duration::from_secs(5))
         .send()
         .await
         .map_err(|_| "Cannot reach the relay server.")?;

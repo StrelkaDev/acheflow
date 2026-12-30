@@ -42,7 +42,10 @@ fn request(host: &ControlHost, action: ControlAction) -> ControlRequest {
 pub(crate) async fn execute(host: &Arc<ControlHost>, action: ControlAction) -> ControlSnapshot {
     host.execute(request(host, action)).await.unwrap()
 }
-pub(crate) async fn wait(host: &ControlHost, condition: impl Fn(&ControlSnapshot) -> bool) -> ControlSnapshot {
+pub(crate) async fn wait(
+    host: &ControlHost,
+    condition: impl Fn(&ControlSnapshot) -> bool,
+) -> ControlSnapshot {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let snapshot = host.snapshot(0, 200);

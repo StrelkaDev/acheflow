@@ -22,24 +22,27 @@ pub fn enabled(config: &Value, id: &str) -> bool {
 pub fn scopes(manifest: &Value, config: &Value) -> Vec<String> {
     let selected = |id: &Value| {
         let key = id.as_str().unwrap_or_default();
-        config[key].as_str().map(|value| value == "true").unwrap_or_else(|| {
-            manifest["authentication"]["features"].as_array().into_iter().flatten()
-                .find(|feature| feature["id"] == key)
-                .and_then(|feature| feature["default_enabled"].as_bool())
-                .unwrap_or(true)
-        })
+        config[key]
+            .as_str()
+            .map(|value| value == "true")
+            .unwrap_or_else(|| {
+                manifest["authentication"]["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|feature| feature["id"] == key)
+                    .and_then(|feature| feature["default_enabled"].as_bool())
+                    .unwrap_or(true)
+            })
     };
     let mut scopes = Vec::new();
     if let Some(permissions) = manifest["authentication"]["permissions"].as_array() {
         for permission in permissions {
             let any = permission["any"].as_array();
-            let requested = any.is_none_or(|ids| {
-                ids.is_empty()
-                    || ids.iter().any(selected)
-            });
-            let excluded = permission["unless"].as_array().is_some_and(|ids| {
-                ids.iter().any(selected)
-            });
+            let requested = any.is_none_or(|ids| ids.is_empty() || ids.iter().any(selected));
+            let excluded = permission["unless"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(selected));
             if requested
                 && !excluded
                 && let Some(scope) = permission["scope"].as_str()
@@ -68,18 +71,24 @@ fn account(payload: &Value, validation: &Value) -> Option<String> {
     let read = |key: &str| {
         let value = payload.pointer(validation[key].as_str()?)?;
         value
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| value.as_u64().filter(|id| *id > 0).map(|id| id.to_string()))
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| value.as_u64().filter(|id| *id > 0).map(|id| id.to_string()))
     };
     read("account_path").or_else(|| read("account_fallback_path"))
 }
 fn authorization_channel<'a>(payload: &'a Value, channel: &Value) -> Option<&'a str> {
-    payload.pointer(channel["path"].as_str()?)?.as_str().filter(|value| {
-        !value.is_empty() && value.len() <= 128
-            && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
-    })
+    payload
+        .pointer(channel["path"].as_str()?)?
+        .as_str()
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+        })
 }
 fn query(url: &str, fields: Vec<(&str, String)>) -> String {
     format!(
@@ -564,7 +573,13 @@ impl Authorization {
             }
         }
     }
-    fn commit(&mut self, manifest: &Value, input: &Value, channel: Option<&str>, output: &mut Vec<Value>) {
+    fn commit(
+        &mut self,
+        manifest: &Value,
+        input: &Value,
+        channel: Option<&str>,
+        output: &mut Vec<Value>,
+    ) {
         if input["execution_host"] == "server" && self.account.is_empty() {
             self.fail("The platform did not confirm the bot account. Sign in with an account that has a channel.");
             return;
@@ -572,7 +587,9 @@ impl Authorization {
         self.authorized = true;
         self.pending = false;
         self.error.clear();
-        output.push(json!({"type":"secret_commit","keep":["access_token","refresh_token","client_secret"]}));
+        output.push(
+            json!({"type":"secret_commit","keep":["access_token","refresh_token","client_secret"]}),
+        );
         let mut storage = json!({"expires":self.expires,"scopes":scopes(manifest,&input["config"]),"account":self.account});
         if let Some(channel) = channel {
             storage["channel_id"] = json!(channel);

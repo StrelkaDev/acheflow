@@ -116,7 +116,7 @@ struct Job {
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 enum JobState {
-    Pending(WorkspaceCommand),
+    Pending(Box<WorkspaceCommand>),
     Queued,
     Taken,
     Accepted,
@@ -582,7 +582,7 @@ impl Broker {
                             expires,
                             purge: now.saturating_add(RETENTION_MS),
                             interaction,
-                            state: JobState::Pending(send),
+                            state: JobState::Pending(Box::new(send)),
                         }),
                     );
                     None
@@ -623,7 +623,7 @@ impl Broker {
                         project_id: self.project_id.clone(),
                         assignment_revision: policy.assignment_revision,
                         id: job.id.clone(),
-                        send: send.clone(),
+                        send: send.as_ref().clone(),
                         expires_at_ms: job.expires,
                     });
                     // Persist the handoff before returning it, and discard the queued plaintext.

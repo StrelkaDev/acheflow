@@ -13,7 +13,7 @@ use acheflow_media_api::{
         SourceSettingsAck, SourceSettingsRequest, StartRequest, StartSavedRequest,
         StopFormatRequest, TakeSceneAck, TakeSceneRequest,
     },
-    project_events::{EventInput, RunTransition, ProjectEvent},
+    project_events::{EventInput, ProjectEvent, RunTransition},
     workspace::{Output, Resolution, Workspace},
 };
 use axum::{
@@ -233,7 +233,12 @@ impl Runtime {
     }
 
     pub(crate) fn execution_directory(&self) -> Option<std::path::PathBuf> {
-        self.saved.lock().unwrap().1.as_ref().map(crate::workspace_store::Store::execution_directory)
+        self.saved
+            .lock()
+            .unwrap()
+            .1
+            .as_ref()
+            .map(crate::workspace_store::Store::execution_directory)
     }
 
     pub fn attach_store(&self, store: crate::workspace_store::Store) -> Result<(), String> {
@@ -266,7 +271,9 @@ impl Runtime {
         self.saved_project_and_rules().0
     }
 
-    pub(crate) fn saved_project_and_rules(&self) -> (
+    pub(crate) fn saved_project_and_rules(
+        &self,
+    ) -> (
         acheflow_media_api::server_workspace::SavedProject,
         Option<acheflow_media_api::server_workspace::SharedExecutorRules>,
     ) {
@@ -552,7 +559,9 @@ impl Runtime {
             .as_ref()
             .filter(|previous| previous.same_project(&workspace))
         {
-            workspace.executor_rules.clone_from(&previous.executor_rules);
+            workspace
+                .executor_rules
+                .clone_from(&previous.executor_rules);
         }
         if formats.iter().any(|f| f.pinned.is_some()) {
             return Err("conflict: Stop the shared preview before replacing local inputs.".into());

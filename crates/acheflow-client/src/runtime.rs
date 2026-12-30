@@ -10,8 +10,8 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-mod journal;
 mod device;
+mod journal;
 pub use device::PulseCounter;
 
 pub fn journal_error(error: &str) -> bool {
@@ -72,12 +72,20 @@ impl ProviderRuntime {
         host: acheflow_extension_api::parts::ExecutionHost,
     ) -> Result<Self, String> {
         manifest.require_host(host)?;
-        if manifest.capabilities.iter().any(|c|c=="device_action")
-            && (host!=acheflow_extension_api::parts::ExecutionHost::Client
-                || manifest.selected_host()!=Some(host)
+        if manifest.capabilities.iter().any(|c| c == "device_action")
+            && (host != acheflow_extension_api::parts::ExecutionHost::Client
+                || manifest.selected_host() != Some(host)
                 || !manifest.services.is_empty()
-                || manifest.capabilities.iter().any(|c|!matches!(c.as_str(),"channel"|"device_action"))
-                || !manifest.descriptors.iter().any(|d| d.kind==acheflow_extension_api::discovery::Kind::Action && d.id=="interaction.trigger" && d.schema_version==1)){
+                || manifest
+                    .capabilities
+                    .iter()
+                    .any(|c| !matches!(c.as_str(), "channel" | "device_action"))
+                || !manifest.descriptors.iter().any(|d| {
+                    d.kind == acheflow_extension_api::discovery::Kind::Action
+                        && d.id == "interaction.trigger"
+                        && d.schema_version == 1
+                }))
+        {
             return Err("Invalid local cue declaration".into());
         }
         manifest.validate()?;
@@ -166,7 +174,11 @@ impl ProviderRuntime {
         self.host
     }
     /// Configure before the first claim. Scope by the authenticated server, never a token.
-    pub fn enable_execution_journal(&mut self, root: std::path::PathBuf, server: &str) -> Result<(), String> {
+    pub fn enable_execution_journal(
+        &mut self,
+        root: std::path::PathBuf,
+        server: &str,
+    ) -> Result<(), String> {
         self.journal.configure(root, server)
     }
     pub(crate) fn load_journal(&mut self, now: u64) -> Result<(), String> {
@@ -487,13 +499,20 @@ impl ProviderRuntime {
             external_id: None,
         };
         let name = i.action.name();
-        if !authorized || !self.manifest.subscriptions.iter().any(|subscription| subscription == name) {
+        if !authorized
+            || !self
+                .manifest
+                .subscriptions
+                .iter()
+                .any(|subscription| subscription == name)
+        {
             return Ok((receipt, vec![]));
         }
         let channel = &self.identity.connection.channel_id;
         let input = match &i.action {
-            ClientAction::SendChat { text } if !text.trim().is_empty() && text.len() <= 8192 =>
-                json!({"type":"command","name":name,"channel_id":channel,"request_id":i.id,"text":text}),
+            ClientAction::SendChat { text } if !text.trim().is_empty() && text.len() <= 8192 => {
+                json!({"type":"command","name":name,"channel_id":channel,"request_id":i.id,"text":text})
+            }
             ClientAction::TriggerInteraction { id } => {
                 let Some((provider, interaction)) = id.split_once(':') else {
                     return Ok((receipt, vec![]));
@@ -525,7 +544,12 @@ impl ProviderRuntime {
             Ok(Ok(output)) => output,
             _ => return Ok((receipt, vec![])),
         };
-        if self.manifest.capabilities.iter().any(|c| c == "device_action") {
+        if self
+            .manifest
+            .capabilities
+            .iter()
+            .any(|c| c == "device_action")
+        {
             receipt.outcome = self.apply_pulse(&claim, &output, started.elapsed(), remaining);
             self.journal.finish(&receipt)?;
             return Ok((receipt, vec![]));

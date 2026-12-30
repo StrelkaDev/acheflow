@@ -352,8 +352,11 @@ mod tests {
             "payload":{"event":{"broadcaster_user_id":"b","message_id":"redemption","channel_points_custom_reward_id":"gift",
                 "chatter_user_id":"u","chatter_user_name":"User","message":{"text":"untrusted input"}}}}
         })).unwrap();
-        assert_eq!(reward[0],json!({"type":"reward","platform":"twitch","channel_id":"b","reward_id":"gift","redemption_id":"redemption","occurred_at_ms":1001}));
-        assert_eq!(reward[1]["type"],"chat");
+        assert_eq!(
+            reward[0],
+            json!({"type":"reward","platform":"twitch","channel_id":"b","reward_id":"gift","redemption_id":"redemption","occurred_at_ms":1001})
+        );
+        assert_eq!(reward[1]["type"], "chat");
         let effects = guest
             .call(json!({"type":"start","config":{"client_id":"publicapplication"}}))
             .unwrap();

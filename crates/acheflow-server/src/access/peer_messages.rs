@@ -45,7 +45,11 @@ pub(super) fn support() -> MessageSupport {
         topics: HANDLERS
             .iter()
             .map(|(topic, _)| (*topic).into())
-            .chain([ANCHOR_TEAM_CHAT.into(), ANCHOR_PROJECT_EVENTS.into(), ANCHOR_CHAT_COMMANDS.into()])
+            .chain([
+                ANCHOR_TEAM_CHAT.into(),
+                ANCHOR_PROJECT_EVENTS.into(),
+                ANCHOR_CHAT_COMMANDS.into(),
+            ])
             .collect(),
     }
 }
@@ -92,7 +96,9 @@ async fn receive(
 }
 
 fn dispatch(access: &Access, token: &str, batch: PeerBatch) -> Result<PeerReceipt, Error> {
-    access.registry.authorize_peer_project(token, &batch.workspace_id)?;
+    access
+        .registry
+        .authorize_peer_project(token, &batch.workspace_id)?;
     if batch.version != PROTOCOL_VERSION {
         return Err(Error(426, "Unsupported server message protocol version."));
     }
@@ -204,7 +210,10 @@ pub(super) async fn send<T: Serialize>(
     legacy_path: &str,
     legacy_batch: Option<&T>,
 ) -> Option<(StatusCode, bool)> {
-    if !access.registry.coordinator_matches_workspace(token, &batch.workspace_id) {
+    if !access
+        .registry
+        .coordinator_matches_workspace(token, &batch.workspace_id)
+    {
         return None;
     }
     let request = |path| {
@@ -227,7 +236,10 @@ pub(super) async fn send<T: Serialize>(
     ) {
         // An older server may interpret the unknown route as requiring a device session.
         let Some(legacy_batch) = legacy_batch else {
-            return Some((StatusCode::UNPROCESSABLE_ENTITY, status != StatusCode::UNAUTHORIZED));
+            return Some((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                status != StatusCode::UNAUTHORIZED,
+            ));
         };
         return request(legacy_path)
             .json(legacy_batch)
@@ -241,7 +253,8 @@ pub(super) async fn send<T: Serialize>(
             .await
             .is_ok_and(|receipt| {
                 receipt.rejected == 0
-                    && receipt.accepted.checked_add(receipt.unsupported) == Some(batch.messages.len())
+                    && receipt.accepted.checked_add(receipt.unsupported)
+                        == Some(batch.messages.len())
             });
     Some((status, acknowledged))
 }

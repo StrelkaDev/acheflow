@@ -1,7 +1,8 @@
 use super::{KeyedPanelSelect, ServerDisclosure, decode, get, request, server_label};
 use crate::localization::{tr, tr_text, trf};
 use acheflow_media_api::server_membership::{
-    ServerConnection, SetWorkspaceVoters, TransferWorkspaceLeadership, WorkspaceVoterReplacement, WorkspaceVoters,
+    ServerConnection, SetWorkspaceVoters, TransferWorkspaceLeadership, WorkspaceVoterReplacement,
+    WorkspaceVoters,
 };
 use dioxus_native::prelude::*;
 use std::collections::BTreeSet;
@@ -177,7 +178,12 @@ fn WorkspaceLeadershipTransfer(
     options: Vec<(String, String)>,
     onchanged: Callback<()>,
 ) -> Element {
-    let mut selected = use_signal(|| options.first().map(|(id, _)| id.clone()).unwrap_or_default());
+    let mut selected = use_signal(|| {
+        options
+            .first()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default()
+    });
     let mut busy = use_signal(|| false);
     let mut error = use_signal(String::new);
     let eligible = options.iter().any(|(id, _)| id == &selected());

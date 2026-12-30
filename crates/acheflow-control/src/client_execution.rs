@@ -83,7 +83,9 @@ pub fn effective_channel_policy(
     channel_id: &str,
 ) -> Option<BTreeSet<Capability>> {
     let local = channel_policy(local, provider, account_id, channel_id);
-    let Some(shared) = shared else { return local; };
+    let Some(shared) = shared else {
+        return local;
+    };
     let mut allowed = channel_policy(shared, provider, account_id, channel_id).unwrap_or_default();
     if let Some(local) = local {
         allowed.retain(|capability| local.contains(capability));
@@ -97,21 +99,27 @@ fn granted(
     server_owned: bool,
 ) -> Option<Connection> {
     let mut result = connection.clone();
-    if !server_owned && channel_policy(
-        &policy.local, &connection.provider, &connection.account_id, &connection.channel_id,
-    ).is_none() {
+    if !server_owned
+        && channel_policy(
+            &policy.local,
+            &connection.provider,
+            &connection.account_id,
+            &connection.channel_id,
+        )
+        .is_none()
+    {
         return None;
     }
-    match effective_channel_policy(
-        &policy.local, policy.shared.as_deref(),
+    if let Some(allowed) = effective_channel_policy(
+        &policy.local,
+        policy.shared.as_deref(),
         &connection.provider,
         &connection.account_id,
         &connection.channel_id,
     ) {
-        Some(allowed) => result
+        result
             .capabilities
-            .retain(|capability| allowed.contains(capability)),
-        None => {}
+            .retain(|capability| allowed.contains(capability))
     }
     (!result.capabilities.is_empty()).then_some(result)
 }
@@ -119,17 +127,20 @@ fn conflicts(left: &Connection, right: &Connection) -> bool {
     left.provider == right.provider
         && left.channel_id == right.channel_id
         && (left.account_id == right.account_id
-            || [Capability::ChatRead, Capability::AudienceRead].iter().any(|capability| {
-                left.capabilities.contains(capability) && right.capabilities.contains(capability)
-            }))
+            || [Capability::ChatRead, Capability::AudienceRead]
+                .iter()
+                .any(|capability| {
+                    left.capabilities.contains(capability)
+                        && right.capabilities.contains(capability)
+                }))
 }
 fn valid_action(action: &ClientAction) -> bool {
     match action {
         ClientAction::SendChat { text } => !text.trim().is_empty() && text.len() <= 8192,
         ClientAction::DeleteChat { message_id } => valid_id(message_id, 256),
-        ClientAction::TriggerInteraction { id } => id.split_once(':').is_some_and(|(provider, name)| {
-            valid_provider_id(provider) && valid_id(name, 128)
-        }),
+        ClientAction::TriggerInteraction { id } => id
+            .split_once(':')
+            .is_some_and(|(provider, name)| valid_provider_id(provider) && valid_id(name, 128)),
         ClientAction::TimeoutUser {
             user_id,
             duration_seconds,
@@ -185,7 +196,10 @@ fn intent_time(id: &str, now: u64) -> Result<u64, String> {
 impl ExecutionRegistry {
     /// A restarted server must never issue the same first lease for a replayed intent.
     pub fn with_lease_seed(seed: u64) -> Self {
-        Self { next_lease: seed & ((1u64 << 52) - 1), ..Self::default() }
+        Self {
+            next_lease: seed & ((1u64 << 52) - 1),
+            ..Self::default()
+        }
     }
 
     pub fn set_policy(
@@ -205,13 +219,17 @@ impl ExecutionRegistry {
         now: u64,
     ) -> Result<(), String> {
         let valid = |grants: &[CapabilityGrant]| {
-            grants.len() <= 64 && grants.iter().all(|grant| {
-                valid_provider_id(&grant.provider)
-                    && identity(&grant.account_id)
-                    && identity(&grant.channel_id)
-            })
+            grants.len() <= 64
+                && grants.iter().all(|grant| {
+                    valid_provider_id(&grant.provider)
+                        && identity(&grant.account_id)
+                        && identity(&grant.channel_id)
+                })
         };
-        if !identity(workspace) || !valid(&local) || shared.as_deref().is_some_and(|grants| !valid(grants)) {
+        if !identity(workspace)
+            || !valid(&local)
+            || shared.as_deref().is_some_and(|grants| !valid(grants))
+        {
             return Err("invalid_argument: capability policy".into());
         }
         let policy = ChannelPolicies { local, shared };
@@ -303,21 +321,19 @@ impl ExecutionRegistry {
         if connections.is_empty() {
             return Err("forbidden: no authorized client capabilities".into());
         }
-        if connections
-            .iter()
-            .enumerate()
-            .any(|(index, connection)| connections[..index].iter().any(|old| conflicts(old, connection)))
-            || self.clients.iter().any(|((owner, other), r)| {
-                owner == workspace
-                    && other != actor
-                    && r.is_active()
-                    && r.status.connections.iter().any(|old| {
-                        connections
-                            .iter()
-                            .any(|c| conflicts(old, c))
-                    })
-            })
-        {
+        if connections.iter().enumerate().any(|(index, connection)| {
+            connections[..index]
+                .iter()
+                .any(|old| conflicts(old, connection))
+        }) || self.clients.iter().any(|((owner, other), r)| {
+            owner == workspace
+                && other != actor
+                && r.is_active()
+                && r.status
+                    .connections
+                    .iter()
+                    .any(|old| connections.iter().any(|c| conflicts(old, c)))
+        }) {
             return Err("conflict: channel already has an active executor".into());
         }
         let status = ExecutorStatus {

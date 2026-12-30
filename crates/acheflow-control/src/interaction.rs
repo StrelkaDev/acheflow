@@ -88,10 +88,16 @@ impl Interaction {
     }
 
     /// The collecting host handles commands. Replicas update their display feed.
-    pub fn mirror_message(&mut self, message: &ChatMessage, epoch: &str, cursor: u64) -> Result<(), String> {
+    pub fn mirror_message(
+        &mut self,
+        message: &ChatMessage,
+        epoch: &str,
+        cursor: u64,
+    ) -> Result<(), String> {
         validate_message(message)?;
         self.remember(message);
-        self.shared_positions.insert(message_key(message), (epoch.into(), cursor));
+        self.shared_positions
+            .insert(message_key(message), (epoch.into(), cursor));
         Ok(())
     }
 
@@ -99,9 +105,9 @@ impl Interaction {
         self.delete_matching(|positions, entry| {
             entry.message.platform == platform
                 && entry.message.channel_id == channel
-                && positions.get(&message_key(&entry.message)).is_some_and(|(source, position)| {
-                    source == epoch && *position < cursor
-                })
+                && positions
+                    .get(&message_key(&entry.message))
+                    .is_some_and(|(source, position)| source == epoch && *position < cursor)
         });
     }
 
@@ -282,7 +288,8 @@ impl Interaction {
             update.state
         };
         let changed = target.external_id != update.external_id
-            || target.state != next_state || target.votes != update.votes;
+            || target.state != next_state
+            || target.votes != update.votes;
         target.external_id = update.external_id;
         target.state = next_state;
         target.votes = update.votes;
@@ -470,7 +477,11 @@ impl Interaction {
 }
 
 fn message_key(message: &ChatMessage) -> MessageKey {
-    (message.platform.clone(), message.channel_id.clone(), message.message_id.clone())
+    (
+        message.platform.clone(),
+        message.channel_id.clone(),
+        message.message_id.clone(),
+    )
 }
 
 fn bounded_text(value: &str, max: usize) -> bool {
@@ -499,9 +510,7 @@ pub fn validate_poll_text(question: &str, options: &[String]) -> Result<(), Stri
     if !bounded_text(question, 500) {
         return Err("invalid poll question".into());
     }
-    if !(2..=10).contains(&options.len())
-        || options.iter().any(|s| !bounded_text(s, 200))
-    {
+    if !(2..=10).contains(&options.len()) || options.iter().any(|s| !bounded_text(s, 200)) {
         return Err("poll requires 2–10 nonempty options".into());
     }
     Ok(())
@@ -580,12 +589,17 @@ mod tests {
         state.mirror_message(&other_channel, "epoch", 1).unwrap();
         state.mirror_message(&old, "epoch", 2).unwrap();
         state.mirror_message(&later, "epoch", 4).unwrap();
-        state.ingest(chat("local", "viewer", "Still local"), 1000).unwrap();
+        state
+            .ingest(chat("local", "viewer", "Still local"), 1000)
+            .unwrap();
         state.mirror_clear("twitch", "a", "epoch", 3);
         let cursor = state.cursor();
         state.mirror_clear("twitch", "a", "epoch", 3);
         assert_eq!(state.cursor(), cursor);
-        let deleted: Vec<_> = state.messages(0, 20).entries.into_iter()
+        let deleted: Vec<_> = state
+            .messages(0, 20)
+            .entries
+            .into_iter()
             .filter(|entry| entry.deleted)
             .map(|entry| entry.message.message_id)
             .collect();
@@ -693,7 +707,14 @@ mod tests {
         );
         let unknown_cursor = service.cursor();
         service
-            .delivery("twitch", "a", "pending", Some(true), Some("late".into()), None)
+            .delivery(
+                "twitch",
+                "a",
+                "pending",
+                Some(true),
+                Some("late".into()),
+                None,
+            )
             .unwrap();
         let entries = service.messages(unknown_cursor, 200).entries;
         assert!(entries.iter().any(|entry| {

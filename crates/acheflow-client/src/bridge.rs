@@ -241,8 +241,10 @@ impl<T: ExecutorTransport> Executor<T> {
     pub async fn publish(&self, runtime: &ProviderRuntime, output: &[Value]) -> Result<(), String> {
         for effect in output {
             let event = match effect["type"].as_str() {
-                Some("chat" | "audience" | "reward") => serde_json::from_value::<ClientEvent>(effect.clone())
-                    .map_err(|_| "invalid normalized client event")?,
+                Some("chat" | "audience" | "reward") => {
+                    serde_json::from_value::<ClientEvent>(effect.clone())
+                        .map_err(|_| "invalid normalized client event")?
+                }
                 Some("delete") if effect["all"] == true => ClientEvent::ClearChat {},
                 Some("delete") => ClientEvent::Delete {
                     message_id: effect["message_id"]
@@ -254,9 +256,11 @@ impl<T: ExecutorTransport> Executor<T> {
             };
             let connection = &runtime.identity().connection;
             let source_ok = match &event {
-                ClientEvent::Reward { platform,channel_id,.. } => {
-                    platform == &connection.provider && channel_id == &connection.channel_id
-                }
+                ClientEvent::Reward {
+                    platform,
+                    channel_id,
+                    ..
+                } => platform == &connection.provider && channel_id == &connection.channel_id,
                 ClientEvent::Chat { message } => {
                     message.platform == connection.provider
                         && message.channel_id == connection.channel_id

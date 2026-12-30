@@ -1069,33 +1069,34 @@ fn interaction_offers(
             .iter()
             .filter(|executor| !executor.client_id.starts_with("server-"))
             .flat_map(|executor| {
-                executor.connections.iter().filter_map(move |connection| {
-                    connection
-                        .capabilities
-                        .contains(&Capability::InteractionTrigger)
-                        .then(|| InteractionExecutor {
-                            target: InteractionTarget {
+                executor
+                    .connections
+                    .iter()
+                    .filter(|&connection| {
+                        connection
+                            .capabilities
+                            .contains(&Capability::InteractionTrigger)
+                    })
+                    .map(|connection| InteractionExecutor {
+                        target: InteractionTarget {
+                            route: None,
+                            client: Some(acheflow_media_api::control::ChatSenderRef {
+                                client_id: executor.client_id.clone(),
+                                generation: executor.generation,
+                                connection_id: connection.id.clone(),
                                 route: None,
-                                client: Some(acheflow_media_api::control::ChatSenderRef {
-                                    client_id: executor.client_id.clone(),
-                                    generation: executor.generation,
-                                    connection_id: connection.id.clone(),
-                                    route: None,
-                                }),
-                            },
-                            server_name: None,
-                            interactions: Vec::new(),
-                            connection: Some(
-                                acheflow_extension_api::client_execution::Connection {
-                                    channel_label: None,
-                                    player_url: None,
-                                    stream_id: None,
-                                    capabilities: [Capability::InteractionTrigger].into(),
-                                    ..connection.clone()
-                                },
-                            ),
-                        })
-                })
+                            }),
+                        },
+                        server_name: None,
+                        interactions: Vec::new(),
+                        connection: Some(acheflow_extension_api::client_execution::Connection {
+                            channel_label: None,
+                            player_url: None,
+                            stream_id: None,
+                            capabilities: [Capability::InteractionTrigger].into(),
+                            ..connection.clone()
+                        }),
+                    })
             })
             .take(MAX_INTERACTION_EXECUTORS - offers.len()),
     );

@@ -94,7 +94,9 @@ impl YouTube {
             if now >= self.next_search {
                 self.next_search = now.saturating_add(900_000);
                 return http(
-                    "video_search", "GET", "search",
+                    "video_search",
+                    "GET",
+                    "search",
                     json!({"part":"snippet","channelId":self.target_channel,"eventType":"live","type":"video","maxResults":50}),
                     Value::Null,
                 );
@@ -103,13 +105,17 @@ impl YouTube {
         }
         if self.configured_video.is_empty() {
             http(
-                "video", "GET", "liveBroadcasts",
+                "video",
+                "GET",
+                "liveBroadcasts",
                 json!({"part":"snippet,status","broadcastStatus":"active","broadcastType":"all","maxResults":50}),
                 Value::Null,
             )
         } else {
             http(
-                "video", "GET", "videos",
+                "video",
+                "GET",
+                "videos",
                 json!({"part":"snippet,liveStreamingDetails","id":self.configured_video}),
                 Value::Null,
             )
@@ -117,11 +123,23 @@ impl YouTube {
     }
 
     fn external_video_details(&self) -> Value {
-        let ids = self.external_videos.iter().filter(|id| *id != &self.preferred_video).take(49)
+        let ids = self
+            .external_videos
+            .iter()
+            .filter(|id| *id != &self.preferred_video)
+            .take(49)
             .chain(std::iter::once(&self.preferred_video))
             .filter(|id| !id.is_empty())
-            .map(String::as_str).collect::<Vec<_>>().join(",");
-        http("video", "GET", "videos", json!({"part":"snippet,liveStreamingDetails","id":ids}), Value::Null)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        http(
+            "video",
+            "GET",
+            "videos",
+            json!({"part":"snippet,liveStreamingDetails","id":ids}),
+            Value::Null,
+        )
     }
 
     pub fn handle(&mut self, mut input: Value) -> Vec<Value> {
@@ -162,12 +180,20 @@ impl YouTube {
                 if input["execution_host"] == "server" && !self.action_only {
                     self.target_channel = input["channel_id"].as_str().unwrap_or_default().into();
                     self.external_channel = !self.target_channel.is_empty()
-                        && input["storage"]["channel_id"].as_str() != Some(self.target_channel.as_str());
+                        && input["storage"]["channel_id"].as_str()
+                            != Some(self.target_channel.as_str());
                     self.next_search = 0;
                     self.external_videos.clear();
-                    self.preferred_video = input["config"]["video_id"].as_str()
-                        .filter(|value| value.len() <= 128 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)))
-                        .unwrap_or_default().to_owned();
+                    self.preferred_video = input["config"]["video_id"]
+                        .as_str()
+                        .filter(|value| {
+                            value.len() <= 128
+                                && value
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                        })
+                        .unwrap_or_default()
+                        .to_owned();
                 }
                 self.poll.reset();
                 self.idle_lookups = 0;
@@ -177,7 +203,11 @@ impl YouTube {
                 self.video = if input["execution_host"] == "server" && !self.action_only {
                     String::new()
                 } else {
-                    input["config"]["video_id"].as_str().unwrap_or_default().trim().into()
+                    input["config"]["video_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .into()
                 };
                 self.configured_video = self.video.clone();
                 self.channel.clear();
@@ -257,11 +287,20 @@ impl YouTube {
             }
             "command" if matches!(input["name"].as_str(), Some("chat.delete" | "user.timeout")) => {
                 use guest_sdk::moderation::{self, Moderation};
-                if !self.action_only || !self.authorized || self.chat.is_empty() || self.pending.len() >= 128 {
+                if !self.action_only
+                    || !self.authorized
+                    || self.chat.is_empty()
+                    || self.pending.len() >= 128
+                {
                     return out;
                 }
-                let Some(action) = moderation::parse(&input, &self.channel) else { return out };
-                let id = format!("moderate:{}", input["request_id"].as_str().unwrap_or_default());
+                let Some(action) = moderation::parse(&input, &self.channel) else {
+                    return out;
+                };
+                let id = format!(
+                    "moderate:{}",
+                    input["request_id"].as_str().unwrap_or_default()
+                );
                 out.push(match action {
                     Moderation::Delete(message) => http(&id, "DELETE", "liveChat/messages", json!({"id":message}), Value::Null),
                     Moderation::Timeout(user, duration) => http(&id, "POST", "liveChat/bans", json!({"part":"snippet"}),
@@ -315,10 +354,21 @@ impl YouTube {
                 } else if id == "video_search" {
                     self.video_pending = false;
                     if code == 200 {
-                        self.external_videos = value["items"].as_array().into_iter().flatten()
+                        self.external_videos = value["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
                             .filter_map(|item| item["id"]["videoId"].as_str())
-                            .filter(|id| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)))
-                            .take(49).map(str::to_owned).collect();
+                            .filter(|id| {
+                                !id.is_empty()
+                                    && id.len() <= 128
+                                    && id
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                            })
+                            .take(49)
+                            .map(str::to_owned)
+                            .collect();
                     } else {
                         out.push(json!({"type":"failure","message":"YouTube could not find active broadcasts on the selected channel."}));
                     }
@@ -337,11 +387,12 @@ impl YouTube {
                         if self.chat.is_empty() {
                             let delay = (60_000u64 << self.idle_lookups.min(3)).min(300_000);
                             self.idle_lookups = self.idle_lookups.saturating_add(1);
-                            self.next_video = if self.external_channel && self.preferred_video.is_empty() {
-                                self.next_search.max(now.saturating_add(delay))
-                            } else {
-                                now.saturating_add(delay)
-                            };
+                            self.next_video =
+                                if self.external_channel && self.preferred_video.is_empty() {
+                                    self.next_search.max(now.saturating_add(delay))
+                                } else {
+                                    now.saturating_add(delay)
+                                };
                         } else {
                             self.idle_lookups = 0;
                         }

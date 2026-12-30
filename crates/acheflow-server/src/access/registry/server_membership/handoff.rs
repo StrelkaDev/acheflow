@@ -574,7 +574,10 @@ impl Registry {
             || roster.revision <= claims.previous_revision
             || !upstream::valid_roster(&roster, local)
             || !workspace_voters::valid_configs(&snapshot.workspace_voters)
-            || upstream.roster.as_ref().is_some_and(|current| !directory_voters::follows(current, &roster))
+            || upstream
+                .roster
+                .as_ref()
+                .is_some_and(|current| !directory_voters::follows(current, &roster))
         {
             return Err(invalid());
         }

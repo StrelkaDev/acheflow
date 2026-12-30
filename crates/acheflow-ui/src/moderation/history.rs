@@ -215,7 +215,9 @@ fn HistoryRow(record: EventRecord) -> Element {
     };
     let time = format_time(Some(record.input.occurred_at_ms));
     let correction_revision = match &record.input.event {
-        ProjectEvent::DonationCorrection { source_revision, .. } => Some(*source_revision),
+        ProjectEvent::DonationCorrection {
+            source_revision, ..
+        } => Some(*source_revision),
         _ => None,
     };
     rsx! {

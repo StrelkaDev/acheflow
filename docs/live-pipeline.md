@@ -696,8 +696,9 @@ The GUI has an explicit stop/deactivate-active-workspace action for this case.
 FFmpeg output errors redact the destination URL and key.
 
 Defaults are HTTP `127.0.0.1:21295` and RTMP `127.0.0.1:1935`. Configure
-`ACHEFLOW_HTTP_ADDR`/`ACHEFLOW_RTMP_ADDR` for remote access and an appropriate
-access boundary: the HTTP control API has no login/tenant authorization. RTMP
+`ACHEFLOW_HTTP_ADDR`/`ACHEFLOW_RTMP_ADDR` to change listener addresses.
+Use trusted HTTPS and [pair each device](server-access.md) for remote Studio
+access. HTTP control operations require the corresponding grants. RTMP
 tokens authorize publishers but plain RTMP does not encrypt them. New source URLs
 may be edited for external hostnames/NAT; editing the URL does not bind another
 listener or open a port. Use a release server build for live workloads.

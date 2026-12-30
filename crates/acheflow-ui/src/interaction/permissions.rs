@@ -75,8 +75,12 @@ fn PermissionCard(grant: CapabilityGrant) -> Element {
         ]);
     let send_supported =
         provider.is_some_and(|i| i.manifest.subscriptions.iter().any(|s| s == "chat.send"));
-    let interaction_supported =
-        provider.is_some_and(|i| i.manifest.subscriptions.iter().any(|s| s == "interaction.trigger"));
+    let interaction_supported = provider.is_some_and(|i| {
+        i.manifest
+            .subscriptions
+            .iter()
+            .any(|s| s == "interaction.trigger")
+    });
     let identity = grant.clone();
     rsx! {article {class:"permission-card",
         div {class:"permission-heading",div {h3 {"{name}"}p {class:"permission-channel","{title}"}}span {class:if revoked {"badge permission-revoked"} else if connected {"badge account-connected"} else {"badge"},{tr(label)}}}

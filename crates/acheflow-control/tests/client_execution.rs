@@ -262,7 +262,10 @@ fn two_providers_have_separate_executors_and_receipts_are_idempotent() {
             .is_err()
     );
     assert_eq!(
-        registry.instruction("workspace", "1000:a", 1002).unwrap().state,
+        registry
+            .instruction("workspace", "1000:a", 1002)
+            .unwrap()
+            .state,
         InstructionState::InFlight
     );
     registry

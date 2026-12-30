@@ -828,5 +828,5 @@ use native::drive;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod execution;
 
-#[cfg(not(target_arch="wasm32"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod device;

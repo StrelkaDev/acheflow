@@ -25,7 +25,9 @@ impl Principal {
     pub fn command(&self, action: &ControlAction) -> bool {
         match action {
             ControlAction::SetCallbackProxy { .. } => self.allows(P::ExtensionsConfigure),
-            ControlAction::SendChat { .. } | ControlAction::SendChatAs { .. } => self.allows(P::ServerChatSend),
+            ControlAction::SendChat { .. } | ControlAction::SendChatAs { .. } => {
+                self.allows(P::ServerChatSend)
+            }
             ControlAction::SetScene { .. } => self.allows(P::ScenesManage),
             ControlAction::CreatePoll { .. } | ControlAction::ClosePoll { .. } => {
                 self.allows(P::InteractiveManage)
@@ -69,7 +71,12 @@ impl Principal {
                 .client_executors
                 .iter_mut()
                 .flat_map(|executor| &mut executor.connections)
-                .chain(snapshot.interaction_executors.iter_mut().filter_map(|executor| executor.connection.as_mut()))
+                .chain(
+                    snapshot
+                        .interaction_executors
+                        .iter_mut()
+                        .filter_map(|executor| executor.connection.as_mut()),
+                )
             {
                 connection.account_id.clear();
             }

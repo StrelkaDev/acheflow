@@ -7,8 +7,8 @@ use crate::quorum::{
 use openraft::entry::RaftEntry;
 use openraft::errors::{ReplicationClosed, StreamingError};
 use openraft::raft::{
-    AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendError,
-    TransferLeaderRequest, TransferLeaderResponse,
+    AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendError, TransferLeaderRequest,
+    TransferLeaderResponse,
 };
 use openraft::type_config::alias::{LogIdOf, SnapshotOf, VoteOf};
 use openraft::vote::RaftLeaderId;
@@ -223,7 +223,8 @@ impl Exchange {
                 let mut requests = Vec::new();
                 for frame in batch {
                     match frame.header.kind {
-                        ReplicationKind::AppendReply | ReplicationKind::SnapshotReply
+                        ReplicationKind::AppendReply
+                        | ReplicationKind::SnapshotReply
                         | ReplicationKind::TransferLeaderReply => {
                             self.complete(&frame)?;
                             next.extend(frame.receipts);
@@ -440,9 +441,16 @@ where
         // Registered network members can receive workspace replication as
         // learners. Only the locally known Raft electorate can send it.
         let sender = header.sender_id.clone();
-        let eligible = raft.with_raft_state(move |state| {
-            state.membership_state.effective().voter_ids().any(|id| id == sender)
-        }).await.ok()?;
+        let eligible = raft
+            .with_raft_state(move |state| {
+                state
+                    .membership_state
+                    .effective()
+                    .voter_ids()
+                    .any(|id| id == sender)
+            })
+            .await
+            .ok()?;
         if !eligible {
             return None;
         }
@@ -487,12 +495,7 @@ where
         }
     }
     let same_members = |membership: &Membership| {
-        allowed_membership(
-            &relay.members,
-            &roster,
-            membership,
-            &header.group,
-        )
+        allowed_membership(&relay.members, &roster, membership, &header.group)
     };
     let reply = match header.kind {
         ReplicationKind::TransferLeader if header.group.workspace_raft() => {
@@ -502,10 +505,14 @@ where
             }
             let target = rpc.to_node_id().clone();
             let local = relay.local_id.clone();
-            let eligible = raft.with_raft_state(move |state| {
-                let effective: BTreeSet<_> = state.membership_state.effective().voter_ids().collect();
-                effective.contains(&local) && effective.contains(&target)
-            }).await.ok()?;
+            let eligible = raft
+                .with_raft_state(move |state| {
+                    let effective: BTreeSet<_> =
+                        state.membership_state.effective().voter_ids().collect();
+                    effective.contains(&local) && effective.contains(&target)
+                })
+                .await
+                .ok()?;
             if !eligible {
                 return None;
             }

@@ -1,9 +1,9 @@
 //! Persistent native execution for enabled, locally authorized guest installations.
+use super::device::{Registration, authorize};
 use super::*;
 use crate::localization::{tr, tr_text};
 use acheflow_client::runtime::{Identity, ProviderRuntime};
 use acheflow_extension_api::client_execution::*;
-use super::device::{Registration, authorize};
 
 #[component]
 pub(crate) fn ClientExecutionPanel(id: String) -> Element {
@@ -139,7 +139,9 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
                             owner.2.clone(),
                         )?;
                         let server = try_consume_context::<crate::server_access::AccessState>()
-                            .and_then(|state| state.session.peek().as_ref().map(|s| s.server_id.clone()))
+                            .and_then(|state| {
+                                state.session.peek().as_ref().map(|s| s.server_id.clone())
+                            })
                             .ok_or("Workspace session unavailable")?;
                         runtime.enable_execution_journal(
                             crate::workspaces::storage_path()?.with_extension("executions"),

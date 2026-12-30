@@ -122,7 +122,11 @@ async fn device_history(
     let unavailable = || Error(503, "Shared chat history is unavailable.");
     let page = match access.registry.upstream() {
         None => history(&access, None, query)?,
-        Some(upstream) if access.registry.coordinator_matches_workspace(&upstream.token, &workspace) => {
+        Some(upstream)
+            if access
+                .registry
+                .coordinator_matches_workspace(&upstream.token, &workspace) =>
+        {
             let response = access
                 .membership_link
                 .client
@@ -488,7 +492,10 @@ async fn sync_once(access: &Arc<Access>, following: &mut Follow) {
         following.cursor = SharedChatCursor::default();
     }
     if let (Some(upstream), Some(coordinator)) = (upstream, coordinator) {
-        if !access.registry.coordinator_matches_workspace(&upstream.token, &workspace) {
+        if !access
+            .registry
+            .coordinator_matches_workspace(&upstream.token, &workspace)
+        {
             return;
         }
         tokio::join!(

@@ -83,7 +83,11 @@ fn joined_server_restores_saved_coordinator_and_roster() {
     changed_coordinator.network_id = Some(roster.network_id().to_owned());
     changed_coordinator.coordinator_id = "cc".repeat(16);
     changed_coordinator.revision += 1;
-    assert!(registry.accept_upstream_roster(changed_coordinator).is_err());
+    assert!(
+        registry
+            .accept_upstream_roster(changed_coordinator)
+            .is_err()
+    );
     drop(registry);
 
     let registry = Registry::open(dir.path()).unwrap();
@@ -108,23 +112,30 @@ fn legacy_directory_pins_its_existing_network_id_on_reopen() {
 
     let (dir, registry, owner) = setup();
     let existing_id = registry.server_id();
-    let invitation = registry.invite_server(&owner, ServerRole::Live, NOW).unwrap();
-    let member = registry.join_server(
-        ServerJoinRequest {
-            code: invitation.code,
-            server_id: "34".repeat(16),
-            name: "Live".into(),
-        },
-        None,
-        NOW,
-    ).unwrap();
+    let invitation = registry
+        .invite_server(&owner, ServerRole::Live, NOW)
+        .unwrap();
+    let member = registry
+        .join_server(
+            ServerJoinRequest {
+                code: invitation.code,
+                server_id: "34".repeat(16),
+                name: "Live".into(),
+            },
+            None,
+            NOW,
+        )
+        .unwrap();
     assert_eq!(member.roster.network_id(), existing_id);
     assert_eq!(member.roster.network_id, None);
     drop(registry);
 
     let mut legacy: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
-    legacy["server_membership"].as_object_mut().unwrap().remove("network_id");
+    legacy["server_membership"]
+        .as_object_mut()
+        .unwrap()
+        .remove("network_id");
     std::fs::write(dir.path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
 
     let reopened = Registry::open(dir.path()).unwrap();
@@ -149,12 +160,20 @@ fn signed_network_directory_pins_the_coordinator_key_across_restarts() {
     let invite = coordinator
         .invite_server(&coordinator_owner, ServerRole::Live, NOW)
         .unwrap();
-    let joined = coordinator.join_server(
-        ServerJoinRequest {code:invite.code,server_id:member.server_id(),name:"Live".into()},
-        Some(&link.token), NOW,
-    ).unwrap();
+    let joined = coordinator
+        .join_server(
+            ServerJoinRequest {
+                code: invite.code,
+                server_id: member.server_id(),
+                name: "Live".into(),
+            },
+            Some(&link.token),
+            NOW,
+        )
+        .unwrap();
     let snapshot = |coordinator: &Registry| {
-        let (roster, workspace_voters, authority) = coordinator.peer_roster(&link.token, 2).unwrap();
+        let (roster, workspace_voters, authority) =
+            coordinator.peer_roster(&link.token, 2).unwrap();
         PeerSnapshot {
             roster,
             saved_project: None,
@@ -167,34 +186,59 @@ fn signed_network_directory_pins_the_coordinator_key_across_restarts() {
     member.accept_upstream_roster(joined.roster).unwrap();
     let original = snapshot(&coordinator);
     let public_key = original.directory_authority.as_ref().unwrap().public_key;
-    member.accept_upstream_snapshot(original, Instant::now()).unwrap();
+    member
+        .accept_upstream_snapshot(original, Instant::now())
+        .unwrap();
     let mut tampered = snapshot(&coordinator);
     tampered.roster.revision += 1;
     tampered.roster.members[0].role = ServerRole::Relay;
-    assert!(member.accept_upstream_snapshot(tampered, Instant::now()).is_err());
+    assert!(
+        member
+            .accept_upstream_snapshot(tampered, Instant::now())
+            .is_err()
+    );
     let mut unsigned = snapshot(&coordinator);
     unsigned.directory_authority = None;
-    assert!(member.accept_upstream_snapshot(unsigned, Instant::now()).is_err());
+    assert!(
+        member
+            .accept_upstream_snapshot(unsigned, Instant::now())
+            .is_err()
+    );
 
     drop(member);
     drop(coordinator);
     let member = Registry::open(member_dir.path()).unwrap();
     let coordinator = Registry::open(coordinator_dir.path()).unwrap();
     let restored = snapshot(&coordinator);
-    assert_eq!(restored.directory_authority.as_ref().unwrap().public_key, public_key);
-    member.accept_upstream_snapshot(restored, Instant::now()).unwrap();
+    assert_eq!(
+        restored.directory_authority.as_ref().unwrap().public_key,
+        public_key
+    );
+    member
+        .accept_upstream_snapshot(restored, Instant::now())
+        .unwrap();
 
     // Replacing the coordinator's durable key changes the signature authority
     // even if its TLS endpoint and roster remain the same.
     drop(coordinator);
     let mut disk: serde_json::Value =
         serde_json::from_slice(&std::fs::read(coordinator_dir.path()).unwrap()).unwrap();
-    disk["server_membership"].as_object_mut().unwrap().remove("directory_signing_key");
+    disk["server_membership"]
+        .as_object_mut()
+        .unwrap()
+        .remove("directory_signing_key");
     std::fs::write(coordinator_dir.path(), serde_json::to_vec(&disk).unwrap()).unwrap();
     let coordinator = Registry::open(coordinator_dir.path()).unwrap();
     let changed = snapshot(&coordinator);
-    assert_ne!(changed.directory_authority.as_ref().unwrap().public_key, public_key);
-    assert!(member.accept_upstream_snapshot(changed, Instant::now()).is_err());
+    assert_ne!(
+        changed.directory_authority.as_ref().unwrap().public_key,
+        public_key
+    );
+    assert!(
+        member
+            .accept_upstream_snapshot(changed, Instant::now())
+            .is_err()
+    );
 }
 
 #[test]
@@ -349,7 +393,10 @@ fn server_membership_survives_restart_without_storing_bearer_secrets() {
     drop(registry);
 
     let registry = Registry::open(dir.path()).unwrap();
-    assert_eq!(registry.peer_roster(&peer.token, 2).unwrap_err().status(), 401);
+    assert_eq!(
+        registry.peer_roster(&peer.token, 2).unwrap_err().status(),
+        401
+    );
     let roster = registry.server_roster(&owner, NOW).unwrap();
     assert_eq!(roster.revision, 2);
     assert!(roster.members.is_empty());

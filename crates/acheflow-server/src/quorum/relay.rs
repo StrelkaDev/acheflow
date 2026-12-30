@@ -37,40 +37,61 @@ impl QuorumGroup {
     }
 
     pub(crate) fn bootstrap_revision(&self) -> u64 {
-        if self.workspace_raft() { 1 } else { self.voters_revision }
+        if self.workspace_raft() {
+            1
+        } else {
+            self.voters_revision
+        }
     }
 
-    pub(crate) fn target<'a>(&self, roster: &'a ServerRoster)
-        -> Option<&'a acheflow_media_api::server_membership::DirectoryVoters>
-    {
-        self.workspace_id.is_none().then_some(roster.directory_voter_change.as_ref()).flatten()
+    pub(crate) fn target<'a>(
+        &self,
+        roster: &'a ServerRoster,
+    ) -> Option<&'a acheflow_media_api::server_membership::DirectoryVoters> {
+        self.workspace_id
+            .is_none()
+            .then_some(roster.directory_voter_change.as_ref())
+            .flatten()
     }
 
-    pub(crate) fn committed<'a>(&self, roster: &'a ServerRoster)
-        -> Option<&'a acheflow_media_api::server_membership::DirectoryVoters>
-    {
+    pub(crate) fn committed<'a>(
+        &self,
+        roster: &'a ServerRoster,
+    ) -> Option<&'a acheflow_media_api::server_membership::DirectoryVoters> {
         if self.workspace_id.is_some() {
             return None;
         }
-        roster.directory_voter_history.last().map(|commit| &commit.voters)
+        roster
+            .directory_voter_history
+            .last()
+            .map(|commit| &commit.voters)
             .or(roster.directory_voters.as_ref())
     }
 
     pub(crate) fn permits_voter(
-        &self, roster: &ServerRoster, bootstrap: &acheflow_media_api::server_membership::QuorumVoters, id: &str,
+        &self,
+        roster: &ServerRoster,
+        bootstrap: &acheflow_media_api::server_membership::QuorumVoters,
+        id: &str,
     ) -> bool {
         if id != roster.coordinator_id && !roster.members.iter().any(|member| member.id == id) {
             return false;
         }
         let includes = |voters: &acheflow_media_api::server_membership::DirectoryVoters| {
-            voters.server_ids.binary_search_by(|node| node.as_str().cmp(id)).is_ok()
+            voters
+                .server_ids
+                .binary_search_by(|node| node.as_str().cmp(id))
+                .is_ok()
         };
         (self.workspace_raft() && QuorumNode::from_roster(roster, id).is_some())
             || includes(bootstrap)
             || (self.workspace_id.is_none()
                 && self.active_learner(roster, id).is_some()
                 && (self.target(roster).is_some_and(includes)
-                    || roster.directory_voter_history.iter().any(|commit| includes(&commit.voters))))
+                    || roster
+                        .directory_voter_history
+                        .iter()
+                        .any(|commit| includes(&commit.voters))))
     }
 
     pub(crate) fn learner<'a>(&self, roster: &'a ServerRoster, id: &str) -> Option<&'a QuorumNode> {

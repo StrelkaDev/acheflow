@@ -106,7 +106,10 @@ keep video encoders running. Transport and video-profile changes still require
 Stop/Start. Source meters report zero after 500 ms without decoded PCM. On the
 visible Mixer, Studio or Sources tab, the client requests block peaks up to ten
 times per second and interpolates the meter bars over 200 ms. These indicators
-show level only. Local audio playback remains unimplemented.
+show level only. For local playback, choose **Listen** on one input track
+or running scene bus in Studio. **Monitor volume** affects only this device.
+Listening requires Studio View and Media Manage. Select the playback device
+under **Settings → General → Audio monitoring**.
 
 ## Verification required across the complete path
 
@@ -132,8 +135,9 @@ show level only. Local audio playback remains unimplemented.
   saturation, timestamp gaps, duplicate blocks and queue bounds.
 - The real loopback scene-mixer test checks independent sources and tracks through
   two destinations, live routes/mute/scene edits, applied meters and reconnect.
-- This is stereo mixing, not multichannel destination encoding or monitoring
-  playback. Long-duration drift and production A/V latency remain unqualified.
+- The mixer tests cover stereo output. Check local monitoring on the intended
+  device and repeat the [timing probe](development.md#sustained-av-timing)
+  under production load.
 
 Run the real decoder and complete scene-mixer acceptance tests on a host with
 FFmpeg and a working GPU adapter:

@@ -147,7 +147,10 @@ struct Disk {
     invitations: Vec<StoredInvite>,
     #[serde(default)]
     personal_accounts: Vec<StoredPersonalAccount>,
-    #[serde(default, skip_serializing_if = "server_membership::Membership::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "server_membership::Membership::is_empty"
+    )]
     server_membership: server_membership::Membership,
 }
 impl Disk {
@@ -338,13 +341,17 @@ impl Registry {
                 }
                 let new_quorum_key = disk.quorum_signing_key.is_none();
                 if new_quorum_key {
-                    disk.quorum_signing_key = Some(server_membership::directory_authority::generate_key()?);
+                    disk.quorum_signing_key =
+                        Some(server_membership::directory_authority::generate_key()?);
                 }
                 let new_agreement_key = disk.quorum_agreement_key.is_none();
                 if new_agreement_key {
-                    disk.quorum_agreement_key = Some(server_membership::quorum_identity::new_agreement_key()?);
+                    disk.quorum_agreement_key =
+                        Some(server_membership::quorum_identity::new_agreement_key()?);
                 }
-                if disk.server_membership.prepare_directory_authority(&disk.server_id)?
+                if disk
+                    .server_membership
+                    .prepare_directory_authority(&disk.server_id)?
                     || new_quorum_key
                     || new_agreement_key
                     || disk.version != original_version
@@ -363,8 +370,12 @@ impl Registry {
                     owner_user: user.id.clone(),
                     users: vec![user],
                     server_id: random(16)?,
-                    quorum_signing_key: Some(server_membership::directory_authority::generate_key()?),
-                    quorum_agreement_key: Some(server_membership::quorum_identity::new_agreement_key()?),
+                    quorum_signing_key: Some(
+                        server_membership::directory_authority::generate_key()?
+                    ),
+                    quorum_agreement_key: Some(
+                        server_membership::quorum_identity::new_agreement_key()?,
+                    ),
                     owner_key: random(32)?,
                     devices: vec![],
                     invitations: vec![],
@@ -379,7 +390,8 @@ impl Registry {
         let collectors = server_membership::Collectors::after_open(
             disk.server_membership.has_membership_history(),
         );
-        let shared_chat = match server_membership::ChatFeed::open(path.with_extension("chat.jsonl")) {
+        let shared_chat = match server_membership::ChatFeed::open(path.with_extension("chat.jsonl"))
+        {
             Ok(feed) => Some(feed),
             Err(_) => {
                 crate::desktop::log(format_args!("Shared chat history is unavailable."));

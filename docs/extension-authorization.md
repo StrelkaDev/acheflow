@@ -112,8 +112,8 @@ credentials or automatic application defaults.
 - Google native: create a **Desktop app** OAuth client and enable YouTube Data API v3.
   The guest uses an authorization code with S256 PKCE and can renew a returned
   refresh token. Enter the Desktop client's application secret in local Application
-  setup; it is stored with that workspace's credentials. An explicit trusted-server
-  connection also copies it so the server can renew the account. It is never sent
+  setup; it is stored with that workspace's credentials. For server renewal,
+  configure the application during separate server account setup. It is never sent
   to another browser. The current guest manifest requires this input before
   Connect. Qualify the configured application's token exchange and renewal
   separately from creating its registration.
@@ -264,8 +264,7 @@ have persistent access to its credential store.
 ## Personal accounts on the trusted server
 
 This is a migration-only section. Earlier server-held personal copies remain
-listable/deletable by their authenticated owner in **Client → Old personal accounts
-stored on this server**. Reauthorize in Client on each device before deleting a
+listable/deletable by their authenticated owner in **Server → Clean up old account copies**. Reauthorize in Client on each device before deleting a
 copy. The UI never downloads secrets or automatically removes the sole copy.
 A locked server vault retains cleanup metadata so deletion can be retried after
 unlocking. Old personal upload/send endpoints return 410 and cannot execute actions.

@@ -29,7 +29,10 @@ fn app() -> Element {
             ..Default::default()
         };
         if moderation {
-            let config = workspace.client_extensions.entry("alpha".into()).or_default();
+            let config = workspace
+                .client_extensions
+                .entry("alpha".into())
+                .or_default();
             config.enabled = true;
             config.config.insert("chat.delete".into(), "true".into());
             config.config.insert("user.timeout".into(), "true".into());

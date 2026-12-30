@@ -1,17 +1,24 @@
 use super::{
-    registry::server_membership::{directory_replica::DirectoryReplica, directory_voters::CommitReceipt, handoff::{HandoffChallenge, ReadyDirectory, SignedHandoff, TransferCheck}},
+    registry::server_membership::{
+        directory_replica::DirectoryReplica,
+        directory_voters::CommitReceipt,
+        handoff::{HandoffChallenge, ReadyDirectory, SignedHandoff, TransferCheck},
+    },
     *,
 };
 mod directory_recovery;
 mod shared_chat;
-use super::registry::server_membership::directory_recovery::{RecoveryPublication, RecoveryReceipt};
+use super::registry::server_membership::directory_recovery::{
+    RecoveryPublication, RecoveryReceipt,
+};
 use acheflow_media_api::{
     access::Invitation,
     peer_messages::{ActiveWorkspace, MessageSupport, ServerMessageSupport},
     server_membership::{
-        ChatCollectorLease, ChatCollectorRequest, ConnectServerRequest, PeerSnapshot,
+        ChatCollectorLease, ChatCollectorRequest, ConnectServerRequest, DirectoryAttestation,
+        DirectoryHandoffStatus, DirectoryRecoveryStatus, DirectoryVoters, PeerSnapshot,
         ServerConnection, ServerInviteRequest, ServerJoinRequest, ServerJoinResponse, ServerRole,
-        DirectoryAttestation, DirectoryHandoffStatus, DirectoryRecoveryStatus, DirectoryVoters, ServerRoster, SetDirectoryVoters, SetServerAnchor, SetWorkspaceVoters, TransferDirectory,
+        ServerRoster, SetDirectoryVoters, SetServerAnchor, SetWorkspaceVoters, TransferDirectory,
         WorkspaceVoterReplacement, WorkspaceVoters,
     },
 };
@@ -36,8 +43,10 @@ const DIRECTORY_SEAL_HEADER: &str = "x-acheflow-directory-write-seal";
 const DIRECTORY_HISTORY_HEADER: &str = "x-acheflow-directory-voter-history";
 const DIRECTORY_CHANGE_HEADER: &str = "x-acheflow-directory-voter-change";
 pub(super) const DIRECTORY_WRITE_SEAL_PATH: &str = "/api/server-membership/directory/write-seal";
-pub(super) const DIRECTORY_RECOVERY_RECEIPT_PATH: &str = "/api/server-membership/directory/recovery-receipt";
-pub(super) const DIRECTORY_RECOVERY_CERTIFICATE_PATH: &str = "/api/server-membership/directory/recovery-certificate";
+pub(super) const DIRECTORY_RECOVERY_RECEIPT_PATH: &str =
+    "/api/server-membership/directory/recovery-receipt";
+pub(super) const DIRECTORY_RECOVERY_CERTIFICATE_PATH: &str =
+    "/api/server-membership/directory/recovery-certificate";
 const DIRECTORY_VOTER_AUTHORITY_HEADER: &str = "x-acheflow-directory-authority";
 const DIRECTORY_MANAGED_ROLES_HEADER: &str = "x-acheflow-directory-managed-roles";
 pub(super) const DIRECTORY_COMMIT_PATH: &str = "/api/server-membership/directory/voter-commit";
@@ -111,7 +120,6 @@ impl Link {
         let (status, checked) = saved.as_ref()?;
         (checked.elapsed() < Duration::from_secs(12)).then(|| status.clone())
     }
-
 }
 
 pub(super) fn routes() -> Router<Arc<Access>> {
@@ -123,13 +131,22 @@ pub(super) fn routes() -> Router<Arc<Access>> {
         .route("/api/server-membership/peer-roster", get(peer_roster))
         .route(DISCOVERY_PATH, post(discover))
         .route(DIRECTORY_COMMIT_PATH, post(record_directory_commit))
-        .route(DIRECTORY_RECOVERY_RECEIPT_PATH, post(record_directory_recovery_receipt))
-        .route(DIRECTORY_RECOVERY_CERTIFICATE_PATH, get(directory_recovery_certificate))
+        .route(
+            DIRECTORY_RECOVERY_RECEIPT_PATH,
+            post(record_directory_recovery_receipt),
+        )
+        .route(
+            DIRECTORY_RECOVERY_CERTIFICATE_PATH,
+            get(directory_recovery_certificate),
+        )
         .route(DIRECTORY_REPLICA_PATH, get(directory_replica))
         .route(HANDOFF_READY_PATH, post(mark_directory_ready))
         .route(HANDOFF_CHALLENGE_PATH, post(answer_directory_challenge))
         .route(HANDOFF_PATH, post(transfer_directory))
-        .route("/api/server-membership/anchors/{id}", put(set_server_anchor))
+        .route(
+            "/api/server-membership/anchors/{id}",
+            put(set_server_anchor),
+        )
         .route(
             "/api/server-membership/chat-collector",
             post(chat_collector),
@@ -145,13 +162,24 @@ pub(super) fn routes() -> Router<Arc<Access>> {
         .layer(DefaultBodyLimit::max(4096))
         .merge(
             Router::new()
-                .route("/api/server-membership/workspaces/{id}/voters", put(set_workspace_voters))
-                .route("/api/server-membership/workspaces/{id}/leadership-transfer", post(transfer_workspace_leadership))
-                .route("/api/server-membership/workspaces/{id}/voter-replacement",
-                    get(workspace_replacement_policy).put(save_workspace_replacement_policy))
+                .route(
+                    "/api/server-membership/workspaces/{id}/voters",
+                    put(set_workspace_voters),
+                )
+                .route(
+                    "/api/server-membership/workspaces/{id}/leadership-transfer",
+                    post(transfer_workspace_leadership),
+                )
+                .route(
+                    "/api/server-membership/workspaces/{id}/voter-replacement",
+                    get(workspace_replacement_policy).put(save_workspace_replacement_policy),
+                )
                 .route(DIRECTORY_VOTERS_PATH, put(set_directory_voters))
                 .route(DIRECTORY_CHANGE_PATH, put(propose_directory_voter_change))
-                .route(&format!("{DIRECTORY_LEARNERS_PATH}{{id}}"), put(admit_directory_learner))
+                .route(
+                    &format!("{DIRECTORY_LEARNERS_PATH}{{id}}"),
+                    put(admit_directory_learner),
+                )
                 .layer(DefaultBodyLimit::max(8192)),
         )
         .merge(
@@ -175,9 +203,14 @@ async fn invite(
     Json(request): Json<ServerInviteRequest>,
 ) -> Result<Json<Invitation>, Error> {
     if access.registry.recovery_anchor() {
-        return super::directory_quorum::managed::invite(&access, &principal.0, request.role).await.map(Json);
+        return super::directory_quorum::managed::invite(&access, &principal.0, request.role)
+            .await
+            .map(Json);
     }
-    access.registry.invite_server(&principal.0, request.role, now()).map(Json)
+    access
+        .registry
+        .invite_server(&principal.0, request.role, now())
+        .map(Json)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -195,26 +228,48 @@ async fn join(
 ) -> Result<Json<JoinedDirectory>, Error> {
     let token = bearer(&headers);
     if access.registry.recovery_anchor() {
-        if !headers.get(DIRECTORY_MANAGED_ROLES_HEADER).is_some_and(|value| value == "3") {
-            return Err(Error(409, "This server does not support quorum-managed enrollment."));
-        }
-        if !headers.get(DIRECTORY_VOTER_AUTHORITY_HEADER).is_some_and(|value| value == "1")
-            && access.directory_recovery.publication().is_none_or(|publication| {
-                !publication.readiness.voter_authorizations.is_empty()
-                    || publication.managed_roles.is_some_and(|view| !view.roles.voter_authorizations.is_empty())
-            })
+        if !headers
+            .get(DIRECTORY_MANAGED_ROLES_HEADER)
+            .is_some_and(|value| value == "3")
         {
-            return Err(Error(409, "This server does not support certified directory enrollment."));
+            return Err(Error(
+                409,
+                "This server does not support quorum-managed enrollment.",
+            ));
+        }
+        if !headers
+            .get(DIRECTORY_VOTER_AUTHORITY_HEADER)
+            .is_some_and(|value| value == "1")
+            && access
+                .directory_recovery
+                .publication()
+                .is_none_or(|publication| {
+                    !publication.readiness.voter_authorizations.is_empty()
+                        || publication
+                            .managed_roles
+                            .is_some_and(|view| !view.roles.voter_authorizations.is_empty())
+                })
+        {
+            return Err(Error(
+                409,
+                "This server does not support certified directory enrollment.",
+            ));
         }
         let token = token.ok_or(Error(401, "A server credential is required."))?;
         let recovery = super::directory_quorum::managed::join(&access, request, token).await?;
         return Ok(Json(JoinedDirectory {
-            joined: ServerJoinResponse { token: token.to_owned(), roster: recovery.checkpoint.roster.clone() },
+            joined: ServerJoinResponse {
+                token: token.to_owned(),
+                roster: recovery.checkpoint.roster.clone(),
+            },
             recovery: Some(recovery),
         }));
     }
     let joined = access.registry.join_server(request, token, now())?;
-    Ok(Json(JoinedDirectory { joined, recovery: None }))
+    Ok(Json(JoinedDirectory {
+        joined,
+        recovery: None,
+    }))
 }
 
 pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -307,11 +362,15 @@ async fn refresh_directory_replica(access: &Access) -> Result<(), Error> {
     let Some((endpoint, token)) = access.registry.directory_replica_source() else {
         return Ok(());
     };
-    let response = access.membership_link.client
+    let response = access
+        .membership_link
+        .client
         .get(format!("{endpoint}{DIRECTORY_REPLICA_PATH}"))
         .timeout(Duration::from_secs(2))
         .bearer_auth(&token)
-        .send().await.map_err(|_| offline())?;
+        .send()
+        .await
+        .map_err(|_| offline())?;
     if !response.status().is_success() {
         return Err(offline());
     }
@@ -328,30 +387,46 @@ async fn discover(
     if let Some(response) = handoff_response(&access, token)? {
         return Ok(response);
     }
-    let workspace = headers.get(WORKSPACE_HEADER).map(|value| {
-        let id = value.to_str().map_err(|_| Error(400, "Invalid workspace announcement."))?;
-        Ok(if id.is_empty() {
-            ActiveWorkspace::Inactive
-        } else {
-            ActiveWorkspace::Active {id:id.into()}
+    let workspace = headers
+        .get(WORKSPACE_HEADER)
+        .map(|value| {
+            let id = value
+                .to_str()
+                .map_err(|_| Error(400, "Invalid workspace announcement."))?;
+            Ok(if id.is_empty() {
+                ActiveWorkspace::Inactive
+            } else {
+                ActiveWorkspace::Active { id: id.into() }
+            })
         })
-    }).transpose()?;
+        .transpose()?;
     let quorum_proof = quorum_header(&headers, QUORUM_PROOF_HEADER)?;
     let agreement = quorum_header(&headers, QUORUM_AGREEMENT_HEADER)?;
     peer_response(
         access
             .registry
-            .announce_message_support(token, support, workspace, quorum_proof, agreement, quorum_version(&headers))
+            .announce_message_support(
+                token,
+                support,
+                workspace,
+                quorum_proof,
+                agreement,
+                quorum_version(&headers),
+            )
             .map(|mut directory| {
                 let (saved_project, executor_rules) = access.host.runtime.saved_project_and_rules();
-                stamp_workspace(&mut directory.message_support, &directory.roster.coordinator_id, &saved_project);
+                stamp_workspace(
+                    &mut directory.message_support,
+                    &directory.roster.coordinator_id,
+                    &saved_project,
+                );
                 PeerSnapshot {
-                    roster:directory.roster,
+                    roster: directory.roster,
                     saved_project: Some(saved_project),
                     executor_rules,
-                    message_support:directory.message_support,
-                    workspace_voters:directory.workspace_voters,
-                    directory_authority:Some(directory.directory_authority),
+                    message_support: directory.message_support,
+                    workspace_voters: directory.workspace_voters,
+                    directory_authority: Some(directory.directory_authority),
                 }
             }),
     )
@@ -369,7 +444,9 @@ async fn seal_directory_writes(
     Extension(principal): Extension<Principal>,
     Json(publication): Json<RecoveryPublication>,
 ) -> Result<StatusCode, Error> {
-    access.registry.seal_directory_writes(&principal.0, publication, now())?;
+    access
+        .registry
+        .seal_directory_writes(&principal.0, publication, now())?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -385,8 +462,13 @@ async fn record_directory_recovery_receipt(
     Json(receipt): Json<DirectoryRecoveryReceipt>,
 ) -> Result<StatusCode, Error> {
     match receipt {
-        DirectoryRecoveryReceipt::Leadership(receipt) => access.directory_recovery.submit(receipt)?,
-        DirectoryRecoveryReceipt::Voters(receipt) => access.directory_recovery.voter_authorizations.submit(receipt)?,
+        DirectoryRecoveryReceipt::Leadership(receipt) => {
+            access.directory_recovery.submit(receipt)?
+        }
+        DirectoryRecoveryReceipt::Voters(receipt) => access
+            .directory_recovery
+            .voter_authorizations
+            .submit(receipt)?,
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -399,7 +481,8 @@ async fn directory_recovery_certificate(
     let mut publication = access.directory_recovery.publication();
     match publication.as_ref() {
         Some(publication) => {
-            if !super::directory_quorum::managed::recovery_peer(&access, token, publication).await? {
+            if !super::directory_quorum::managed::recovery_peer(&access, token, publication).await?
+            {
                 return Err(Error(401, "Server credential is invalid or revoked."));
             }
         }
@@ -408,14 +491,21 @@ async fn directory_recovery_certificate(
         }
     }
     if let Some(publication) = publication.as_mut() {
-        let version = headers.get(DIRECTORY_MANAGED_ROLES_HEADER).and_then(|value| value.to_str().ok());
-        let supports_authority = headers.get(DIRECTORY_VOTER_AUTHORITY_HEADER)
+        let version = headers
+            .get(DIRECTORY_MANAGED_ROLES_HEADER)
+            .and_then(|value| value.to_str().ok());
+        let supports_authority = headers
+            .get(DIRECTORY_VOTER_AUTHORITY_HEADER)
             .is_some_and(|value| value == "1");
         if !supports_authority && !publication.readiness.voter_authorizations.is_empty() {
-            return Err(Error(503, "The peer does not support certified directory authority."));
+            return Err(Error(
+                503,
+                "The peer does not support certified directory authority.",
+            ));
         }
         let understood = publication.managed_roles.as_ref().is_none_or(|view| {
-            let membership_only = view.roles.anchors.is_empty() && view.roles.workspace_voters.is_empty();
+            let membership_only =
+                view.roles.anchors.is_empty() && view.roles.workspace_voters.is_empty();
             let previous_schema = view.roles.network_voter_history.is_empty()
                 && view.roles.network_voter_change.is_none()
                 && view.roles.voter_authorizations.is_empty();
@@ -423,7 +513,12 @@ async fn directory_recovery_certificate(
                 Some("4") => supports_authority || view.roles.voter_authorizations.is_empty(),
                 Some("3") => previous_schema,
                 Some("2") => previous_schema && membership_only,
-                Some("1") => previous_schema && membership_only && view.roles.admitted.is_empty() && view.roles.removed.is_empty(),
+                Some("1") => {
+                    previous_schema
+                        && membership_only
+                        && view.roles.admitted.is_empty()
+                        && view.roles.removed.is_empty()
+                }
                 _ => false,
             }
         });
@@ -442,26 +537,40 @@ async fn record_directory_commit(
     Json(report): Json<SignedCommitReceipt>,
 ) -> Result<StatusCode, Error> {
     let token = bearer(&headers).ok_or(Error(401, "A server credential is required."))?;
-    access.registry.record_directory_commit(Some(token), report.receipt, report.proof)?;
+    access
+        .registry
+        .record_directory_commit(Some(token), report.receipt, report.proof)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn report_directory_commit(access: &Access, key: &[u8; 32], receipt: CommitReceipt) -> Result<(), Error> {
-    let proof = access.registry.sign_quorum_message(key, &receipt.signing_bytes()?)?;
+pub(super) async fn report_directory_commit(
+    access: &Access,
+    key: &[u8; 32],
+    receipt: CommitReceipt,
+) -> Result<(), Error> {
+    let proof = access
+        .registry
+        .sign_quorum_message(key, &receipt.signing_bytes()?)?;
     let Some(upstream) = access.registry.upstream() else {
-        return access.registry.record_directory_commit(None, receipt, proof);
+        return access
+            .registry
+            .record_directory_commit(None, receipt, proof);
     };
     if upstream.revoked {
         return Err(offline());
     }
     let report = SignedCommitReceipt { receipt, proof };
-    let response = access.membership_link.client
+    let response = access
+        .membership_link
+        .client
         .post(format!("{}{DIRECTORY_COMMIT_PATH}", upstream.endpoint))
         .timeout(Duration::from_secs(2))
         .header("x-acheflow-request", "1")
         .bearer_auth(upstream.token)
         .json(&report)
-        .send().await.map_err(|_| offline())?;
+        .send()
+        .await
+        .map_err(|_| offline())?;
     if !response.status().is_success() {
         return Err(offline());
     }
@@ -475,13 +584,15 @@ async fn set_server_anchor(
     Json(anchor): Json<SetServerAnchor>,
 ) -> Result<StatusCode, Error> {
     let url = match &anchor {
-        SetServerAnchor::Enabled {url} => Some(url.as_str()),
+        SetServerAnchor::Enabled { url } => Some(url.as_str()),
         SetServerAnchor::Disabled => None,
     };
     if access.registry.recovery_anchor() {
         super::directory_quorum::managed::set_anchor(&access, &principal.0, server_id, url).await?;
     } else {
-        access.registry.set_server_anchor(&principal.0, &server_id, url, now())?;
+        access
+            .registry
+            .set_server_anchor(&principal.0, &server_id, url, now())?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -492,16 +603,27 @@ async fn set_workspace_voters(
     Path(workspace): Path<String>,
     Json(voters): Json<SetWorkspaceVoters>,
 ) -> Result<(StatusCode, Json<WorkspaceVoters>), Error> {
-    if access.registry.workspace_group(&workspace).is_some_and(|group| group.workspace_raft())
+    if access
+        .registry
+        .workspace_group(&workspace)
+        .is_some_and(|group| group.workspace_raft())
         && (super::workspace_quorum::running(&access)
             || (access.host.owns(&workspace) && voters.expected_revision > 0))
     {
-        access.registry.authorize_recovery_admin(&principal.0, now())?;
+        access
+            .registry
+            .authorize_recovery_admin(&principal.0, now())?;
         let target = super::workspace_quorum::set_voters(&access, workspace, voters).await?;
         return Ok((StatusCode::ACCEPTED, Json(target)));
     }
     let result = if access.registry.recovery_anchor() {
-        super::directory_quorum::managed::set_workspace_voters(&access, &principal.0, workspace, voters).await?
+        super::directory_quorum::managed::set_workspace_voters(
+            &access,
+            &principal.0,
+            workspace,
+            voters,
+        )
+        .await?
     } else {
         let local = access.host.runtime.workspace.read().unwrap();
         access.registry.set_workspace_voters(
@@ -520,8 +642,12 @@ async fn workspace_replacement_policy(
     Extension(principal): Extension<Principal>,
     Path(workspace): Path<String>,
 ) -> Result<Json<WorkspaceVoterReplacement>, Error> {
-    access.registry.authorize_recovery_admin(&principal.0, now())?;
-    super::workspace_quorum::replacement_policy(&access, &workspace).await.map(Json)
+    access
+        .registry
+        .authorize_recovery_admin(&principal.0, now())?;
+    super::workspace_quorum::replacement_policy(&access, &workspace)
+        .await
+        .map(Json)
 }
 
 async fn save_workspace_replacement_policy(
@@ -530,8 +656,12 @@ async fn save_workspace_replacement_policy(
     Path(workspace): Path<String>,
     Json(policy): Json<WorkspaceVoterReplacement>,
 ) -> Result<Json<WorkspaceVoterReplacement>, Error> {
-    access.registry.authorize_recovery_admin(&principal.0, now())?;
-    super::workspace_quorum::save_replacement_policy(&access, workspace, policy).await.map(Json)
+    access
+        .registry
+        .authorize_recovery_admin(&principal.0, now())?;
+    super::workspace_quorum::save_replacement_policy(&access, workspace, policy)
+        .await
+        .map(Json)
 }
 
 async fn transfer_workspace_leadership(
@@ -540,7 +670,9 @@ async fn transfer_workspace_leadership(
     Path(workspace): Path<String>,
     Json(request): Json<acheflow_media_api::server_membership::TransferWorkspaceLeadership>,
 ) -> Result<StatusCode, Error> {
-    access.registry.authorize_recovery_admin(&principal.0, now())?;
+    access
+        .registry
+        .authorize_recovery_admin(&principal.0, now())?;
     super::workspace_quorum::transfer_leadership(&access, &workspace, request).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -550,7 +682,10 @@ async fn set_directory_voters(
     Extension(principal): Extension<Principal>,
     Json(voters): Json<SetDirectoryVoters>,
 ) -> Result<Json<DirectoryVoters>, Error> {
-    access.registry.set_directory_voters(&principal.0, voters, now()).map(Json)
+    access
+        .registry
+        .set_directory_voters(&principal.0, voters, now())
+        .map(Json)
 }
 
 async fn admit_directory_learner(
@@ -558,7 +693,9 @@ async fn admit_directory_learner(
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Error> {
-    access.registry.admit_directory_learner(&principal.0, &id, now())?;
+    access
+        .registry
+        .admit_directory_learner(&principal.0, &id, now())?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -568,10 +705,14 @@ async fn propose_directory_voter_change(
     Json(voters): Json<SetDirectoryVoters>,
 ) -> Result<(StatusCode, Json<DirectoryVoters>), Error> {
     if access.registry.recovery_anchor() {
-        let target = super::directory_quorum::managed::set_network_voters(&access, &principal.0, voters).await?;
+        let target =
+            super::directory_quorum::managed::set_network_voters(&access, &principal.0, voters)
+                .await?;
         return Ok((StatusCode::ACCEPTED, Json(target)));
     }
-    let target = access.registry.propose_directory_voter_change(&principal.0, voters, now())?;
+    let target = access
+        .registry
+        .propose_directory_voter_change(&principal.0, voters, now())?;
     Ok((StatusCode::ACCEPTED, Json(target)))
 }
 
@@ -580,9 +721,14 @@ fn stamp_workspace(
     server: &str,
     project: &acheflow_media_api::server_workspace::SavedProject,
 ) {
-    if let Some(record) = directory.iter_mut().find(|record| record.server_id == server) {
+    if let Some(record) = directory
+        .iter_mut()
+        .find(|record| record.server_id == server)
+    {
         record.workspace = Some(match &project.summary {
-            Some(summary) => ActiveWorkspace::Active {id:summary.id.clone()},
+            Some(summary) => ActiveWorkspace::Active {
+                id: summary.id.clone(),
+            },
             None => ActiveWorkspace::Inactive,
         });
     }
@@ -590,11 +736,14 @@ fn stamp_workspace(
 
 fn handoff_response(access: &Access, token: &str) -> Result<Option<Response>, Error> {
     match access.registry.handoff_for_peer(token) {
-        Ok(Some(transfer)) => Ok(Some((
-            StatusCode::CONFLICT,
-            [(HANDOFF_HEADER, "1")],
-            Json(transfer),
-        ).into_response())),
+        Ok(Some(transfer)) => Ok(Some(
+            (
+                StatusCode::CONFLICT,
+                [(HANDOFF_HEADER, "1")],
+                Json(transfer),
+            )
+                .into_response(),
+        )),
         Ok(None) => Ok(None),
         Err(error) => peer_response(Err(error)).map(Some),
     }
@@ -614,7 +763,10 @@ async fn answer_directory_challenge(
     State(access): State<Arc<Access>>,
     Json(challenge): Json<HandoffChallenge>,
 ) -> Result<Json<DirectoryAttestation>, Error> {
-    access.registry.answer_directory_challenge(challenge, now()).map(Json)
+    access
+        .registry
+        .answer_directory_challenge(challenge, now())
+        .map(Json)
 }
 
 async fn transfer_directory(
@@ -622,36 +774,68 @@ async fn transfer_directory(
     Extension(principal): Extension<Principal>,
     Json(request): Json<TransferDirectory>,
 ) -> Result<Json<DirectoryHandoffStatus>, Error> {
-    let (url, challenge) = match access.registry.prepare_directory_transfer(&principal.0, &request, now())? {
-        TransferCheck::Committed(status) => return Ok(Json(status)),
-        TransferCheck::Candidate {url,challenge} => (url,challenge),
-    };
-    let response = access.membership_link.client.post(format!("{url}{HANDOFF_CHALLENGE_PATH}"))
+    let (url, challenge) =
+        match access
+            .registry
+            .prepare_directory_transfer(&principal.0, &request, now())?
+        {
+            TransferCheck::Committed(status) => return Ok(Json(status)),
+            TransferCheck::Candidate { url, challenge } => (url, challenge),
+        };
+    let response = access
+        .membership_link
+        .client
+        .post(format!("{url}{HANDOFF_CHALLENGE_PATH}"))
         .timeout(Duration::from_secs(3))
         .header("x-acheflow-request", "1")
         .json(&challenge)
-        .send().await.map_err(|_| Error(502, "Cannot reach the selected anchor."))?;
+        .send()
+        .await
+        .map_err(|_| Error(502, "Cannot reach the selected anchor."))?;
     if !response.status().is_success() {
-        return Err(Error(409, "The selected anchor did not confirm the directory handoff."));
+        return Err(Error(
+            409,
+            "The selected anchor did not confirm the directory handoff.",
+        ));
     }
     let answer = read_limited_reply(response, 4096).await?;
     let _operation = access.membership_link.operation.lock().await;
-    access.registry.transfer_directory(&principal.0, request, challenge, answer, now()).map(Json)
+    access
+        .registry
+        .transfer_directory(&principal.0, request, challenge, answer, now())
+        .map(Json)
 }
 
 async fn report_directory_ready(access: &Access) -> Result<(), Error> {
-    let Some((endpoint, token, ready)) = access.registry.ready_directory()? else { return Ok(()) };
-    let response = access.membership_link.client.post(format!("{endpoint}{HANDOFF_READY_PATH}"))
+    let Some((endpoint, token, ready)) = access.registry.ready_directory()? else {
+        return Ok(());
+    };
+    let response = access
+        .membership_link
+        .client
+        .post(format!("{endpoint}{HANDOFF_READY_PATH}"))
         .timeout(Duration::from_secs(2))
         .header("x-acheflow-request", "1")
         .bearer_auth(token)
         .json(&ready)
-        .send().await.map_err(|_| offline())?;
-    if response.status().is_success() { Ok(()) } else { Err(offline()) }
+        .send()
+        .await
+        .map_err(|_| offline())?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(offline())
+    }
 }
 
-async fn process_handoff(access: &Access, token: &str, transfer: SignedHandoff) -> Result<(), Error> {
-    access.registry.confirm_directory_handoff(token, &transfer)?;
+async fn process_handoff(
+    access: &Access,
+    token: &str,
+    transfer: SignedHandoff,
+) -> Result<(), Error> {
+    access
+        .registry
+        .confirm_directory_handoff(token, &transfer)?;
     if transfer.claims.successor_id == access.server_id() {
         return access.registry.activate_directory_handoff(token, &transfer);
     }
@@ -659,8 +843,13 @@ async fn process_handoff(access: &Access, token: &str, transfer: SignedHandoff) 
     let mut chain = vec![transfer];
     for _ in 0..MAX_HANDOFF_HOPS {
         let previous = chain.last().ok_or_else(offline)?;
-        let response = access.membership_link.client
-            .get(format!("{}/api/server-membership/peer-roster", previous.claims.successor_url))
+        let response = access
+            .membership_link
+            .client
+            .get(format!(
+                "{}/api/server-membership/peer-roster",
+                previous.claims.successor_url
+            ))
             .timeout(OUTBOUND_TIMEOUT)
             .header(VERSION_HEADER, VERSION)
             .header(QUORUM_KEYS_HEADER, "2")
@@ -670,7 +859,9 @@ async fn process_handoff(access: &Access, token: &str, transfer: SignedHandoff) 
             .header(DIRECTORY_HISTORY_HEADER, "2")
             .header(DIRECTORY_SEAL_HEADER, "1")
             .bearer_auth(token)
-            .send().await.map_err(|_| offline())?;
+            .send()
+            .await
+            .map_err(|_| offline())?;
         check_reply(&response)?;
         if is_handoff(&response) {
             let next: SignedHandoff = read_limited_reply(response, MAX_REPLY).await?;
@@ -678,7 +869,9 @@ async fn process_handoff(access: &Access, token: &str, transfer: SignedHandoff) 
             chain.push(next);
         } else if response.status().is_success() {
             let snapshot = read_limited_reply(response, MAX_DISCOVERY_REPLY).await?;
-            return access.registry.follow_directory_handoff(token, &chain, snapshot);
+            return access
+                .registry
+                .follow_directory_handoff(token, &chain, snapshot);
         } else {
             return Err(offline());
         }
@@ -688,31 +881,79 @@ async fn process_handoff(access: &Access, token: &str, transfer: SignedHandoff) 
 
 fn is_handoff(response: &reqwest::Response) -> bool {
     response.status() == StatusCode::CONFLICT
-        && response.headers().get(HANDOFF_HEADER).is_some_and(|value| value == "1")
+        && response
+            .headers()
+            .get(HANDOFF_HEADER)
+            .is_some_and(|value| value == "1")
 }
 
 fn quorum_version(headers: &HeaderMap) -> u8 {
-    match headers.get(QUORUM_KEYS_HEADER).and_then(|value| value.to_str().ok()) {
-        Some("2") if headers.get(DIRECTORY_SEAL_HEADER).is_some_and(|value| value == "1") => 8,
-        Some("2") if headers.get(DIRECTORY_HISTORY_HEADER).is_some_and(|value| value == "2") => 7,
-        Some("2") if headers.get(DIRECTORY_HISTORY_HEADER).is_some_and(|value| value == "1") => 6,
-        Some("2") if headers.get(DIRECTORY_CHANGE_HEADER).is_some_and(|value| value == "1") => 5,
-        Some("2") if headers.get(DIRECTORY_LEARNERS_HEADER).is_some_and(|value| value == "1") => 4,
-        Some("2") if headers.get(DIRECTORY_VOTERS_HEADER).is_some_and(|value| value == "1") => 3,
+    match headers
+        .get(QUORUM_KEYS_HEADER)
+        .and_then(|value| value.to_str().ok())
+    {
+        Some("2")
+            if headers
+                .get(DIRECTORY_SEAL_HEADER)
+                .is_some_and(|value| value == "1") =>
+        {
+            8
+        }
+        Some("2")
+            if headers
+                .get(DIRECTORY_HISTORY_HEADER)
+                .is_some_and(|value| value == "2") =>
+        {
+            7
+        }
+        Some("2")
+            if headers
+                .get(DIRECTORY_HISTORY_HEADER)
+                .is_some_and(|value| value == "1") =>
+        {
+            6
+        }
+        Some("2")
+            if headers
+                .get(DIRECTORY_CHANGE_HEADER)
+                .is_some_and(|value| value == "1") =>
+        {
+            5
+        }
+        Some("2")
+            if headers
+                .get(DIRECTORY_LEARNERS_HEADER)
+                .is_some_and(|value| value == "1") =>
+        {
+            4
+        }
+        Some("2")
+            if headers
+                .get(DIRECTORY_VOTERS_HEADER)
+                .is_some_and(|value| value == "1") =>
+        {
+            3
+        }
         Some("2") => 2,
         Some("1") => 1,
         _ => 0,
     }
 }
 
-fn quorum_header<T: DeserializeOwned>(headers: &HeaderMap, name: &'static str) -> Result<Option<T>, Error> {
-    headers.get(name).map(|value| {
-        let bytes = value.as_bytes();
-        if bytes.len() > 768 {
-            return Err(Error(400, "Invalid quorum identity header."));
-        }
-        serde_json::from_slice(bytes).map_err(|_| Error(400, "Invalid quorum identity header."))
-    }).transpose()
+fn quorum_header<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    name: &'static str,
+) -> Result<Option<T>, Error> {
+    headers
+        .get(name)
+        .map(|value| {
+            let bytes = value.as_bytes();
+            if bytes.len() > 768 {
+                return Err(Error(400, "Invalid quorum identity header."));
+            }
+            serde_json::from_slice(bytes).map_err(|_| Error(400, "Invalid quorum identity header."))
+        })
+        .transpose()
 }
 
 fn peer_response(result: Result<PeerSnapshot, Error>) -> Result<Response, Error> {
@@ -759,7 +1000,9 @@ async fn set_role(
     if access.registry.recovery_anchor() {
         super::directory_quorum::managed::set_role(&access, &principal.0, id, role).await?;
     } else {
-        access.registry.set_server_role(&principal.0, &id, role, now())?;
+        access
+            .registry
+            .set_server_role(&principal.0, &id, role, now())?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -807,7 +1050,11 @@ fn connection_status(access: &Access, principal: &Principal) -> Result<ServerCon
         access.membership_link.fresh.load(Ordering::Acquire),
     )?;
     let project = access.host.runtime.saved_project();
-    stamp_workspace(&mut connection.message_support, &principal.0.server_id, &project);
+    stamp_workspace(
+        &mut connection.message_support,
+        &principal.0.server_id,
+        &project,
+    );
     use acheflow_media_api::server_membership::ServerConnectionState;
     if access.membership_link.incompatible.load(Ordering::Acquire)
         && matches!(
@@ -915,7 +1162,8 @@ async fn connect(
             _ => offline(),
         });
     }
-    let JoinedDirectory { joined, recovery } = read_limited_reply(response, MAX_DISCOVERY_REPLY).await?;
+    let JoinedDirectory { joined, recovery } =
+        read_limited_reply(response, MAX_DISCOVERY_REPLY).await?;
     link.incompatible.store(false, Ordering::Release);
     if joined.token != upstream.token {
         return Err(Error(
@@ -926,10 +1174,17 @@ async fn connect(
     if let Some(recovery) = recovery {
         let candidate = recovery.readiness.candidate.clone();
         let revision = recovery.checkpoint.roster.revision;
-        access.registry.accept_recovered_directory(&upstream.token, &candidate, &upstream.endpoint, recovery)?;
+        access.registry.accept_recovered_directory(
+            &upstream.token,
+            &candidate,
+            &upstream.endpoint,
+            recovery,
+        )?;
         link.fresh.store(false, Ordering::Release);
         link.update_recovery(Some(DirectoryRecoveryStatus {
-            anchor_id: candidate, endpoint: upstream.endpoint, roster_revision: revision,
+            anchor_id: candidate,
+            endpoint: upstream.endpoint,
+            roster_revision: revision,
         }));
     } else {
         access.registry.accept_upstream_roster(joined.roster)?;
@@ -976,10 +1231,11 @@ pub(super) async fn refresh(access: &Access) {
     };
     let preferred = upstream.recovery_route();
     if let Some((anchor, endpoint)) = preferred {
-        let recovery = match directory_recovery::read(access, &upstream.token, anchor, endpoint).await {
-            Ok(status) => Some(status),
-            Err(_) => directory_recovery::discover(access, Some(anchor)).await,
-        };
+        let recovery =
+            match directory_recovery::read(access, &upstream.token, anchor, endpoint).await {
+                Ok(status) => Some(status),
+                Err(_) => directory_recovery::discover(access, Some(anchor)).await,
+            };
         if let Some(status) = recovery {
             link.fresh.store(false, Ordering::Release);
             link.update_recovery(Some(status));
@@ -989,7 +1245,10 @@ pub(super) async fn refresh(access: &Access) {
     let live = async {
         let started = Instant::now();
         let project = access.host.runtime.saved_project();
-        let workspace = project.summary.as_ref().map_or("", |summary| summary.id.as_str());
+        let workspace = project
+            .summary
+            .as_ref()
+            .map_or("", |summary| summary.id.as_str());
         let mut discovery = link
             .client
             .post(format!("{}{DISCOVERY_PATH}", upstream.endpoint))
@@ -1013,10 +1272,7 @@ pub(super) async fn refresh(access: &Access) {
             let serialized = serde_json::to_string(&agreement).map_err(|_| offline())?;
             discovery = discovery.header(QUORUM_AGREEMENT_HEADER, serialized);
         }
-        let response = discovery
-            .send()
-            .await
-            .map_err(|_| offline())?;
+        let response = discovery.send().await.map_err(|_| offline())?;
         let response = if !peer_was_revoked(&response)
             && matches!(
                 response.status(),

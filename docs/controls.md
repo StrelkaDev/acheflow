@@ -81,7 +81,8 @@ Fetch **unique viewers** separately whenever a provider supports them. Preserve
 provider scope, original window and provisional status. Do not sum uniques across
 platforms/periods or substitute chatters/concurrent counts. Twitch Get Streams
 provides current `viewer_count`; this integration claims no stream-unique endpoint.
-Polls, chat and analytics are in-memory session state.
+Session analytics are transient. [Project journals](server-access.md) retain
+bounded shared chat and platform poll history across restarts.
 
 ## 3D scenes and viewports
 

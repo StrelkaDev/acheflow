@@ -1,9 +1,8 @@
 use super::{registry::server_membership::quorum_identity::verify_relay_signature, *};
 use crate::quorum::relay::{
-    Delivery, Election, MESSAGE_TTL_MS, Packet, Poll, RelayRequest, Signed, VoteConfig,
-    QuorumGroup,
+    Delivery, Election, MESSAGE_TTL_MS, Packet, Poll, QuorumGroup, RelayRequest, Signed, VoteConfig,
 };
-use acheflow_media_api::server_membership::{DirectoryAttestation, ServerRoster, QuorumVoters};
+use acheflow_media_api::server_membership::{DirectoryAttestation, QuorumVoters, ServerRoster};
 use axum::extract::DefaultBodyLimit;
 use openraft::type_config::alias::LogIdOf;
 use openraft::vote::RaftLeaderId;
@@ -100,7 +99,10 @@ impl Scope {
     }
 
     fn voter_key(&self, group: &QuorumGroup, id: &str) -> Option<&[u8; 32]> {
-        group.permits_voter(&self.roster, &self.voters, id).then(|| self.roster.quorum_keys.get(id)).flatten()
+        group
+            .permits_voter(&self.roster, &self.voters, id)
+            .then(|| self.roster.quorum_keys.get(id))
+            .flatten()
     }
 
     fn replication_key(&self, group: &QuorumGroup, id: &str) -> Option<&[u8; 32]> {
@@ -146,8 +148,11 @@ impl Scope {
         {
             return Err(invalid());
         }
-        self.voter_key(&body.group, &body.recipient_id).ok_or_else(forbidden)?;
-        let key = self.voter_key(&body.group, &body.sender_id).ok_or_else(forbidden)?;
+        self.voter_key(&body.group, &body.recipient_id)
+            .ok_or_else(forbidden)?;
+        let key = self
+            .voter_key(&body.group, &body.sender_id)
+            .ok_or_else(forbidden)?;
         verify_relay_signature(
             key,
             &packet.proof,
@@ -161,7 +166,9 @@ impl Scope {
         proof: &DirectoryAttestation,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        let key = self.voter_key(&poll.group, &poll.recipient_id).ok_or_else(forbidden)?;
+        let key = self
+            .voter_key(&poll.group, &poll.recipient_id)
+            .ok_or_else(forbidden)?;
         verify_relay_signature(key, proof, bytes)
     }
 }

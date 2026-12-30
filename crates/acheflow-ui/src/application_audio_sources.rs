@@ -220,7 +220,7 @@ mod tests {
         let project = use_signal(Workspace::default);
         let mut expanded = use_signal(HashSet::new);
         let language = use_signal(|| Language::En);
-        let active_language = use_memo(move || language());
+        let active_language = use_memo(move || *language.read());
         use_context_provider(|| active_language);
         let indicator = use_signal(|| None::<u32>);
         let result = use_signal(|| {
@@ -234,7 +234,7 @@ mod tests {
         harness.inventory.set(Some(result));
         harness.language.set(Some(language));
         harness.indicator.set(Some(indicator));
-        let inventory = use_memo(move || result());
+        let inventory = use_memo(move || result.read().clone());
         let refresh = use_signal(|| 0u32);
         rsx! {
             ApplicationAudioChoices {project,inventory,refresh,on_added:move |id|{expanded.write().insert(id);}}

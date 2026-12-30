@@ -16,19 +16,17 @@ const DELIVERY_BYTES: usize = 32 * 1024;
 /// The voting node's authenticated routes for a quorum group. Read them
 /// again after IO to fence replies after a workspace or configuration change.
 pub trait Voter: Sync {
-    fn quorum_view(
-        &self,
-        group: &QuorumGroup,
-    ) -> io::Result<(String, ServerRoster, QuorumVoters)>;
+    fn quorum_view(&self, group: &QuorumGroup) -> io::Result<(String, ServerRoster, QuorumVoters)>;
     fn sign_quorum(&self, public_key: &[u8; 32], bytes: &[u8]) -> io::Result<DirectoryAttestation>;
 }
 
 impl Voter for Access {
-    fn quorum_view(
-        &self,
-        group: &QuorumGroup,
-    ) -> io::Result<(String, ServerRoster, QuorumVoters)> {
-        if group.workspace_id.as_deref().is_some_and(|id| !self.host.owns(id)) {
+    fn quorum_view(&self, group: &QuorumGroup) -> io::Result<(String, ServerRoster, QuorumVoters)> {
+        if group
+            .workspace_id
+            .as_deref()
+            .is_some_and(|id| !self.host.owns(id))
+        {
             return Err(scope_changed());
         }
         let (roster, voters) = self.registry.quorum_routing(group).map_err(to_io)?;
@@ -89,7 +87,9 @@ impl Client {
             return Err(scope_changed());
         }
         let proof = voter.sign_quorum(
-            scope.voter_key(&body.group, &local).ok_or_else(scope_changed)?,
+            scope
+                .voter_key(&body.group, &local)
+                .ok_or_else(scope_changed)?,
             &body.signing_bytes()?,
         )?;
         let packet = Signed { body, proof };

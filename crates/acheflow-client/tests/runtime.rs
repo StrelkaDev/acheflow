@@ -214,7 +214,9 @@ async fn client_executes_only_its_declared_interaction_once() {
             client_id: "client".into(),
             generation: 1,
             connection_id: "local".into(),
-            action: ClientAction::TriggerInteraction { id: "alpha:launch".into() },
+            action: ClientAction::TriggerInteraction {
+                id: "alpha:launch".into(),
+            },
             created_at_ms: 1000,
             expires_at_ms: 2000,
             state: InstructionState::InFlight,
@@ -222,8 +224,13 @@ async fn client_executes_only_its_declared_interaction_once() {
         },
     };
     let mut foreign = claim.clone();
-    foreign.instruction.action = ClientAction::TriggerInteraction { id: "beta:launch".into() };
-    assert_eq!(runtime.execute(foreign, 1001).await.unwrap().0.outcome, ExecutionOutcome::Rejected);
+    foreign.instruction.action = ClientAction::TriggerInteraction {
+        id: "beta:launch".into(),
+    };
+    assert_eq!(
+        runtime.execute(foreign, 1001).await.unwrap().0.outcome,
+        ExecutionOutcome::Rejected
+    );
     let (receipt, effects) = runtime.execute(claim.clone(), 1001).await.unwrap();
     assert_eq!(receipt.outcome, ExecutionOutcome::Sent);
     assert_eq!(receipt.external_id.as_deref(), Some("fixture-interaction"));

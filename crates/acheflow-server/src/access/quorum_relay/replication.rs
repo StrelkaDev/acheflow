@@ -36,9 +36,10 @@ impl Scope {
         if !header.route_allowed(
             |id| self.voter_key(&header.group, id).is_some(),
             |id| header.group.active_learner(&self.roster, id).is_some(),
-        ) || ![&header.sender_id, &header.recipient_id].iter().all(|id| {
-            self.roster.quorum_agreement_keys.contains_key(*id)
-        }) {
+        ) || ![&header.sender_id, &header.recipient_id]
+            .iter()
+            .all(|id| self.roster.quorum_agreement_keys.contains_key(*id))
+        {
             return None;
         }
         self.replication_key(&header.group, &header.sender_id)
@@ -85,7 +86,9 @@ async fn relay(
             let scope = Scope::load(&access, &body.group)?;
             let key = scope.anchor_key(&local)?;
             validate_poll(&body, &local, time, SealedFrame::POLL_LIMIT)?;
-            let recipient = scope.replication_key(&body.group, &body.recipient_id).ok_or_else(forbidden)?;
+            let recipient = scope
+                .replication_key(&body.group, &body.recipient_id)
+                .ok_or_else(forbidden)?;
             verify_relay_signature(recipient, &poll.proof, &proof_bytes)?;
             let frames = access.replication_relay.poll(&body, &scope, time)?;
             let delivery = ReplicationDelivery {

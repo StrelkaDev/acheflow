@@ -183,7 +183,11 @@ pub struct WorkspaceVoterReplacement {
 
 impl Default for WorkspaceVoterReplacement {
     fn default() -> Self {
-        Self { revision: 0, offline_after_secs: 30, standby_ids: Vec::new() }
+        Self {
+            revision: 0,
+            offline_after_secs: 30,
+            standby_ids: Vec::new(),
+        }
     }
 }
 

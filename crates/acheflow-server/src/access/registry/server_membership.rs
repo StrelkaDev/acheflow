@@ -1,25 +1,25 @@
 use super::*;
 mod collectors;
+pub(super) mod directory_authority;
 pub(in crate::access) mod directory_checkpoint;
 pub(in crate::access) mod directory_recovery;
-pub(in crate::access) mod directory_voters;
-pub(super) mod directory_authority;
-pub(in crate::access) mod handoff;
 pub(in crate::access) mod directory_replica;
+pub(in crate::access) mod directory_voters;
 mod discovery;
+pub(in crate::access) mod handoff;
 pub(in crate::access) mod quorum_identity;
 mod shared_chat;
 mod upstream;
 mod workspace_voters;
-pub(in crate::access) use workspace_voters::valid_voter_ids;
 use acheflow_media_api::server_membership::{
-    DirectoryAttestation, DirectoryVoterCommit, DirectoryVoters, ServerJoinRequest, ServerJoinResponse, ServerMember, ServerRole,
-    ServerRoster, WorkspaceVoters,
+    DirectoryAttestation, DirectoryVoterCommit, DirectoryVoters, ServerJoinRequest,
+    ServerJoinResponse, ServerMember, ServerRole, ServerRoster, WorkspaceVoters,
 };
-use std::collections::BTreeMap;
 pub(super) use collectors::Collectors;
 pub(super) use discovery::Discovery;
 pub(super) use shared_chat::ChatFeed;
+use std::collections::BTreeMap;
+pub(in crate::access) use workspace_voters::valid_voter_ids;
 
 const INVITE_PREFIX: &str = "asi_";
 const PEER_PREFIX: &str = "asp_";
@@ -121,12 +121,18 @@ impl Membership {
 
     pub(super) fn validate(&self, coordinator_id: &str) -> Result<()> {
         let mut ids = BTreeSet::new();
-        if self.network_id.as_ref().is_some_and(|id| !hexadecimal(id, 32))
+        if self
+            .network_id
+            .as_ref()
+            .is_some_and(|id| !hexadecimal(id, 32))
             || !workspace_voters::valid_configs(&self.workspace_voters)
             || !directory_voters::valid_config(self.directory_voters.as_ref())
             || self.directory_quorum_active && self.directory_voters.is_none()
             || self.directory_writes_sealed && !self.directory_quorum_active
-            || !directory_voters::valid_learners(self.directory_quorum_active, &self.directory_learners)
+            || !directory_voters::valid_learners(
+                self.directory_quorum_active,
+                &self.directory_learners,
+            )
             || !directory_voters::valid_change(&self.snapshot(coordinator_id))
             || self.peers.len() > MAX_MEMBERS
             || self.invites.len() > MAX_INVITES
@@ -172,10 +178,16 @@ impl Membership {
 
     pub(super) fn allow_coordination(&self) -> Result<()> {
         if self.directory_seal_unconfirmed {
-            return Err(Error(503, "Directory write seal is awaiting durable storage."));
+            return Err(Error(
+                503,
+                "Directory write seal is awaiting durable storage.",
+            ));
         }
         if self.directory_handoff.is_some() {
-            return Err(Error(409, "Network directory authority has been transferred."));
+            return Err(Error(
+                409,
+                "Network directory authority has been transferred.",
+            ));
         }
         if self.upstream.is_some() {
             return Err(Error(409, "Manage membership on the coordinator."));
@@ -195,7 +207,8 @@ impl Membership {
         if self.directory_writes_sealed {
             #[cfg(unix)]
             {
-                let parent = path.parent()
+                let parent = path
+                    .parent()
                     .filter(|parent| !parent.as_os_str().is_empty())
                     .unwrap_or_else(|| std::path::Path::new("."));
                 std::fs::File::open(parent)
@@ -212,7 +225,11 @@ impl Membership {
     fn snapshot(&self, coordinator_id: &str) -> ServerRoster {
         ServerRoster {
             coordinator_id: coordinator_id.into(),
-            network_id: self.network_id.as_ref().filter(|id| id.as_str() != coordinator_id).cloned(),
+            network_id: self
+                .network_id
+                .as_ref()
+                .filter(|id| id.as_str() != coordinator_id)
+                .cloned(),
             revision: self.revision,
             members: self.peers.iter().map(|peer| peer.member.clone()).collect(),
             anchors: self.anchors.clone(),
@@ -225,7 +242,9 @@ impl Membership {
             directory_voter_change: self.directory_voter_change.clone(),
             directory_voter_history: self.directory_voter_history.clone(),
             directory_credentials_digest: self.directory_quorum_active.then(|| {
-                directory_replica::credentials_digest(&directory_replica::credential_verifiers(self))
+                directory_replica::credentials_digest(&directory_replica::credential_verifiers(
+                    self,
+                ))
             }),
         }
     }
@@ -334,7 +353,9 @@ fn valid_anchors(
     anchors.len() <= MAX_MEMBERS + 1
         && anchors.iter().all(|(id, url)| {
             (id == coordinator_id || is_member(id))
-                && normalize_anchor(url).as_deref().is_ok_and(|normalized| normalized == url)
+                && normalize_anchor(url)
+                    .as_deref()
+                    .is_ok_and(|normalized| normalized == url)
         })
 }
 
@@ -358,19 +379,32 @@ impl Registry {
         inner.disk.administrator(actor, now)?;
         let membership = &inner.disk.server_membership;
         if membership.directory_writes_sealed {
-            return inner.disk.server_membership.confirm_directory_seal(&self.path);
+            return inner
+                .disk
+                .server_membership
+                .confirm_directory_seal(&self.path);
         }
         membership.allow_coordination()?;
         let local = &inner.disk.server_id;
         let checkpoint = &publication.checkpoint;
         let roster = membership.snapshot(local);
-        let invalid = || Error(409, "A quorum certificate for the current directory is required.");
-        let signing_key = membership.directory_signing_key.as_ref().ok_or_else(invalid)?;
+        let invalid = || {
+            Error(
+                409,
+                "A quorum certificate for the current directory is required.",
+            )
+        };
+        let signing_key = membership
+            .directory_signing_key
+            .as_ref()
+            .ok_or_else(invalid)?;
         if !roster.directory_quorum_active
             || checkpoint.roster != roster
             || checkpoint.workspace_voters != membership.workspace_voters
             || checkpoint.authority_key() != directory_authority::public_key(signing_key)?
-            || !publication.certificate.verifies(checkpoint, &publication.readiness)
+            || !publication
+                .certificate
+                .verifies(checkpoint, &publication.readiness)
         {
             return Err(invalid());
         }
@@ -380,7 +414,10 @@ impl Registry {
         next.server_membership.directory_seal_unconfirmed = true;
         persist(&self.path, &next)?;
         inner.disk = next;
-        inner.disk.server_membership.confirm_directory_seal(&self.path)
+        inner
+            .disk
+            .server_membership
+            .confirm_directory_seal(&self.path)
     }
 
     pub(in crate::access) fn require_directory_coordinator(&self) -> Result<()> {
@@ -390,7 +427,10 @@ impl Registry {
 
     pub(in crate::access) fn anchor_roster(&self) -> Option<ServerRoster> {
         let inner = self.inner.lock().ok()?;
-        inner.disk.server_membership.routing_roster(&inner.disk.server_id)
+        inner
+            .disk
+            .server_membership
+            .routing_roster(&inner.disk.server_id)
     }
 
     pub(in crate::access) fn anchor_proof_context(
@@ -403,9 +443,14 @@ impl Registry {
         membership.allow_coordination()?;
         let peer = membership.authenticated_peer(token)?;
         if let Some(workspace) = workspace
-            && !inner.discovery.peer_confirmed(&peer.id, workspace, tokio::time::Instant::now())
+            && !inner
+                .discovery
+                .peer_confirmed(&peer.id, workspace, tokio::time::Instant::now())
         {
-            return Err(Error(409, "Project is not confirmed on the sending server."));
+            return Err(Error(
+                409,
+                "Project is not confirmed on the sending server.",
+            ));
         }
         Ok((peer.id.clone(), membership.snapshot(&inner.disk.server_id)))
     }
@@ -431,9 +476,14 @@ impl Registry {
         let mut roster = membership.snapshot(&inner.disk.server_id);
         let now = tokio::time::Instant::now();
         if token.is_some() && !inner.discovery.peer_confirmed(&actor, workspace, now) {
-            return Err(Error(409, "Project is not confirmed on the sending server."));
+            return Err(Error(
+                409,
+                "Project is not confirmed on the sending server.",
+            ));
         }
-        roster.members.retain(|member| inner.discovery.peer_confirmed(&member.id, workspace, now));
+        roster
+            .members
+            .retain(|member| inner.discovery.peer_confirmed(&member.id, workspace, now));
         Ok((actor, roster))
     }
 
@@ -444,7 +494,11 @@ impl Registry {
         Ok(())
     }
 
-    pub(in crate::access) fn authorize_peer_project(&self, token: &str, workspace: &str) -> Result<()> {
+    pub(in crate::access) fn authorize_peer_project(
+        &self,
+        token: &str,
+        workspace: &str,
+    ) -> Result<()> {
         let inner = self.inner.lock().map_err(|_| unavailable())?;
         inner.disk.server_membership.allow_coordination()?;
         inner.workspace_peer(token, workspace)?;
@@ -459,7 +513,10 @@ impl Registry {
     ) -> Result<Invitation> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
         let issuer = inner.disk.administrator(actor, now)?.device.id;
-        inner.disk.server_membership.allow_legacy_directory_writes()?;
+        inner
+            .disk
+            .server_membership
+            .allow_legacy_directory_writes()?;
         let mut next = inner.disk.clone();
         let invites = &mut next.server_membership.invites;
         invites.retain(|invite| invite.expires_at_ms > now);
@@ -497,7 +554,10 @@ impl Registry {
         }
         let id = request.server_id.to_ascii_lowercase();
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
-        inner.disk.server_membership.allow_legacy_directory_writes()?;
+        inner
+            .disk
+            .server_membership
+            .allow_legacy_directory_writes()?;
         let token = match preferred_token {
             Some(token) => token.to_owned(),
             None => format!("{PEER_PREFIX}{}", random(32)?),
@@ -533,9 +593,15 @@ impl Registry {
         }
         if membership.directory_quorum_active
             && (membership.directory_learners.contains_key(&id)
-                || membership.directory_voters.as_ref().is_some_and(|voters| voters.server_ids.contains(&id)))
+                || membership
+                    .directory_voters
+                    .as_ref()
+                    .is_some_and(|voters| voters.server_ids.contains(&id)))
         {
-            return Err(Error(409, "Changing an active directory voter's identity requires Raft membership reconfiguration."));
+            return Err(Error(
+                409,
+                "Changing an active directory voter's identity requires Raft membership reconfiguration.",
+            ));
         }
         if membership.peers.len() >= MAX_MEMBERS {
             return Err(Error(409, "Server limit reached."));
@@ -582,7 +648,11 @@ impl Registry {
         &self,
         token: &str,
         quorum_version: u8,
-    ) -> Result<(ServerRoster, BTreeMap<String, WorkspaceVoters>, DirectoryAttestation)> {
+    ) -> Result<(
+        ServerRoster,
+        BTreeMap<String, WorkspaceVoters>,
+        DirectoryAttestation,
+    )> {
         let inner = self.inner.lock().map_err(|_| unavailable())?;
         let membership = &inner.disk.server_membership;
         membership.allow_coordination()?;
@@ -600,7 +670,10 @@ impl Registry {
     ) -> Result<()> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
         inner.disk.administrator(actor, now)?;
-        inner.disk.server_membership.allow_legacy_directory_writes()?;
+        inner
+            .disk
+            .server_membership
+            .allow_legacy_directory_writes()?;
         let mut next = inner.disk.clone();
         let membership = &mut next.server_membership;
         let Some(index) = membership
@@ -642,8 +715,12 @@ impl Registry {
         let mut next = inner.disk.clone();
         let membership = &mut next.server_membership;
         match url {
-            Some(url) => { membership.anchors.insert(id.to_owned(), url); }
-            None => { membership.anchors.remove(id); }
+            Some(url) => {
+                membership.anchors.insert(id.to_owned(), url);
+            }
+            None => {
+                membership.anchors.remove(id);
+            }
         }
         membership.advance(&next.server_id)?;
         persist(&self.path, &next)?;
@@ -660,7 +737,10 @@ impl Registry {
     ) -> Result<()> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
         inner.disk.administrator(actor, now)?;
-        inner.disk.server_membership.allow_legacy_directory_writes()?;
+        inner
+            .disk
+            .server_membership
+            .allow_legacy_directory_writes()?;
         let mut next = inner.disk.clone();
         let membership = &mut next.server_membership;
         let peer = membership

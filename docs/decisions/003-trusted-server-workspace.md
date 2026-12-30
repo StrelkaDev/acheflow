@@ -8,15 +8,10 @@ previous target and transitional implementation. Personal actions now belong to
 each device, shared chat collection belongs only to the server, and settings are
 split by extension part. Retain the shared workspace and permission foundations.
 
-Accepted as the target architecture. Implementation is incremental; see the
-[shared-server tasks](../roadmap.md#shared-server-workspace).
-Supersedes the client-only credential ownership decision in
-[ADR-002](002-client-execution-and-workspace-capabilities.md) when the server
-executor and authenticated migration are implemented. The explicit trusted server reactor is implemented. Explicit trusted-server account copying is implemented: the server revalidates
-credentials through the guest before saving an isolated account slot. Local
-accounts remain until separately disconnected. Personal accounts now bind to the authenticated user and use separate vault slots,
-without starting collectors. Per-action account selection and delegation remain
-unfinished.
+The trusted server reactor supersedes the client-only credential model in
+[ADR-002](002-client-execution-and-workspace-capabilities.md). The server now
+authorizes its own account. For current behavior see [personal actions](../extensions.md#moderate-chat)
+and [device qualification](../roadmap.md#shared-server-workspace).
 
 ## Context
 
@@ -59,7 +54,7 @@ The server operator is trusted with the credentials required to execute integrat
   activation. Provider OAuth restrictions determine whether an existing token may
   be transferred or a fresh server authorization is required.
 
-## Shared chat and personal moderation
+## Shared chat and personal moderation (historical proposal)
 
 The server maintains the workspace's primary shared chat feed. Each connected
 provider/channel has one collector; opening another client or authorizing a personal

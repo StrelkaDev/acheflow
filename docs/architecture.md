@@ -69,33 +69,35 @@ before FFmpeg; zero-copy encoding is not implemented.
 ## Client, server and credentials
 
 The server owns the applied workspace, public policy, domain rules, event history
-and typed instructions. Client integrations own provider applications, OAuth,
-network protocols, token validation/renewal and private AI credentials. Server
-logic guests cannot perform provider I/O or request credentials.
+and typed instructions. Extension guests own provider protocols and authorization.
+A trusted server reactor runs enabled collectors independently of the desktop.
+Pure server logic guests cannot perform provider I/O or request credentials.
 
 ```text
-provider -> client WASM/runtime -> normalized event -> server domain -> shared UI
-UI/MCP -> server command -> instruction -> authorized client -> provider -> receipt
+provider -> server collector -> normalized event -> shared feed -> authorized clients
+server command -> authorized executor -> provider -> receipt
+personal action -> originating device -> provider
 ```
 
-Account panels authorize local sessions. A separate executor registers live
-capabilities under saved workspace policy, publishes events, claims instructions
-and reports outcomes. Current libraries implement that bridge; an integrated
-always-on executor remains unfinished. Registration never grants its own policy.
+Registration advertises live capabilities within saved grants. Personal sends
+and moderation use a separate device account and require both Acheflow and
+platform permission. Each host authorizes its own extension part.
 See [the v2 contract](extension-contract.md), [client executor](client-executor.md)
 and [ADR-002](decisions/002-client-execution-and-workspace-capabilities.md).
 
-Committed native macOS credentials use Keychain; browser credentials remain in
-memory. Public client extension settings stay in `client_extensions` and are
+[Native credential storage](extension-authorization.md#storage-and-lifetime)
+depends on the OS. Personal browser credentials remain in memory. Public client extension settings stay in `client_extensions` and are
 excluded from server Apply/Start. RTMP stream keys are intentionally part of
 workspace configuration and exports; provider/AI secrets are not.
 
 ## State and control
 
 The native catalog is a local JSON file; browsers use origin-scoped localStorage.
-Apply is separate from local save. A server restart clears the active workspace,
-registrations and session history. Reapply the saved client workspace and establish
-new live authority; listener settings persist independently in server JSON.
+Apply is separate from local save. The server restores the applied workspace,
+identity and edit revision from its workspace file. Listener settings live in a
+separate configuration file. Executors must register again after restart.
+[Project journals](server-access.md) retain bounded history independently of
+the workspace configuration.
 [Persistence](settings-persistence.md) describes merge/conflict behavior.
 
 HTTP UI commands and MCP call the same typed domain handlers. Revision, workspace,
@@ -103,8 +105,9 @@ capability and request-intent checks guard mutations. Retried local intents repl
 retained results; uncertain external writes are not blindly resent. Cursor reads,
 logs, queues, guest fuel/memory and provider payloads have explicit bounds.
 
-The media HTTP API relies on its deployment access boundary and has no user-login
-system. MCP uses separate authenticated loopback endpoints with Origin/Host checks.
+The Studio API checks [device sessions and permissions](server-access.md)
+even on loopback. Static assets, health and minimal discovery are public.
+MCP uses separate authenticated loopback endpoints with Origin/Host checks.
 RTMP source tokens authorize publishers; TLS is required where encryption is needed.
 
 ## UI and extension boundaries

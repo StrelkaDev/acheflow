@@ -62,11 +62,9 @@ impl Integrations {
     }
     pub fn donation(&mut self, origin: &str, mut donation: Donation) -> Result<bool, String> {
         validate_donation(&donation)?;
-        if self
-            .donations
-            .iter()
-            .any(|d| d.extension_id == origin && d.channel_id == donation.channel_id && d.id == donation.id)
-        {
+        if self.donations.iter().any(|d| {
+            d.extension_id == origin && d.channel_id == donation.channel_id && d.id == donation.id
+        }) {
             return Ok(false);
         }
         donation.extension_id = origin.into();

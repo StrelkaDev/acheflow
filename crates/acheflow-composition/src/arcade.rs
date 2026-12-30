@@ -131,11 +131,12 @@ impl Arcade {
             if age >= len {
                 continue;
             }
-            for (i, pair) in pcm.chunks_exact_mut(2).enumerate() {
+            for (i, pair) in pcm.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let s = age + i as f32 / AUDIO_RATE as f32;
                 let phase = std::f32::consts::TAU * hz * s * (1. - 0.35 * s / len);
                 let sample = (3000. * phase.sin() * (1. - s / len).max(0.).powi(2)) as i16;
-                pair.fill(pair[0] + sample);
+                let mixed = pair[0] + sample;
+                pair.fill(mixed);
             }
         }
         pcm
@@ -147,7 +148,7 @@ impl Arcade {
         let wave = self.tick / ROUND;
         self.frame += 1;
         let mut im = RgbImage::new(1280, 720);
-        for (y, row) in im.as_mut().chunks_exact_mut(3840).enumerate() {
+        for (y, row) in im.as_mut().as_chunks_mut::<3840>().0.iter_mut().enumerate() {
             let c = [6 + (y / 120) as u8, 10, 23 + (y / 18) as u8];
             row[..3].copy_from_slice(&c);
             let mut n = 3;

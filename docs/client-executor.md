@@ -100,8 +100,9 @@ Use the explicit [trusted-server account connection](extension-authorization.md#
 to independently authorize and revalidate the server account. `application` is the server-issued
 opaque slot handle; public OAuth application settings remain in `config`.
 Personal device accounts remain on their device. Old server-held personal copies
-have a read/delete-only migration path. macOS uses the existing OS
-vault adapter; other platforms still need their server credential adapter.
+have a read/delete-only migration path. Server and device accounts use separate
+namespaces in [native storage](extension-authorization.md#storage-and-lifetime)
+on macOS, Linux and Windows.
 
 Provider URLs, OAuth validation/renewal, subscriptions and protocol mapping remain
 in WASM. Rotated credentials checkpoint immediately before the guest can issue another
