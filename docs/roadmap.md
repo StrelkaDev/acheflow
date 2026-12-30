@@ -474,7 +474,7 @@ placement. Each step includes regression coverage for single-server operation.
   Verify simultaneous Live and Relay on compatible hardware, a precise conflict
   on a busy resource, remote chat in a local scene and authorized preview
   through an outbound path without exposing a local administration port.
-- [ ] **DIST-07 — Separate navigation from control.** Show workspace, project,
+- [x] **DIST-07 — Separate navigation from control.** Show workspace, project,
   connected server and task hosts separately. Select extensions and actions by
   instance. Make view selection local to each client. Label Overview load with
   the connected host and show per-host metrics under Network → Servers only

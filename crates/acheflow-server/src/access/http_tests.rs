@@ -4776,6 +4776,17 @@ async fn telemetry_preserves_short_audio_peaks_for_studio_viewers() {
     let telemetry: MediaTelemetry = serde_json::from_value(value(allowed).await).unwrap();
     assert_eq!(telemetry.workspace_id, Some(workspace_id));
     assert!(telemetry.server_load.is_empty());
+    assert_eq!(telemetry.load_host, None);
+    let managed = call(
+        &app,
+        "GET",
+        path,
+        Some(&owner),
+        serde_json::Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(value(managed).await["load_host"], access.server_id());
     assert_eq!(telemetry.meters.len(), 1);
     let reading = &telemetry.meters[0];
     assert_eq!(

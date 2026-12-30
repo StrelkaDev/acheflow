@@ -20,6 +20,10 @@ pub(in crate::access) enum Request {
         actor: Box<acheflow_media_api::access::Session>,
         query: Box<acheflow_media_api::routes::Subscription>,
     },
+    Jobs {
+        actor: Box<acheflow_media_api::access::Session>,
+        project_id: acheflow_media_api::server_workspace::ProjectId,
+    },
     Discover {
         actor: Box<acheflow_media_api::access::Session>,
     },
@@ -54,6 +58,9 @@ pub(in crate::access) enum Response {
     },
     Events {
         page: acheflow_media_api::routes::Page,
+    },
+    Jobs {
+        jobs: Vec<jobs::Job>,
     },
     Instances {
         directory: acheflow_media_api::discovery::Directory,
@@ -262,6 +269,29 @@ async fn apply(
             match routing::serve(access, &Principal(*session), &query).await {
                 Some(page) => Response::Events { page },
                 None => Response::Rejected { status: 403 },
+            }
+        }
+        Request::Jobs {
+            actor: session,
+            project_id,
+        } => {
+            if session.server_id != actor
+                || session.user.id != session.device.user_id
+                || session.device.expires_at_ms <= now()
+                || access.host.active_project_id(workspace).as_ref() != Some(&project_id)
+            {
+                return Response::Rejected { status: 403 };
+            }
+            let p = Principal(*session);
+            if !p.workspace_management() || !discovery::allowed(&p) {
+                return Response::Rejected { status: 403 };
+            }
+            let target = acheflow_media_api::server_workspace::ProjectTarget {
+                workspace_id: workspace.into(),
+                project_id,
+            };
+            Response::Jobs {
+                jobs: jobs::snapshot(access, &target).await,
             }
         }
         Request::Discover { actor: session } => {

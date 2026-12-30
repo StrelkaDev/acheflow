@@ -482,30 +482,56 @@ fn InteractionTrigger(
 ) -> Element {
     let client = use_context::<ControlClient>();
     let mut selected = use_signal(String::new);
-    let options: Vec<_> = targets.iter().filter_map(|offer| {
-        let route = offer.target.route.as_ref()?;
-        let server = offer.server_name.as_deref().unwrap_or(&route.server_id);
-        let label = offer.target.client.as_ref().map_or_else(
-            || server.to_owned(),
-            |client| format!("{server} / {}", client.client_id),
-        );
-        Some((serde_json::to_string(&offer.target).ok()?, label, offer.target.clone()))
-    }).collect();
-    let target = options.iter().find(|(value, _, _)| value == &selected())
-        .or_else(|| if selected().is_empty() && options.len() == 1 { options.first() } else { None });
-    let value = target.map(|(value, _, _)| value.clone()).unwrap_or_default();
+    let options: Vec<_> = targets
+        .iter()
+        .filter_map(|offer| {
+            let route = offer.target.route.as_ref()?;
+            let server = offer.server_name.as_ref().map_or_else(
+                || route.server_id.clone(),
+                |name| format!("{name} ({})", route.server_id),
+            );
+            let provider = interaction.id.split(':').next().unwrap_or_default();
+            let label = offer.target.client.as_ref().map_or_else(
+                || format!("{server} / scene.{provider}"),
+                |client| format!("{server} / device.{provider} / {}", client.client_id),
+            );
+            Some((
+                serde_json::to_string(&offer.target).ok()?,
+                label,
+                offer.target.clone(),
+            ))
+        })
+        .collect();
+    let target = options
+        .iter()
+        .find(|(value, _, _)| value == &selected())
+        .or_else(|| {
+            if selected().is_empty() && options.len() == 1 {
+                options.first()
+            } else {
+                None
+            }
+        });
+    let value = target
+        .map(|(value, _, _)| value.clone())
+        .unwrap_or_default();
     let action = if routed {
         target.map(|(_, _, executor)| ControlAction::TriggerInteractionOn {
-            id: interaction.id.clone(), executor: executor.clone(),
+            id: interaction.id.clone(),
+            executor: executor.clone(),
         })
     } else {
-        interaction.enabled.then(|| ControlAction::TriggerInteraction { id: interaction.id.clone() })
+        interaction
+            .enabled
+            .then(|| ControlAction::TriggerInteraction {
+                id: interaction.id.clone(),
+            })
             .filter(|_| !inactive)
     };
     rsx! {
         div {class:"row",
             span {"{interaction.label}"}
-            if routed && (options.len() > 1 || !selected().is_empty()) {
+            if routed && (!options.is_empty() || !selected().is_empty()) {
                 select {value, aria_label:tr("Interaction executor"), onchange:move |event| selected.set(event.value()),
                     option {value:"",{tr("Choose executor")}}
                     for (value,label,_) in options {

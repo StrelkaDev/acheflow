@@ -6,7 +6,9 @@ use tokio_util::sync::CancellationToken;
 pub(super) const PATH: &str = "/api/server-membership/jobs";
 pub(super) const RULES: &str = "/api/server-membership/jobs/rules";
 
-#[derive(Serialize, Clone)]
+pub(super) const HOSTS: &str = "/api/server-membership/jobs/hosts";
+
+#[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Job {
     pub id: String,
     pub generation: String,
@@ -55,10 +57,18 @@ pub(super) async fn list(
     Json(target): Json<ProjectTarget>,
 ) -> Result<Json<serde_json::Value>, Error> {
     check(&a, &grant, &target)?;
+    let jobs = snapshot(&a, &target).await;
+    check(&a, &grant, &target)?;
+    Ok(Json(
+        serde_json::json!({"target":target,"owner":a.server_id(),"jobs":jobs}),
+    ))
+}
+
+pub(super) async fn snapshot(a: &Access, target: &ProjectTarget) -> Vec<Job> {
     let runtime = &a.host.runtime;
     let _guard = runtime.control.lock().await;
     let mut jobs = Vec::new();
-    a.host.providers.jobs(&target, &mut jobs);
+    a.host.providers.jobs(target, &mut jobs);
     for format in runtime
         .formats
         .lock()
@@ -68,8 +78,15 @@ pub(super) async fn list(
     {
         format.jobs(&mut jobs);
     }
-    runtime.relay.jobs(&target, &mut jobs).await;
-    for worker in a.rules.0.lock().await.iter().filter(|w| w.target == target) {
+    runtime.relay.jobs(target, &mut jobs).await;
+    for worker in a
+        .rules
+        .0
+        .lock()
+        .await
+        .iter()
+        .filter(|w| &w.target == target)
+    {
         let mut job = worker.job.clone();
         job.health = if worker.task.is_finished() {
             "stopped"
@@ -79,10 +96,55 @@ pub(super) async fn list(
         .into();
         jobs.push(job);
     }
+    jobs
+}
+
+#[derive(Serialize)]
+pub(super) struct HostJobs {
+    owner: String,
+    jobs: Option<Vec<Job>>,
+}
+
+pub(super) async fn hosts(
+    State(a): State<Arc<Access>>,
+    Extension(grant): Extension<DeviceGrant>,
+    Json(target): Json<ProjectTarget>,
+) -> Result<Json<Vec<HostJobs>>, Error> {
+    use anchor_transport::chat::{self, Request, Response};
+    use futures_util::{StreamExt, stream};
     check(&a, &grant, &target)?;
-    Ok(Json(
-        serde_json::json!({"target":target,"owner":a.server_id(),"jobs":jobs}),
-    ))
+    let workspace = &target.workspace_id;
+    let mut hosts = vec![HostJobs {
+        owner: a.server_id(),
+        jobs: Some(snapshot(&a, &target).await),
+    }];
+    if a.registry.workspace_group(workspace).is_some() {
+        let peers = chat::discovery_peers(&a, workspace);
+        let remote = stream::iter(peers)
+            .map(|owner| {
+                let a = &a;
+                let actor = grant.current().map(|p| Box::new(p.0.clone()));
+                let project_id = target.project_id.clone();
+                async move {
+                    let jobs = if let Some(actor) = actor
+                        && let Ok(Response::Jobs { jobs }) =
+                            chat::call(a, workspace, &owner, Request::Jobs { actor, project_id })
+                                .await
+                    {
+                        Some(jobs)
+                    } else {
+                        None
+                    };
+                    HostJobs { owner, jobs }
+                }
+            })
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        hosts.extend(remote);
+    }
+    check(&a, &grant, &target)?;
+    Ok(Json(hosts))
 }
 
 #[derive(Deserialize)]

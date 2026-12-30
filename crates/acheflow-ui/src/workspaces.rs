@@ -117,6 +117,16 @@ impl Catalog {
     ) {
         self.preferences.monitor_output = output;
     }
+    pub(crate) fn other_servers(&self, current: &Workspace) -> std::collections::BTreeSet<String> {
+        let local = crate::media::server_url(current, "").ok();
+        self.workspaces
+            .iter()
+            .filter(|record| record.config.id == current.id)
+            .filter_map(|record| crate::media::server_url(&record.config, "").ok())
+            .filter(|url| Some(url) != local.as_ref())
+            .collect()
+    }
+
     pub(crate) fn moderation_project(
         &self,
         target: &acheflow_media_api::server_workspace::ProjectTarget,

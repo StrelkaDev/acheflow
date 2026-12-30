@@ -602,6 +602,8 @@ pub const LIVE_AUDIO_BITRATE_KBPS: u32 = 128;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaTelemetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_host: Option<String>,
     pub workspace_id: Option<String>,
     pub project_id: Option<crate::server_workspace::ProjectId>,
     pub edit_revision: u64,

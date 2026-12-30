@@ -218,6 +218,7 @@ impl Runtime {
             )
         };
         MediaTelemetry {
+            load_host: None,
             workspace_id,
             project_id,
             edit_revision,
@@ -798,7 +799,9 @@ pub(crate) async fn telemetry(
     Query(query): Query<TelemetryQuery>,
 ) -> Json<MediaTelemetry> {
     let include_load = principal.allows(acheflow_media_api::access::Permission::MediaManage);
-    Json(runtime.telemetry(include_load, query.after).await)
+    let mut snapshot = runtime.telemetry(include_load, query.after).await;
+    snapshot.load_host = include_load.then_some(principal.0.server_id);
+    Json(snapshot)
 }
 
 #[cfg(test)]

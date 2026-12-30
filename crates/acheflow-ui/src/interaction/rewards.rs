@@ -62,7 +62,10 @@ pub(super) fn Rewards() -> Element {
                     operation: operation.clone(),
                 };
                 sources.push((
-                    format!("{} / {}", instance.extension_id, instance.host_id),
+                    format!(
+                        "{} / {} / {}",
+                        instance.extension_id, instance.host_id, instance.instance_id
+                    ),
                     serde_json::to_string(&endpoint).unwrap(),
                 ));
             }
@@ -75,7 +78,7 @@ pub(super) fn Rewards() -> Element {
             let Some(route) = &offer.target.route else {
                 continue;
             };
-            let server = offer.server_name.as_ref().unwrap_or(&route.server_id);
+            let server = &route.server_id;
             let value = |interaction_id: String| {
                 serde_json::to_string(&NamedAction {
                     interaction_id,

@@ -169,6 +169,7 @@ impl Access {
         }
         network
             .route(jobs::PATH, post(jobs::list))
+            .route(jobs::HOSTS, post(jobs::hosts))
             .route(jobs::RECONCILE, post(jobs::reconcile))
             .route(
                 jobs::RULES,
@@ -702,7 +703,7 @@ async fn authorize(
         (&Method::GET, "/api/project-team-chat/history") => principal.allows(P::TeamChatRead),
         (&Method::POST, "/api/project-team-chat") => principal.allows(P::TeamChatSend),
         (&Method::GET, "/api/project-chat-history") => principal.allows(P::ChatRead),
-        (&Method::POST, jobs::PATH | jobs::RULES | jobs::RECONCILE) => {
+        (&Method::POST, jobs::PATH | jobs::HOSTS | jobs::RULES | jobs::RECONCILE) => {
             principal.workspace_management()
         }
         (&Method::POST, routing::PATH | routing::RECEIPT | discovery::PATH) => discovery::allowed(&principal),

@@ -202,6 +202,44 @@ async fn network(case: Case) {
         anchor_task.abort();
         return;
     }
+    let app = origin.protect(origin.routes());
+    let mut previous = None;
+    for _ in 0..2 {
+        let target = json!({"workspace_id":"live","project_id":test_project()});
+        let response = tokio::select! {
+            result = request(&app, Method::POST, jobs::HOSTS, target, Some(&token)) => result,
+            _ = async { loop {
+                for peer in [&a, &b, &origin] { poll_inbox(peer).await; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }} => unreachable!(),
+        };
+        assert_eq!(response.status(), 200);
+        let rows = read(response).await;
+        let mut identities = vec![];
+        for (peer, provider) in [(&a, "alpha"), (&b, "beta")] {
+            let row = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["owner"] == peer.server_id())
+                .unwrap();
+            let job = row["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| {
+                    j["id"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(&format!("collection/{provider}/"))
+                })
+                .unwrap();
+            identities.push((job["id"].clone(), job["generation"].clone()));
+        }
+        if let Some(old) = previous.replace(identities.clone()) {
+            assert_eq!(old, identities);
+        }
+    }
     assert!(selected(&first, now()));
     assert!(!selected(&first, alpha.expires_at_ms));
     a.host

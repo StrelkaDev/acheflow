@@ -149,6 +149,7 @@ pub(crate) fn DashboardShell(
     let relay_tab = use_signal(|| RelayTab::Settings);
     let telemetry_interval = use_memo(move || match page() {
         "Overview" => Some(250),
+        "Network" if network_section() == "Servers" => Some(500),
         "Relay" if relay_tab() == RelayTab::Settings => Some(250),
         "Live" if monitor_tab() || indicator_telemetry() => Some(100),
         _ => None,
@@ -277,7 +278,7 @@ pub(crate) fn DashboardShell(
                                         Stat {title:tr("RESTREAM OUTPUTS"),value:(project.read().horizontal.outputs.len()+project.read().vertical.outputs.len()).to_string(),detail:tr("Configured destinations")}
                                         Stat {title:tr("SESSION"),value:tr(media_mode),detail:tr("Media worker state"),status:true}
                                     }
-                                    if current_page=="Overview" {crate::live::ServerLoadPanel {}}
+                                    if current_page=="Overview" {HostSummary {project} crate::live::ServerLoadPanel {}}
                                     if manage_workspace {section {class:"panel",div {class:"panel-heading",h2 {{tr("Prepare your broadcast")}}}div {class:"padded",h3 {{tr("Sources → Scenes → Studio")}}p {{tr("Add sources in Live / Sources. Build compositions in Live / Scenes, configure output profiles in Settings and monitor both formats in Studio.")}}p {{tr("Manage the live session in Studio.")}}}}}
                                 }
 
@@ -406,7 +407,8 @@ pub(crate) fn Network(
     let session = access.session.read();
     let connected = session.is_some();
     let admin = crate::server_access::allows(P::AccessManage);
-    let can_configure = crate::media::can_choose_server()
+    let can_configure = crate::server_access::allows(P::MediaManage)
+        || crate::media::can_choose_server()
         || crate::media::encoders_visible()
         || crate::server_access::section_allowed(&[
             P::ServerConfigure,
@@ -477,6 +479,13 @@ pub(crate) fn Network(
                     crate::server_access::NetworkMembership {
                         key:"{endpoint}/{session.server_id}/{session.device.id}",
                         endpoint, section:current, ondevices:move |_|section.set("Devices"),
+                    }
+                }
+                if current=="Servers" && connected {
+                    HostSummary {project}
+                    if crate::server_access::allows(P::MediaManage) {crate::live::ServerLoadPanel {}}
+                    for endpoint in catalog.read().other_servers(&project.read()) {
+                        OtherServerLoad {key:"{project.read().id}/{address}/{endpoint}",endpoint,workspace:project.read().id.clone()}
                     }
                 }
                 if current=="Servers" && can_configure {
@@ -884,6 +893,9 @@ mod mode_navigation_tests {
         assert!(exists(&doc, "[data-section=Live][aria-current=page]"));
         assert!(!exists(&doc, "[data-section=Relay]"));
 
+        let mut second = DioxusDocument::new(VirtualDom::new(app), DocumentConfig::default());
+        second.initial_build();
+        settle(&mut second);
         const MODE: &str = "button[aria-label='Broadcast mode']";
         const LIVE: &str = ".sidebar-mode [role=option]:first-child";
         const RELAY: &str = ".sidebar-mode [role=option]:nth-child(2)";
@@ -899,6 +911,8 @@ mod mode_navigation_tests {
         assert!(!exists(&doc, &format!("{MODERATION}[disabled]")));
         activate(&mut doc, MODERATION);
         assert!(exists(&doc, "[data-section=Moderation][aria-current=page]"));
+        settle(&mut second);
+        assert!(exists(&second, "[data-section=Live][aria-current=page]"));
         assert!(!exists(&doc, ".sidebar-mode [role=listbox]"));
         activate(&mut doc, MODE);
         activate(&mut doc, LIVE);
@@ -940,5 +954,119 @@ mod mode_navigation_tests {
         event.state = KeyState::Released;
         doc.handle_ui_event(UiEvent::KeyUp(event));
         settle(doc);
+    }
+}
+
+#[component]
+fn HostSummary(project: Signal<crate::project::Workspace>) -> Element {
+    let access = use_context::<crate::server_access::AccessState>();
+    let session = access.session.read();
+    let Some(session) = session.as_ref() else {
+        return rsx! {};
+    };
+    let w = project.read();
+    let target = acheflow_media_api::server_workspace::ProjectTarget {
+        workspace_id: w.id.clone(),
+        project_id: w.project_id.clone(),
+    };
+    let endpoint = crate::media::server_url(&w, "/api/server-membership/jobs/hosts").ok();
+    rsx! {
+        section {class:"panel", div {class:"padded",
+            p {{tr("Workspace")}" · {w.name} ({w.id})"}
+            p {{tr("Project")}" · {w.project_id}"}
+            p {{tr("Connected server")}" · {session.server_id}"}
+            if crate::server_access::allows_all(&P::WORKSPACE_MANAGEMENT) && let Some(endpoint)=endpoint {
+                TaskHosts {key:"{session.server_id}/{session.device.id}/{w.id}/{w.project_id}/{endpoint}",endpoint,target}
+            }
+        }}
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct HostJobs {
+    owner: String,
+    jobs: Option<Vec<Task>>,
+}
+
+#[derive(serde::Deserialize)]
+struct Task {
+    id: String,
+    generation: String,
+    health: String,
+}
+
+#[component]
+fn TaskHosts(
+    endpoint: String,
+    target: acheflow_media_api::server_workspace::ProjectTarget,
+) -> Element {
+    let mut hosts = use_signal(|| None::<Vec<HostJobs>>);
+    use_future(move || {
+        let endpoint = endpoint.clone();
+        let target = target.clone();
+        async move {
+            loop {
+                let response = async {
+                    let response = crate::server_access::request(reqwest::Method::POST, &endpoint)
+                        .ok()?
+                        .json(&target)
+                        .timeout(std::time::Duration::from_secs(15))
+                        .send()
+                        .await
+                        .ok()?
+                        .error_for_status()
+                        .ok()?;
+                    response.json().await.ok()
+                }
+                .await;
+                hosts.set(response);
+                crate::scene_preview::pause(3000).await;
+            }
+        }
+    });
+    rsx! {
+        h3 {{tr("Task hosts")}}
+        if let Some(rows)=hosts.read().as_ref() {
+            for row in rows {
+                h4 {"{row.owner}"}
+                if let Some(tasks)=&row.jobs {
+                    if tasks.is_empty() {p {"—"}}
+                    for task in tasks {p {"{task.id} · {task.generation} · {task.health}"}}
+                } else {p {{tr("Unavailable")}}}
+            }
+        } else {p {{tr("Unavailable")}}}
+    }
+}
+
+// Query each saved endpoint with its own credentials. Never forward the
+// connected host's grant or accept its view of another host's permissions.
+#[component]
+fn OtherServerLoad(endpoint: String, workspace: String) -> Element {
+    use acheflow_media_api::live::MediaTelemetry;
+    let mut snapshot = use_signal(|| None::<MediaTelemetry>);
+    use_future(move || {
+        let endpoint = endpoint.clone();
+        let url = format!("{endpoint}/api/live/telemetry");
+        let workspace = workspace.clone();
+        async move {
+            crate::server_access::restore_session(format!("{endpoint}/api/access/session")).await;
+            loop {
+                let fresh = crate::server_access::get::<MediaTelemetry>(&url)
+                    .await
+                    .ok()
+                    .filter(|t| {
+                        t.workspace_id.as_ref() == Some(&workspace)
+                            && t.load_host.is_some()
+                            && !t.server_load.is_empty()
+                    });
+                snapshot.set(fresh);
+                crate::scene_preview::pause(2000).await;
+            }
+        }
+    });
+    rsx! {
+        if let Some(data) = snapshot.read().as_ref() && let Some(host) = &data.load_host {
+            crate::live::ServerLoad {host:host.clone(),samples:data.server_load.clone()}
+        }
     }
 }

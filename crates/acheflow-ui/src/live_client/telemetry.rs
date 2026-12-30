@@ -41,7 +41,13 @@ pub(super) fn poll(
                 match result {
                     Ok(mut snapshot) => {
                         failures = 0;
-                        if !snapshot.server_load.is_empty() {
+                        if snapshot.load_host.is_none() {
+                            after = None;
+                            snapshot.server_load.clear();
+                            if !client.server_load.peek().is_empty() {
+                                client.server_load.set(Vec::new());
+                            }
+                        } else if !snapshot.server_load.is_empty() {
                             let samples = std::mem::take(&mut snapshot.server_load);
                             let mut history = client.server_load.write();
                             merge_load_history(&mut history, samples, after);

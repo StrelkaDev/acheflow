@@ -82,6 +82,18 @@ to see the current run. Use **Project copies** for explicit imports.
 
 ### Job status and remote frames
 
+Changing the broadcast mode affects only the current client. Use **Overview**
+to check the workspace, project and connected server. **Network → Servers**
+also shows load for other saved endpoints of the same workspace when this
+device has media management permission on those servers. A hosted browser
+uses its own server. Changing servers or losing access clears the graph.
+
+Workspace managers can compare **Task hosts** across the workspace. An
+unavailable host may still be running jobs. The read-only
+`/api/server-membership/jobs/hosts` POST accepts the same target as the local
+query below. In reward bindings, choose the source by server and instance.
+Check the executor before triggering an interaction on another device.
+
 On the target studio, POST the active `workspace_id` and `project_id` to
 `/api/server-membership/jobs` with workspace management permissions. The reply
 identifies the host and lists local job IDs, generations and health. Match

@@ -170,22 +170,33 @@ fn GpuRenderPasses(
 #[component]
 pub(crate) fn ServerLoadPanel() -> Element {
     let client = use_context::<LiveClient>();
-    let history = client.server_load.read();
-    let samples = if history.is_empty() {
-        client
-            .status
+    let Some(access) = try_consume_context::<crate::server_access::AccessState>() else {
+        return rsx! {};
+    };
+    let session = access.session.read();
+    let Some(session) = session.as_ref() else {
+        return rsx! {};
+    };
+    let host = &session.server_id;
+    if !crate::server_access::allows(acheflow_media_api::access::Permission::MediaManage)
+        || client
+            .telemetry
             .read()
             .as_ref()
-            .map(|status| status.server_load.clone())
-            .unwrap_or_default()
-    } else {
-        history.clone()
-    };
-    rsx! {if !samples.is_empty() {ServerLoad {samples}}}
+            .and_then(|t| t.load_host.as_ref())
+            != Some(host)
+    {
+        return rsx! {};
+    }
+    let samples = (client.server_load)();
+    rsx! {if !samples.is_empty() {ServerLoad {samples, host:host.clone()}}}
 }
 
 #[component]
-pub(crate) fn ServerLoad(samples: Vec<acheflow_media_api::live::ServerLoadSample>) -> Element {
+pub(crate) fn ServerLoad(
+    host: String,
+    samples: Vec<acheflow_media_api::live::ServerLoadSample>,
+) -> Element {
     let Some(latest) = samples.last() else {
         return rsx! {};
     };
@@ -203,7 +214,7 @@ pub(crate) fn ServerLoad(samples: Vec<acheflow_media_api::live::ServerLoadSample
         .find(|sample| !sample.gpus.is_empty());
     rsx! {
         section {class:"panel studio-server-load",
-            div {class:"panel-heading",h2 {{tr("Server load")}}span {class:"form-help",{tr("Last 60 seconds")}}}
+            div {class:"panel-heading",h2 {{tr("Server load")}" · {host}"}span {class:"form-help",{tr("Last 60 seconds")}}}
             div {class:"studio-load-history",
                 div {
                     span {"CPU {latest.cpu_percent:.0}%"}
