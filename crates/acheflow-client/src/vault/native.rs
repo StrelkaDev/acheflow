@@ -15,7 +15,52 @@ struct Cache {
     records: Records,
     labels: std::collections::BTreeMap<String, String>,
 }
+// Bounded mutation history, newest first. Only random generations and
+// digests of record identities are shared, never credentials.
+const ENTRY: usize = 16 + 32;
+fn digest(service: &str, key: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(service.as_bytes());
+    hash.update([0]);
+    hash.update(key.as_bytes());
+    hash.finalize().into()
+}
+fn advance(previous: &[u8], service: &str, key: &str, nonce: [u8; 16]) -> Vec<u8> {
+    let mut next = nonce.to_vec();
+    next.extend(digest(service, key));
+    if previous.len().is_multiple_of(ENTRY) {
+        next.extend_from_slice(&previous[..previous.len().min(63 * ENTRY)]);
+    }
+    next
+}
 impl Cache {
+    fn observe(&mut self, revision: Vec<u8>) {
+        if self.revision == revision {
+            return;
+        }
+        // Old binaries, truncated markers and history overflow require a full refresh.
+        let overlap = self
+            .revision
+            .get(..ENTRY)
+            .filter(|_| {
+                self.revision.len().is_multiple_of(ENTRY) && revision.len().is_multiple_of(ENTRY)
+            })
+            .and_then(|head| revision.chunks_exact(ENTRY).position(|entry| entry == head));
+        if let Some(count) = overlap {
+            self.records.retain(|(service, key), _| {
+                let id = digest(service, key);
+                !revision
+                    .chunks_exact(ENTRY)
+                    .take(count)
+                    .any(|e| e[16..] == id)
+            });
+        } else {
+            self.records.clear();
+        }
+        self.revision = revision;
+    }
+
     fn record_mutation(&mut self, revision: Vec<u8>, service: &str, key: &str) -> bool {
         self.revision = revision;
         self.records.remove(&(service.into(), key.into())) == Some(None)
@@ -30,18 +75,20 @@ pub(super) struct System {
 }
 impl System {
     fn refresh(&self) -> Result<(), String> {
-        let revision = match std::fs::read(&self.marker) {
+        let mut revision = match std::fs::read(&self.marker) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(_) => return Err("Credential cache revision is unavailable.".into()),
         };
+        // Preserve the previous generation as an anchor on the first write
+        // after upgrading from the old 16-byte marker.
+        if revision.len() == 16 {
+            revision.resize(ENTRY, 0);
+        }
         let mut cache = cache()
             .lock()
             .map_err(|_| "Credential cache unavailable.")?;
-        if cache.revision != revision {
-            cache.records.clear();
-            cache.revision = revision;
-        }
+        cache.observe(revision);
         Ok(())
     }
     fn invalidate(&self, service: &str, key: &str) -> Result<bool, String> {
@@ -52,6 +99,15 @@ impl System {
         let mut revision = [0u8; 16];
         getrandom::getrandom(&mut revision)
             .map_err(|_| "Credential cache revision is unavailable.")?;
+        let revision = advance(
+            &cache()
+                .lock()
+                .map_err(|_| "Credential cache unavailable.")?
+                .revision,
+            service,
+            key,
+            revision,
+        );
         let mut file = OpenOptions::new()
             .create(true)
             .truncate(true)
@@ -65,7 +121,7 @@ impl System {
         let mut cache = cache()
             .lock()
             .map_err(|_| "Credential cache unavailable.")?;
-        Ok(cache.record_mutation(revision.to_vec(), service, key))
+        Ok(cache.record_mutation(revision, service, key))
     }
     fn label_workspace(&self, key: &str, label: &str) -> Result<(), String> {
         use security_framework::item::{
@@ -241,6 +297,28 @@ pub(super) fn name_workspace(key: &str, label: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn external_writes_only_expire_affected_slots_unless_history_is_lost() {
+        let start = advance(&[], "fixture", "one", [1; 16]);
+        let mut cache = Cache {
+            revision: start.clone(),
+            ..Default::default()
+        };
+        cache.records.insert(("fixture".into(), "one".into()), None);
+        cache
+            .records
+            .insert(("fixture".into(), "two".into()), Some(vec![2]));
+        let next = advance(&start, "fixture", "one", [2; 16]);
+        cache.observe(advance(&next, "other", "two", [3; 16]));
+        assert_eq!(cache.records.len(), 1);
+        assert!(
+            cache
+                .records
+                .contains_key(&("fixture".into(), "two".into()))
+        );
+        cache.observe(vec![4; 16]);
+        assert!(cache.records.is_empty());
+    }
     #[test]
     fn a_local_mutation_evicts_only_the_record_being_changed() {
         let mut cache = Cache::default();

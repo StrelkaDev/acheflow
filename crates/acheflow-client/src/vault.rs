@@ -158,63 +158,73 @@ pub(crate) fn device_session(
     endpoint: &str,
     update: Option<Option<&str>>,
 ) -> Result<Option<String>, String> {
-    use store::Backend;
+    native::with_store(|backend| update_session(backend, endpoint, update))
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn update_session(
+    backend: &impl store::Backend,
+    endpoint: &str,
+    update: Option<Option<&str>>,
+) -> Result<Option<String>, String> {
     const SERVICE: &str = "Acheflow server access v1";
     const RECORD: &str = "device-sessions-v2";
-    native::with_store(|backend| {
-        let bytes = backend.read(SERVICE, RECORD)?;
-        if bytes.as_ref().is_some_and(|b| b.len() > 64 * 1024) {
-            return Err("Device session container exceeds limit.".into());
+    let bytes = backend.read(SERVICE, RECORD)?;
+    if bytes.as_ref().is_some_and(|b| b.len() > 64 * 1024) {
+        return Err("Device session container exceeds limit.".into());
+    }
+    let mut sessions: std::collections::BTreeMap<String, String> = match bytes {
+        Some(b) => serde_json::from_slice(&b).map_err(|_| "Invalid device session container.")?,
+        None => Default::default(),
+    };
+    // Removal still checks the old slot to prevent session resurrection.
+    if let Some(saved) = sessions.get(endpoint)
+        && (update.is_none() || update == Some(Some(saved.as_str())))
+    {
+        return Ok(Some(saved.clone()));
+    }
+    let legacy = backend.read(SERVICE, endpoint)?;
+    let mut changed = false;
+    if !sessions.contains_key(endpoint)
+        && let Some(bytes) = legacy.as_ref()
+    {
+        let token =
+            String::from_utf8(bytes.clone()).map_err(|_| "Invalid device session token.")?;
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid device session token.".into());
         }
-        let mut sessions: std::collections::BTreeMap<String, String> = match bytes {
-            Some(b) => {
-                serde_json::from_slice(&b).map_err(|_| "Invalid device session container.")?
+        sessions.insert(endpoint.into(), token);
+        changed = true;
+    }
+    if let Some(update) = update {
+        match update {
+            Some(token) => {
+                changed |= sessions.get(endpoint).map(String::as_str) != Some(token);
+                sessions.insert(endpoint.into(), token.into());
             }
-            None => Default::default(),
-        };
-        let legacy = backend.read(SERVICE, endpoint)?;
-        let mut changed = false;
-        if !sessions.contains_key(endpoint)
-            && let Some(bytes) = legacy.as_ref()
-        {
-            let token =
-                String::from_utf8(bytes.clone()).map_err(|_| "Invalid device session token.")?;
-            if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("Invalid device session token.".into());
-            }
-            sessions.insert(endpoint.into(), token);
-            changed = true;
-        }
-        if let Some(update) = update {
-            match update {
-                Some(token) => {
-                    sessions.insert(endpoint.into(), token.into());
-                }
-                None => {
-                    sessions.remove(endpoint);
-                }
-            }
-            changed = true;
-        }
-        if sessions.len() > 64 {
-            return Err("Device session container is full.".into());
-        }
-        if changed {
-            if sessions.is_empty() {
-                backend.delete(SERVICE, RECORD)?;
-            } else {
-                backend.write(
-                    SERVICE,
-                    RECORD,
-                    &serde_json::to_vec(&sessions).map_err(|_| "Cannot save device sessions.")?,
-                )?;
+            None => {
+                changed |= sessions.remove(endpoint).is_some();
             }
         }
-        if legacy.is_some() {
-            backend.delete(SERVICE, endpoint)?;
+    }
+    if sessions.len() > 64 {
+        return Err("Device session container is full.".into());
+    }
+    if changed {
+        if sessions.is_empty() {
+            backend.delete(SERVICE, RECORD)?;
+        } else {
+            backend.write(
+                SERVICE,
+                RECORD,
+                &serde_json::to_vec(&sessions).map_err(|_| "Cannot save device sessions.")?,
+            )?;
         }
-        Ok(sessions.remove(endpoint))
-    })
+    }
+    if legacy.is_some() {
+        backend.delete(SERVICE, endpoint)?;
+    }
+    Ok(sessions.remove(endpoint))
 }
 
 /// A display label only: renaming a workspace never changes its credential identity.

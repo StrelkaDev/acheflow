@@ -1,4 +1,4 @@
-"""Build a relocatable, ad-hoc-signed macOS desktop distribution (not notarized)."""
+"""Build a relocatable, signed macOS desktop distribution (not notarized)."""
 import argparse
 import hashlib
 import json
@@ -69,15 +69,15 @@ def copy_extensions(source, destination):
         raise ValueError("No extension artifacts found")
 
 
-def sign(app):
+def sign(app, identity="-"):
     contents = app / "Contents"
     main_executable = plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleExecutable"]
     for path in sorted((contents / "Frameworks").glob("*.dylib")):
-        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(path)], check=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, str(path)], check=True)
     for path in sorted((contents / "MacOS").iterdir()):
         if path.is_file() and path.name != main_executable:
-            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(path)], check=True)
-    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, str(path)], check=True)
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, str(app)], check=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
 
 
@@ -85,7 +85,7 @@ def app_path(output):
     return output if output.suffix.lower() == ".app" else output / "Acheflow.app"
 
 
-def build_app(app, binaries, web, version):
+def build_app(app, binaries, web, version, identity="-"):
     subprocess.run([
         sys.executable, str(Path(__file__).with_name("build-dev-app.py")),
         "--output", str(app), "--bundle-id", "com.acheflow",
@@ -104,7 +104,7 @@ def build_app(app, binaries, web, version):
         info.update(CFBundleVersion=version, LSMinimumSystemVersion=minimum)
         plist.write_bytes(plistlib.dumps(info))
     shutil.copy2(ROOT / "crates/acheflow-ui/assets/DejaVu-LICENSE.txt", resources)
-    sign(app)
+    sign(app, identity)
     verify_version(macos / "acheflow", "Acheflow", version)
     return app
 
@@ -119,7 +119,11 @@ def main(*, app_only=False, register=False):
                         help="Build the app without a distribution ZIP or inventory")
     parser.add_argument("--register-links", action=argparse.BooleanOptionalAction, default=register,
                         help="Register the final app with macOS LaunchServices for acheflow:// links")
+    parser.add_argument("--sign-identity", default="-",
+                        help="Use the same code signing identity across upgrades for Keychain continuity (default: ad hoc)")
     args = parser.parse_args()
+    if not args.sign_identity.strip():
+        parser.error("A signing identity is required when using --sign-identity")
     if sys.platform != "darwin":
         parser.error("This packager requires macOS")
     output = args.output.resolve()
@@ -150,7 +154,7 @@ def main(*, app_only=False, register=False):
         raise ValueError("Build the browser client with trunk before packaging")
     app = app_path(output)
     app.parent.mkdir(parents=True, exist_ok=True)
-    apps = [build_app(app, binaries, web, version)]
+    apps = [build_app(app, binaries, web, version, args.sign_identity)]
     if args.app_only:
         if args.register_links:
             register_links(apps[0])
@@ -161,7 +165,7 @@ def main(*, app_only=False, register=False):
                  for path in sorted(output.rglob("*")) if path.is_file()}
     (output / "package.json").write_text(json.dumps({"version": version, "profile": args.profile,
         "architecture": subprocess.check_output(["/usr/bin/lipo", "-archs", str(apps[0] / "Contents/MacOS/acheflow")], text=True).strip(),
-        "signing": "ad-hoc; not notarized", "sha256": inventory}, indent=2) + "\n")
+        "signing": "ad-hoc; not notarized" if args.sign_identity == "-" else "certificate; not notarized", "sha256": inventory}, indent=2) + "\n")
     if archive.exists():
         raise ValueError(f"Archive already exists: {archive}")
     subprocess.run(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(output), str(archive)], check=True)

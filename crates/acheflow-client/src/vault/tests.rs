@@ -12,10 +12,12 @@ struct Memory {
     fail_delete: Cell<bool>,
     fail_read: Cell<bool>,
     legacy_reads: Cell<usize>,
+    reads: Cell<usize>,
     writes: Cell<usize>,
 }
 impl Backend for Memory {
     fn read(&self, service: &str, key: &str) -> Result<Option<Vec<u8>>, String> {
+        self.reads.set(self.reads.get() + 1);
         if service == LEGACY_SERVICE {
             self.legacy_reads.set(self.legacy_reads.get() + 1);
         }
@@ -485,4 +487,27 @@ fn migrated_slots_stop_reopening_per_extension_records_and_identical_saves_do_no
         "unchanged credentials must not invalidate the OS cache"
     );
     assert_eq!(backend.records.borrow().len(), 1);
+}
+
+#[test]
+fn repeated_owner_session_does_not_read_legacy_or_rewrite() {
+    let backend = Memory::default();
+    let token = "a".repeat(64);
+    update_session(&backend, "server", Some(Some(&token))).unwrap();
+    let writes = backend.writes.get();
+    backend.fail_write.set(true);
+    let reads = backend.reads.get();
+    for update in [None, Some(Some(token.as_str()))] {
+        assert_eq!(
+            update_session(&backend, "server", update)
+                .unwrap()
+                .as_deref(),
+            Some(token.as_str())
+        );
+    }
+    assert_eq!(backend.reads.get(), reads + 2);
+    assert_eq!(writes, backend.writes.get());
+    backend.fail_write.set(false);
+    update_session(&backend, "server", Some(None)).unwrap();
+    assert!(update_session(&backend, "server", None).unwrap().is_none());
 }

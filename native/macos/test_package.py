@@ -13,6 +13,23 @@ from package import copy_extensions, verify_version
 
 
 class PackageTests(unittest.TestCase):
+    def test_signing_identity_applies_to_nested_code_and_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "Test.app"
+            contents = app / "Contents"
+            (contents / "Frameworks").mkdir(parents=True)
+            (contents / "MacOS").mkdir()
+            (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "main"}))
+            (contents / "Frameworks/lib.dylib").touch()
+            (contents / "MacOS/helper").touch()
+            for identity in ("-", "Fixture Identity"):
+                with patch.object(package.subprocess, "run") as run:
+                    package.sign(app, identity)
+                commands = [call.args[0] for call in run.call_args_list]
+                self.assertEqual([cmd[3] for cmd in commands[:-1]], [identity] * 3)
+                self.assertEqual(commands[-2][-1], str(app))
+                self.assertIn("--verify", commands[-1])
+
     def test_app_output_path_is_not_nested_inside_another_app(self):
         self.assertEqual(package.app_path(Path('/Applications/Acheflow.app')),
                          Path('/Applications/Acheflow.app'))
