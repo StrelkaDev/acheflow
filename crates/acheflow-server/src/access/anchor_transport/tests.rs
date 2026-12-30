@@ -96,6 +96,10 @@ async fn request(
     let mut request = HttpRequest::builder()
         .method(method)
         .uri(path)
+        .header(
+            server_membership::VERSION_HEADER,
+            server_membership::VERSION,
+        )
         .header("content-type", "application/json")
         .header("host", "localhost")
         .header("x-acheflow-request", "1");
@@ -1452,6 +1456,10 @@ async fn quorum_keys_are_pinned_to_members_and_survive_directory_outage() {
             let request = HttpRequest::builder()
                 .method(Method::POST)
                 .uri(DISCOVERY_PATH)
+                .header(
+                    server_membership::VERSION_HEADER,
+                    server_membership::VERSION,
+                )
                 .header("host", "localhost")
                 .header("content-type", "application/json")
                 .header("x-acheflow-request", "1")
@@ -1517,6 +1525,10 @@ async fn quorum_keys_are_pinned_to_members_and_survive_directory_outage() {
         .oneshot(
             HttpRequest::builder()
                 .uri("/api/server-membership/peer-roster")
+                .header(
+                    server_membership::VERSION_HEADER,
+                    server_membership::VERSION,
+                )
                 .header("host", "localhost")
                 .header("authorization", format!("Bearer {second_bearer}"))
                 .header(QUORUM_KEYS_HEADER, "1")

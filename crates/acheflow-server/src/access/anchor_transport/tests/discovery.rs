@@ -712,6 +712,48 @@ async fn media_owner_survives_election_and_stale_release() {
     assert!(release(peer).await.unwrap().0.formats.is_empty());
     assert_eq!(start(leader).await.unwrap().0.formats.len(), 1);
     assert_eq!(start(peer).await.unwrap_err().0, StatusCode::CONFLICT);
+    // The coordinator also carries the only anchor. Losing it partitions
+    // both voters. The existing render must outlive the lost majority.
+    let identity = || async {
+        let jobs = jobs::snapshot(leader, &target).await;
+        jobs.into_iter()
+            .map(|j| (j.id, j.generation))
+            .collect::<Vec<_>>()
+    };
+    let before = identity().await;
+    assert!(!before.is_empty());
+    let current = || async { leader.host.runtime.status().await.formats.remove(0) };
+    let mark = current().await;
+    let endpoint = leader.registry.upstream().unwrap().endpoint;
+    anchor.abort();
+    let _ = anchor.await;
+    server_membership::refresh(leader).await;
+    assert!(replace(peer, &target, relay()).await.is_err());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let during = current().await;
+    assert!(during.frames > mark.frames && during.time_seconds > mark.time_seconds);
+    assert_eq!(identity().await, before);
+    let listener = TcpListener::bind(endpoint.strip_prefix("http://").unwrap())
+        .await
+        .unwrap();
+    let coordinator = &members[0].1;
+    let router = coordinator.protect(coordinator.routes());
+    let anchor = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for member in [leader, peer] {
+        server_membership::refresh(member).await;
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if replace(peer, &target, relay()).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(identity().await, before);
+    assert!(current().await.frames > during.frames);
     assert!(release(leader).await.unwrap().0.formats.is_empty());
     stop.cancel();
     for task in tasks.into_iter().chain(pollers) {

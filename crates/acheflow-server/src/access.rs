@@ -489,7 +489,8 @@ async fn authorize(
     }
     if matches!(
         (request.method(), path.as_str()),
-        (&Method::POST, "/api/server-membership/join")
+        (&Method::GET, server_membership::PROTOCOL_PATH)
+            | (&Method::POST, "/api/server-membership/join")
             | (&Method::GET, "/api/server-membership/peer-roster")
             | (&Method::POST, server_membership::DISCOVERY_PATH)
             | (&Method::POST, server_membership::DIRECTORY_COMMIT_PATH)
@@ -512,7 +513,23 @@ async fn authorize(
             | (&Method::POST, peer_subscriptions::PATH)
             | (&Method::POST, remote_chat::PATH)
     ) {
+        let membership = matches!(
+            path.as_str(),
+            server_membership::PROTOCOL_PATH
+                | "/api/server-membership/join"
+                | "/api/server-membership/peer-roster"
+                | server_membership::DISCOVERY_PATH
+        );
+        if membership && !server_membership::compatible(request.headers()) {
+            return Err(server_membership::incompatible());
+        }
         let mut response = next.run(request).await;
+        if membership {
+            response.headers_mut().insert(
+                server_membership::VERSION_HEADER,
+                header::HeaderValue::from_static(server_membership::VERSION),
+            );
+        }
         response.headers_mut().insert(
             header::CACHE_CONTROL,
             header::HeaderValue::from_static("no-store"),
@@ -943,5 +960,7 @@ async fn withdraw(access: &Access, id: &str) {
 }
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+pub(crate) mod http_tests_moderation;
 #[cfg(test)]
 mod tests;

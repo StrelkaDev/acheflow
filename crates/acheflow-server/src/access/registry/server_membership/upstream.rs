@@ -261,6 +261,15 @@ impl Registry {
         })
     }
 
+    pub(in crate::access) fn check_join_owner(&self, actor: &Session, now: u64) -> Result<()> {
+        let inner = self.inner.lock().map_err(|_| unavailable())?;
+        let actor = inner.disk.administrator(actor, now)?;
+        if actor.user.id != inner.disk.owner_user {
+            return Err(forbidden());
+        }
+        Ok(())
+    }
+
     pub(in crate::access) fn prepare_upstream(
         &self,
         actor: &Session,

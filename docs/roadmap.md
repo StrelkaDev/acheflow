@@ -481,13 +481,16 @@ placement. Each step includes regression coverage for single-server operation.
   with that host's management permission. Clear samples on switch or revocation.
   Verify desktop and browser clients in different views, including a moderator
   without metrics access. Switching views must leave job IDs and uptime intact.
-- [ ] **DIST-08 — Qualify rollout.** Reject incompatible peers explicitly.
+- [x] **DIST-08 — Qualify rollout.** Reject incompatible peers explicitly.
   Rehearse a clean installation and recovery on a standalone host and a network with
   a public integration server, local production server, desktop executor and
   optional relay. Disconnect the coordinator and confirm existing local media
   continues while changes requiring unavailable authority fail safely. Rejoin
   without duplicate effects. Include NET-12, remote moderation and the quorum
-  checks below. Update guides with setup and recovery steps for the current format.
+  checks below. See [setup and recovery](server-access.md#install-and-recover-a-studio-network).
+  Qualification uses isolated processes and loopback on one Mac. The
+  integration host represents the public role locally. Physical-device and
+  public-network testing remain outside this run.
 
 ### Extension registration across Acheflow
 
@@ -547,7 +550,7 @@ placement. Each step includes regression coverage for single-server operation.
 - [x] **NET-10** Group project copies and conflicts under Synchronization.
 - [x] **NET-11** Support explicit browser approval for device pairing and
   retain manual single-use codes.
-- [ ] **NET-12** Verify desktop and browser flows, localization, existing
+- [x] **NET-12** Verify desktop and browser flows, localization, existing
   profiles, revocation and coordinator outages.
 - [x] **NET-13** Allow authorized clients to moderate the selected network
   project independently of the coordinator's compute policy. Enforce device
@@ -659,7 +662,7 @@ placement. Each step includes regression coverage for single-server operation.
 - [x] **Add internal team chat.** Deliver messages between authorized users
   across servers, keep history and use stable message IDs. Verify that retries,
   reconnects and restarts preserve history without duplicating messages.
-- [ ] **Verify remote Moderation on a live setup.** The dashboard can select a
+- [x] **Verify remote Moderation on a live setup.** The dashboard can select a
   paired Live or Relay endpoint in the active workspace for analytics,
   interaction status and previews. Verify with a running Live stream, with
   and without a Relay node, and confirm the stream continues when Moderation

@@ -219,6 +219,40 @@ Authenticated `GET /api/workspace` reports `infrastructure_only: true` and an
 empty project. The public `/api/server/info` reports RTMP port zero. Older and
 full studio servers omit the workspace flag.
 
+## Install and recover a studio network
+
+1. Start a standalone studio with a new configuration directory. Pair the
+   owner locally, import the project once and check its IDs in **Overview**.
+   Restart with the same configuration. Confirm the saved revision before
+   enabling integrations or starting outputs. See [v2 storage](settings-persistence.md).
+2. For a network, run a full studio on the public integration host if it will
+   collect chat. Configure trusted HTTPS. Keep capture devices and output
+   credentials on the local production server. Join the production server
+   and optional Relay as described below. Each host needs its own directory
+   and identity. Use the same workspace and project IDs for shared work.
+3. Pair the desktop with the server that will receive its executor offers.
+   Enable the client extension and approve its specific action. Grant a
+   moderator access separately on each monitored server. Check the program
+   preview, interaction status and output at the receiver before going live.
+4. Save private backups of the stopped server's configuration directory,
+   including the access file, project, journals and both Raft directories.
+   Preserve the platform credential vault. Restore only to the same stopped
+   host identity. Never run two copies with the same voter identity.
+5. If the coordinator goes offline, keep existing outputs running. Check
+   the actual receiver and each task owner. A workspace with a reachable
+   majority can still make decisions. Otherwise wait for quorum before
+   changing assignments. Restore the coordinator at its original address
+   with its existing files. Confirm the roster and job generations, check
+   command receipts and reconcile stopped jobs as described above. An
+   unknown receipt needs investigation before repeating any external action.
+
+Upgrade the coordinator, anchors and members together. Enrollment checks
+membership protocol 2 before sending an invitation. The coordinator and
+members exchange the `X-Acheflow-Membership` header during enrollment,
+discovery and roster reads. A proxy must preserve it in both directions.
+HTTP 426 indicates incompatible versions. Check all versions and proxy
+headers before retrying. Keep existing access files and invitations private.
+
 ## Connect servers
 
 1. On the coordinator, open **Network → Servers**, select the
@@ -237,7 +271,7 @@ full studio servers omit the workspace flag.
 The participating server keeps its dedicated coordinator credential in its
 private access file. Protect this file and its backups as administrator
 credentials. Server membership roles describe the members in the roster. Use
-the broadcast mode dropdown on each server to choose its operating mode.
+the broadcast mode dropdown to change the view on this client.
 
 To manage the directory from a participating server, sign in to the
 coordinator with **Manage device access**. In the desktop app, open

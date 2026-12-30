@@ -775,6 +775,16 @@ fn capture_destination(executable: &Path, url: &str) -> tokio::process::Child {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires FFmpeg, GPU and loopback TCP"]
 async fn live_publishes_to_local_copy_relay_without_a_second_encoder() {
+    verify_moderator_disconnect(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires FFmpeg, GPU and loopback TCP"]
+async fn live_publishes_directly_after_moderator_disconnect() {
+    verify_moderator_disconnect(false).await;
+}
+
+async fn verify_moderator_disconnect(with_relay: bool) {
     use acheflow_media_api::{
         live::{ManageOutputsRequest, OutputAction, OutputTarget, StartRequest},
         workspace::{Orientation, Output, Resolution, Workspace},
@@ -787,6 +797,7 @@ async fn live_publishes_to_local_copy_relay_without_a_second_encoder() {
     let sink_url = format!("rtmp://127.0.0.1:{}/live/test", free_tcp_port());
     let sink = capture_destination(&crate::ffmpeg::executable(), &sink_url);
     let port = free_tcp_port();
+    let (url, key) = sink_url.rsplit_once('/').unwrap();
     let mut workspace = Workspace::default();
     let orientation = Orientation::Horizontal;
     workspace.horizontal.base = Resolution {
@@ -798,8 +809,12 @@ async fn live_publishes_to_local_copy_relay_without_a_second_encoder() {
     workspace.horizontal.outputs.push(Output {
         protocol: Default::default(),
         name: "Relay".into(),
-        url: format!("rtmp://127.0.0.1:{port}/live"),
-        key: RTMP_KEY.into(),
+        url: if with_relay {
+            format!("rtmp://127.0.0.1:{port}/live")
+        } else {
+            url.into()
+        },
+        key: if with_relay { RTMP_KEY } else { key }.into(),
         resolution: workspace.horizontal.base.clone(),
         quality: "Standard".into(),
         codec: "h264".into(),
@@ -813,13 +828,15 @@ async fn live_publishes_to_local_copy_relay_without_a_second_encoder() {
     let target = workspace.target();
     runtime.install(workspace, false).await.unwrap();
     let workspace = runtime.saved_state().1.unwrap();
-    let relay = start(
-        State(runtime.clone()),
-        Json(request(RelayInput::Rtmp, port, &sink_url)),
-    )
-    .await
-    .unwrap();
-    assert!(relay.0.routes[0].outputs[0].transcode.is_none());
+    if with_relay {
+        let relay = start(
+            State(runtime.clone()),
+            Json(request(RelayInput::Rtmp, port, &sink_url)),
+        )
+        .await
+        .unwrap();
+        assert!(relay.0.routes[0].outputs[0].transcode.is_none());
+    }
     let live = crate::live::start(
         State(runtime.clone()),
         Json(StartRequest {
@@ -831,7 +848,8 @@ async fn live_publishes_to_local_copy_relay_without_a_second_encoder() {
     )
     .await
     .unwrap();
-    assert!(live.0.relay_active);
+    assert_eq!(live.0.relay_active, with_relay);
+    crate::access::http_tests_moderation::disconnect(runtime.clone(), &target.workspace_id).await;
     let capture = tokio::time::timeout(Duration::from_secs(20), sink.wait_with_output())
         .await
         .unwrap()
@@ -851,7 +869,7 @@ async fn live_publishes_to_local_copy_relay_without_a_second_encoder() {
     )
     .await
     .unwrap();
-    assert!(status.0.relay_active);
+    assert_eq!(status.0.relay_active, with_relay);
     let before = status.0.formats[0].frames;
     assert!(stop(State(runtime.clone())).await.0.routes.is_empty());
     tokio::time::sleep(Duration::from_millis(300)).await;

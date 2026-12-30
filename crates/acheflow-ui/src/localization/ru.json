@@ -1191,6 +1191,7 @@
   "Server features": "Возможности сервера",
   "Server integration settings saved.": "Настройки серверной интеграции сохранены.",
   "Server integrations": "Серверные интеграции",
+  "Incompatible server membership protocol. Upgrade both servers.": "Несовместимые версии сетевого протокола. Обновите оба сервера.",
   "Connected server": "Подключённый сервер",
   "Project": "Проект",
   "Task hosts": "Серверы задач",

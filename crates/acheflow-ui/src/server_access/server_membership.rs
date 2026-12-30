@@ -257,6 +257,7 @@ fn DirectoryStatus(local_id: String, current: ServerConnection, stale: bool) -> 
                 State::Pending => "Server connection pending",
                 State::Connected => "Connected to coordinator",
                 State::Unreachable => "Coordinator unavailable. Showing the saved server list.",
+                State::Incompatible => "Incompatible server membership protocol. Upgrade both servers.",
                 State::Revoked => "Server access revoked by the coordinator",
             })
         }}

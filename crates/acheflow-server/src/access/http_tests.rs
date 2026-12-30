@@ -155,6 +155,10 @@ async fn call(
     let mut request = HttpRequest::builder()
         .method(method)
         .uri(path)
+        .header(
+            server_membership::VERSION_HEADER,
+            server_membership::VERSION,
+        )
         .header("host", "studio.example")
         .header("content-type", "application/json")
         .header("x-acheflow-request", "1")
@@ -282,9 +286,18 @@ async fn authenticated_peers_exchange_and_replace_message_capabilities_without_r
             .any(|entry| entry.server_id == second_id)
     );
 
+    assert_eq!(
+        announce(
+            &first_token,
+            json!({"versions":[3],"topics":["chat.clear"]})
+        )
+        .await
+        .status(),
+        StatusCode::UPGRADE_REQUIRED
+    );
     announce(
         &first_token,
-        json!({"versions":[3],"topics":["chat.clear"]}),
+        json!({"versions":[3,1],"topics":["chat.clear"]}),
     )
     .await;
     let changed: PeerSnapshot =
@@ -300,7 +313,7 @@ async fn authenticated_peers_exchange_and_replace_message_capabilities_without_r
     assert_eq!(
         changed_support,
         &MessageSupport {
-            versions: vec![3],
+            versions: vec![1, 3],
             topics: vec!["chat.clear".into()]
         }
     );
@@ -364,6 +377,10 @@ async fn workspace_voters_are_isolated_and_keep_their_majority_across_switch_and
             HttpRequest::builder()
                 .method("POST")
                 .uri(server_membership::DISCOVERY_PATH)
+                .header(
+                    server_membership::VERSION_HEADER,
+                    server_membership::VERSION,
+                )
                 .header("host", "studio.example")
                 .header("content-type", "application/json")
                 .header("x-acheflow-request", "1")
@@ -745,6 +762,10 @@ async fn peer_message_receiver_routes_supported_topics_and_ignores_unknown_ones(
             HttpRequest::builder()
                 .method("POST")
                 .uri(server_membership::DISCOVERY_PATH)
+                .header(
+                    server_membership::VERSION_HEADER,
+                    server_membership::VERSION,
+                )
                 .header("host", "studio.example")
                 .header("content-type", "application/json")
                 .header("x-acheflow-request", "1")
@@ -3938,14 +3959,17 @@ async fn server_membership_recovers_lost_join_reply_and_syncs_independent_server
     let unavailable = Arc::new(AtomicBool::new(false));
     let lose_join_reply = Arc::new(AtomicBool::new(true));
     let legacy_discovery = Arc::new(AtomicBool::new(true));
+    let mismatch = Arc::new(AtomicBool::new(true));
     let coordinator_task = tokio::spawn({
         let unavailable = unavailable.clone();
         let lose_join_reply = lose_join_reply.clone();
         let legacy_discovery = legacy_discovery.clone();
+        let mismatch = mismatch.clone();
         let app =
             coordinator_app.layer(middleware::from_fn(move |request: Request, next: Next| {
                 let down = unavailable.load(Ordering::Acquire);
                 let join = request.uri().path() == "/api/server-membership/join";
+                let omit_version = mismatch.load(Ordering::Acquire);
                 let old = legacy_discovery.load(Ordering::Acquire)
                     && request.uri().path() == server_membership::DISCOVERY_PATH;
                 let lose_join_reply = lose_join_reply.clone();
@@ -3956,7 +3980,12 @@ async fn server_membership_recovers_lost_join_reply_and_syncs_independent_server
                     if old {
                         return StatusCode::UNAUTHORIZED.into_response();
                     }
-                    let response = next.run(request).await;
+                    let mut response = next.run(request).await;
+                    if omit_version {
+                        response
+                            .headers_mut()
+                            .remove(server_membership::VERSION_HEADER);
+                    }
                     if join && lose_join_reply.swap(false, Ordering::AcqRel) {
                         return StatusCode::BAD_GATEWAY.into_response();
                     }
@@ -3986,6 +4015,20 @@ async fn server_membership_recovers_lost_join_reply_and_syncs_independent_server
         .json::<acheflow_media_api::access::Invitation>()
         .await
         .unwrap();
+    let response = client
+        .post(&connection_url)
+        .bearer_auth(&peer_owner)
+        .header("x-acheflow-request", "1")
+        .json(&json!({
+            "coordinator_url": &coordinator_url, "code": invitation.code, "name": "Live server",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
+    assert!(peer.registry.upstream().is_none());
+    assert!(lose_join_reply.load(Ordering::Acquire));
+    mismatch.store(false, Ordering::Release);
     let response = client
         .post(&connection_url)
         .bearer_auth(&peer_owner)
@@ -4026,6 +4069,10 @@ async fn server_membership_recovers_lost_join_reply_and_syncs_independent_server
     assert!(legacy.roster.as_ref().unwrap().quorum_keys.is_empty());
     assert_eq!(legacy.message_support.len(), 1);
     assert_eq!(legacy.message_support[0].server_id, peer_id);
+    mismatch.store(true, Ordering::Release);
+    super::server_membership::refresh(&peer).await;
+    assert_eq!(status().await.state, State::Incompatible);
+    mismatch.store(false, Ordering::Release);
     legacy_discovery.store(false, Ordering::Release);
     super::server_membership::refresh(&peer).await;
     let initial = status().await;
@@ -4066,6 +4113,10 @@ async fn server_membership_recovers_lost_join_reply_and_syncs_independent_server
         .get(format!(
             "{coordinator_url}/api/server-membership/peer-roster"
         ))
+        .header(
+            server_membership::VERSION_HEADER,
+            server_membership::VERSION,
+        )
         .bearer_auth(&persisted.token)
         .send()
         .await
@@ -4201,6 +4252,23 @@ async fn server_membership_is_scoped_versioned_and_revocable() {
     let code = invite["code"].as_str().unwrap();
     let id = "11".repeat(16);
     let join_request = json!({"code":code,"server_id":id,"name":"Live server"});
+    for version in [None, Some("1"), Some("999")] {
+        let mut request = HttpRequest::builder()
+            .method("POST")
+            .uri(join)
+            .header("host", "studio.example")
+            .header("content-type", "application/json")
+            .header("x-acheflow-request", "1");
+        if let Some(version) = version {
+            request = request.header(server_membership::VERSION_HEADER, version);
+        }
+        let rejected = app
+            .clone()
+            .oneshot(request.body(Body::from(join_request.to_string())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::UPGRADE_REQUIRED);
+    }
     assert_eq!(
         call(
             &app,
@@ -4348,7 +4416,7 @@ async fn server_membership_is_scoped_versioned_and_revocable() {
     assert_eq!(roster.members.len(), 1);
 }
 
-async fn paired(app: &Router, owner: &str, permissions: &[P]) -> PairResponse {
+pub(super) async fn paired(app: &Router, owner: &str, permissions: &[P]) -> PairResponse {
     let invitation = value(
         call(
             app,

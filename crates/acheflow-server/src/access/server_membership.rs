@@ -52,12 +52,39 @@ pub(super) const HANDOFF_PATH: &str = "/api/server-membership/directory-handoff"
 const HANDOFF_HEADER: &str = "x-acheflow-directory-handoff";
 pub(super) const DIRECTORY_REPLICA_PATH: &str = "/api/server-membership/directory-replica";
 const MAX_DIRECTORY_REPLICA_BYTES: usize = 256 * 1024;
+pub(super) const PROTOCOL_PATH: &str = "/api/server-membership/protocol";
+pub(super) const VERSION_HEADER: &str = "x-acheflow-membership";
+pub(super) const VERSION: &str = "2";
+
+pub(super) fn incompatible() -> Error {
+    Error(
+        426,
+        "Incompatible server membership protocol. Upgrade both servers.",
+    )
+}
+
+pub(super) fn compatible(headers: &HeaderMap) -> bool {
+    let mut versions = headers.get_all(VERSION_HEADER).iter();
+    versions.next().is_some_and(|value| value == VERSION) && versions.next().is_none()
+}
+
+fn check_reply(response: &reqwest::Response) -> Result<(), Error> {
+    if response.status() == StatusCode::UPGRADE_REQUIRED
+        || ((response.status().is_success() || is_handoff(response))
+            && !compatible(response.headers()))
+    {
+        return Err(incompatible());
+    }
+    Ok(())
+}
+
 pub(super) const DISCOVERY_PATH: &str = "/api/server-membership/peer-discovery";
 
 pub(super) struct Link {
     pub(super) client: reqwest::Client,
     pub(super) operation: tokio::sync::Mutex<()>,
     fresh: AtomicBool,
+    incompatible: AtomicBool,
     recovery: std::sync::Mutex<Option<(DirectoryRecoveryStatus, Instant)>>,
     chat: shared_chat::LinkChat,
 }
@@ -68,6 +95,7 @@ impl Link {
             client: acheflow_client::access::client()?,
             operation: tokio::sync::Mutex::new(()),
             fresh: AtomicBool::new(false),
+            incompatible: AtomicBool::new(false),
             recovery: Default::default(),
             chat: Default::default(),
         })
@@ -88,6 +116,7 @@ impl Link {
 
 pub(super) fn routes() -> Router<Arc<Access>> {
     Router::new()
+        .route(PROTOCOL_PATH, get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/server-membership/roster", get(roster))
         .route("/api/server-membership/invitations", post(invite))
         .route("/api/server-membership/join", post(join))
@@ -633,6 +662,7 @@ async fn process_handoff(access: &Access, token: &str, transfer: SignedHandoff) 
         let response = access.membership_link.client
             .get(format!("{}/api/server-membership/peer-roster", previous.claims.successor_url))
             .timeout(OUTBOUND_TIMEOUT)
+            .header(VERSION_HEADER, VERSION)
             .header(QUORUM_KEYS_HEADER, "2")
             .header(DIRECTORY_VOTERS_HEADER, "1")
             .header(DIRECTORY_LEARNERS_HEADER, "1")
@@ -641,6 +671,7 @@ async fn process_handoff(access: &Access, token: &str, transfer: SignedHandoff) 
             .header(DIRECTORY_SEAL_HEADER, "1")
             .bearer_auth(token)
             .send().await.map_err(|_| offline())?;
+        check_reply(&response)?;
         if is_handoff(&response) {
             let next: SignedHandoff = read_limited_reply(response, MAX_REPLY).await?;
             previous.verify_next(&next)?;
@@ -777,6 +808,15 @@ fn connection_status(access: &Access, principal: &Principal) -> Result<ServerCon
     )?;
     let project = access.host.runtime.saved_project();
     stamp_workspace(&mut connection.message_support, &principal.0.server_id, &project);
+    use acheflow_media_api::server_membership::ServerConnectionState;
+    if access.membership_link.incompatible.load(Ordering::Acquire)
+        && matches!(
+            connection.state,
+            ServerConnectionState::Pending | ServerConnectionState::Unreachable
+        )
+    {
+        connection.state = ServerConnectionState::Incompatible;
+    }
     connection.local_project = Some(project);
     connection.directory_recovery = access.membership_link.recovery_status();
     connection.directory_roles_writable = super::directory_quorum::managed::writable(access);
@@ -823,6 +863,23 @@ async fn connect(
         .operation
         .try_lock()
         .map_err(|_| Error(409, "Server connection is being updated."))?;
+    // Negotiate before persisting a pending link, suspending local workers,
+    // or disclosing the one-use invitation to an older server.
+    access.registry.check_join_owner(&principal.0, now())?;
+    let probe = link
+        .client
+        .get(format!("{endpoint}{PROTOCOL_PATH}"))
+        .header(VERSION_HEADER, VERSION)
+        .timeout(OUTBOUND_TIMEOUT)
+        .send()
+        .await
+        .map_err(|_| offline())?;
+    if probe.status().is_server_error() {
+        return Err(offline());
+    }
+    if probe.status() != StatusCode::NO_CONTENT || !compatible(probe.headers()) {
+        return Err(incompatible());
+    }
     let upstream = access
         .registry
         .prepare_upstream(&principal.0, endpoint, now())?;
@@ -836,6 +893,7 @@ async fn connect(
         .post(format!("{}/api/server-membership/join", upstream.endpoint))
         .timeout(OUTBOUND_TIMEOUT)
         .header("x-acheflow-request", "1")
+        .header(VERSION_HEADER, VERSION)
         .header(DIRECTORY_MANAGED_ROLES_HEADER, "3")
         .header(DIRECTORY_VOTER_AUTHORITY_HEADER, "1")
         .bearer_auth(&upstream.token)
@@ -847,6 +905,7 @@ async fn connect(
         .send()
         .await
         .map_err(|_| offline())?;
+    check_reply(&response)?;
     if !response.status().is_success() {
         return Err(match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
@@ -857,6 +916,7 @@ async fn connect(
         });
     }
     let JoinedDirectory { joined, recovery } = read_limited_reply(response, MAX_DISCOVERY_REPLY).await?;
+    link.incompatible.store(false, Ordering::Release);
     if joined.token != upstream.token {
         return Err(Error(
             502,
@@ -936,6 +996,7 @@ pub(super) async fn refresh(access: &Access) {
             .timeout(OUTBOUND_TIMEOUT)
             .header("x-acheflow-request", "1")
             .header(WORKSPACE_HEADER, workspace)
+            .header(VERSION_HEADER, VERSION)
             .header(QUORUM_KEYS_HEADER, "2")
             .header(DIRECTORY_VOTERS_HEADER, "1")
             .header(DIRECTORY_LEARNERS_HEADER, "1")
@@ -967,6 +1028,7 @@ pub(super) async fn refresh(access: &Access) {
                     upstream.endpoint
                 ))
                 .timeout(OUTBOUND_TIMEOUT)
+                .header(VERSION_HEADER, VERSION)
                 .header(QUORUM_KEYS_HEADER, "2")
                 .header(DIRECTORY_VOTERS_HEADER, "1")
                 .header(DIRECTORY_LEARNERS_HEADER, "1")
@@ -980,6 +1042,7 @@ pub(super) async fn refresh(access: &Access) {
         } else {
             response
         };
+        check_reply(&response)?;
         if is_handoff(&response) {
             let transfer = read_limited_reply(response, MAX_REPLY).await?;
             process_handoff(access, &upstream.token, transfer).await?;
@@ -1001,7 +1064,13 @@ pub(super) async fn refresh(access: &Access) {
     .await;
     link.fresh
         .store(matches!(live, Ok(Some(_))), Ordering::Release);
+    if matches!(live, Err(Error(426, _))) {
+        link.incompatible.store(true, Ordering::Release);
+        link.update_recovery(None);
+        return;
+    }
     if matches!(live, Ok(Some(_))) {
+        link.incompatible.store(false, Ordering::Release);
         link.update_recovery(None);
         let _ = refresh_directory_replica(access).await;
         let _ = report_directory_ready(access).await;

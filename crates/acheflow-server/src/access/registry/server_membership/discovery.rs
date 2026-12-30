@@ -289,6 +289,13 @@ impl Registry {
         let peer = membership.authenticated_peer(token)?.id.clone();
         let support =
             validate(support).ok_or(Error(400, "Invalid message capability announcement."))?;
+        if !support
+            .versions
+            .contains(&acheflow_media_api::peer_messages::PROTOCOL_VERSION)
+        {
+            inner.discovery.remove(&peer);
+            return Err(crate::access::server_membership::incompatible());
+        }
         if workspace
             .as_ref()
             .is_some_and(|workspace| !valid_workspace(workspace))

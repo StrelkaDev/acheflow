@@ -237,6 +237,7 @@ pub enum ServerConnectionState {
     Pending,
     Connected,
     Unreachable,
+    Incompatible,
     Revoked,
 }
 
