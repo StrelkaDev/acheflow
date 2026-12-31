@@ -32,6 +32,10 @@ device accounts and vault credentials. A changed revision requires a fresh revie
 
 ## Where settings live
 
+This table describes current builds. The [target storage model](architecture.md#settings-ownership-and-storage)
+separates server, project, user and device settings. Treat current workspace
+exports as sensitive because they can include stream keys and passphrases.
+
 | Data | Storage | Restore behavior |
 |---|---|---|
 | Native workspace catalog, selected workspace and client preferences | `~/.acheflow/workspaces.json`, overridden by `ACHEFLOW_WORKSPACE_FILE` | Loaded at client startup; edits auto-save through temporary-file replacement. Unix files are owner-only (`0600`). Parent directories are created. |

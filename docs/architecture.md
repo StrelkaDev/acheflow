@@ -358,3 +358,82 @@ definitions while retaining ownership and meaning for persisted references.
 On reinstall require verified continuity before reconnecting stored data
 or grants. If continuity cannot be established, leave them inaccessible.
 Never recycle a retired name for an unrelated operation.
+
+## Settings ownership and storage
+
+Target contract for [Project architecture / ARCH-04](roadmap.md#1-architecture-and-contracts).
+See [current persistence and export behavior](settings-persistence.md#where-settings-live)
+for the existing format. In particular, current workspace JSON can contain
+stream keys and passphrases. The export restrictions below apply to the
+target format.
+
+### Choosing the authoritative store
+
+Give each setting one owner. Choose by what the change should affect.
+A client editing a remote server setting writes to that server. A server
+delivering a user's preferences still keeps them private to that account.
+Use [qualified identities](#project-identities-and-ownership) for all keys.
+
+| Scope and key | Authoritative store | Examples and propagation |
+| --- | --- | --- |
+| Server (ServerId) | Server configuration on that authority | Listener and public callback addresses, service configuration, installed server packages and server-wide defaults. Changes affect this server across projects. |
+| Project (ServerId, ProjectId) | Project record on its authoritative server | Canvas, scenes, sources, audio routing, output profiles, relay routes, shared executor rules, enabled project extensions, shared channel bindings and type-specific settings. Authorized collaborators share the same revision. |
+| User (ServerId, UserId) | Private account preferences on that server | Personal notification choices and default chat filters follow the user across paired devices. A project-specific personal filter adds ProjectId and requires active membership. |
+| Local device (local client profile) | Native client storage or browser profile and origin | Language override, window layout, known endpoints, local server launch controls, drafts and local package installations stay on that client. Use system language when no override exists. |
+
+Within device storage, partition account-specific values by ServerId, UserId
+and DeviceId after pairing. Include ProjectId for the preferred view,
+local source bindings, client extension settings, personal account selection
+and client callback override for a project. Revalidate the preferred view
+on open. Switching accounts or pairing again must never select another
+registration's private values. Before pairing, keep drafts under a local
+draft key. An endpoint is only a connection hint.
+
+Separate shared intent from machine-specific bindings. For example, the
+project stores a named camera input. The capture host maps it to local
+hardware in its server configuration or paired device storage, keyed by
+project and input. Copying the project requires a new mapping. Starting
+a local server from Studio leaves its service settings under ServerId,
+even when both processes run on one computer.
+
+### Extension settings and protected state
+
+- Each extension setting declares one scope and a stable key under its
+  [package namespace](#identifier-namespaces-and-collisions). Include the
+  part and binding identity when instances configure independently.
+  Execution on the server alone does not make a project option global.
+  Reject undeclared scopes and writes to another owner's record.
+- Store provider credentials, stream keys and passphrases in protected
+  storage on the executing host. Keep server and personal credentials
+  separate as required by [ADR-004](decisions/004-extension-client-server-ownership.md).
+  Bind secret slots to their owning context and purpose, including project,
+  extension and account where applicable. Browser personal credentials
+  remain in memory. Ordinary settings reads and exports omit secret values
+  and usable credential handles.
+- Memberships, role assignments, device restrictions and revocations are
+  authoritative access records. Device consent stays local and independently
+  revocable. Preferences, imported settings and cached views cannot supply
+  any of these decisions. Keep runtime readiness and sessions out of durable
+  configuration.
+
+### Save, reopen and copy
+
+Apply a change only to its declared scope. Validate identity, access and
+schema there. Compare revisions per record and reject stale writes without
+replacing newer settings. A local draft or cached snapshot cannot silently
+become authoritative on reconnect. Explicit project apply sends only
+project fields. Saving a user preference leaves the project revision intact.
+
+Use declared defaults for absent values. A server default used to seed a
+new project becomes an independent project value at creation. Changing
+that default leaves existing projects unchanged. Never search another
+scope for a same-named key. Preserve unavailable extension data under its
+original owner without executing it or exposing it to a replacement.
+
+| Scenario | Expected result |
+| --- | --- |
+| Same user opens a project on a second device | Shared scenes and personal filters follow. View choice, local account, hardware bindings and execution consent must be selected independently. |
+| Another member opens the same project | Shared output settings match. Private filters and credentials remain isolated. |
+| Studio reopens offline with its local authority | Local server, project, user and client records retain distinct keys. A disconnected remote draft stays local until explicitly applied. |
+| Copy or export a project to another server | Transfer only portable project data, schema and dependency references. Allocate fresh destination identities and owner membership on creation. Rebind accounts, hardware and secrets before use. |
+| A project is removed or membership ends | Stop access through scoped preferences and caches. Preserve unrelated projects, accounts and device settings. Never erase incompatible local data automatically. |
