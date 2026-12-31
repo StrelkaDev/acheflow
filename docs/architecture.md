@@ -286,3 +286,75 @@ The names below illustrate relationships without fixing registry identifiers.
 | Optional moderation stops during Relay operation | Moderation subscriptions close. Relay continues if its own requirements hold. Restoring moderation adds no grants. |
 | An extension registers a review project type using existing services, a review view and a project approval permission | The type needs no new server mode. A reviewer with read access can inspect items. Approval remains denied until granted and is checked again by the API. |
 | Another extension adds a second review view | Both views can use the same authorized operations. Removing one leaves the type, other view and assignments intact. |
+
+## Identifier namespaces and collisions
+
+Target contract for [Project architecture / ARCH-03](roadmap.md#1-architecture-and-contracts).
+These rules cover published definitions, including project types, capabilities,
+permissions, role templates, views, actions and public APIs. They leave the
+[opaque entity keys](#project-identities-and-ownership) and private package
+fields separate. A role created from a template has its own identity.
+
+### Names and owners
+
+Use exactly one ASCII colon in `owner:key`. Match each component against
+its entire pattern, with no case folding, trimming, decoding or normalization.
+
+| Component | Target syntax | Authority |
+| --- | --- | --- |
+| Owner | `[a-z0-9][a-z0-9_-]{0,63}` | The host reserves `acheflow` for core definitions and `ui` for built-in presentation entries. Every extension, including a bundled one, uses its installed package ID. |
+| Key | `[a-z0-9][a-z0-9_.-]{0,63}` | The owner assigns a stable local name. Dots are literal and confer no authority over other keys. |
+
+Reject malformed input before lookup. Compare exact bytes. Derive ownership
+from the trusted host registration or installed package binding. A manifest
+claim alone cannot establish that binding. Reserve one package identity per
+owner in each installation. On linked hosts verify the same package identity
+before treating definitions as equivalent. Never use a label, path, version,
+load order or matching name as evidence of ownership.
+
+The [v2 entry contract](extension-contract.md) already uses package prefixes.
+Its current validator accepts a wider alphabet, including uppercase letters.
+The stricter grammar above applies to the target registries. A local field
+such as a v2 permission toggle backing an entry creates no second definition.
+
+### Definitions and references
+
+A qualified name identifies one definition across all contribution kinds
+and client and server parts of its owner. Store the expected kind with each
+reference and check it on resolution. For permissions also verify the
+declared scope. A different kind, scope or incompatible meaning needs a new
+key. Keep package, API and schema versions separate from identity.
+
+Declare a shared definition once. Other parts, runtime instances and
+providers reference it. A reference can cross namespaces through a declared
+dependency without acquiring ownership. For example, a package can attach
+`review:queue` to the project type `acheflow:live` and require
+`review:approve`. Another package can supply its own view for that type.
+Several implementations may provide a common capability by referencing
+its definition under distinct provider identities. Provider selection and
+version compatibility are separate dependency checks.
+
+### Collision handling
+
+Validate a candidate change as a unit before publishing it. Check its own
+declarations, active definitions and retained ownership records. Serialize
+the final check and publication so concurrent installs cannot both claim
+a name. Reject conflicting candidates together in an unordered batch.
+On failure preserve the existing registry and report the qualified name,
+reason, affected kinds and declaring packages to the administrator.
+
+| Candidate | Expected result |
+| --- | --- |
+| Packages `review` and `notes` each define `queue` | Accept `review:queue` and `notes:queue` independently, even with identical labels. |
+| Package `review` declares `acheflow:live`, `ui:studio` or `notes:queue` | Reject foreign ownership, even if the target is absent. |
+| A second declaration of `review:queue` appears in the other part or as a permission | Reject the duplicate even if both declarations are identical. |
+| A project type reference points to the view `review:queue` | Reject the kind mismatch. Never fall back to a short name. |
+| A required reference is unresolved | Block activation of the dependent contribution. An optional reference only disables the dependent feature. |
+| A different package claims a disabled package's ID | Reject the claim and keep its data and grants dormant. |
+
+An authorized update of the same installed package may replace its own
+compatible definitions atomically. Disabling or removing it withdraws live
+definitions while retaining ownership and meaning for persisted references.
+On reinstall require verified continuity before reconnecting stored data
+or grants. If continuity cannot be established, leave them inaccessible.
+Never recycle a retired name for an unrelated operation.

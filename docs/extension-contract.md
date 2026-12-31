@@ -202,6 +202,9 @@ A client provider or server logic part can include this fragment.
 }
 ```
 
+For the future project registries see [identifier namespaces and collisions](architecture.md#identifier-namespaces-and-collisions).
+The following rules describe current v2 entries.
+
 Use the package ID as the namespace. Each part allows up to 64 entries.
 The host rejects duplicate IDs, foreign namespaces, missing references and
 zero schema versions. It supplies the resolved descriptor as `entry` in a
