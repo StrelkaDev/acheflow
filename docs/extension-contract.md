@@ -172,6 +172,9 @@ The root `version` is the package release in SemVer format. Change it in
 package reviews and running inventories use this value. A missing version is
 shown as unversioned. Cargo crate versions, the Acheflow release, the ABI,
 parts format and operation schemas have independent lifecycles.
+The [target versioning rules](architecture.md#independent-contract-versions)
+also separate public service APIs, capability contracts and persisted data
+from these package fields.
 
 ### Registering workspace entries
 

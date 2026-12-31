@@ -750,3 +750,76 @@ a fresh selection. For a saved selection show that alternative for explicit
 rebinding. An update exporting only API 3.0.0 fails preflight for the
 existing panel. Even with the original graph ready, a user without the
 project permission cannot query the service.
+
+## Independent contract versions
+
+Target contract for [Project architecture / ARCH-08](roadmap.md#1-architecture-and-contracts).
+Identify each compatibility check by contract family, stable owner and
+contract ID. Add the operation and direction for request, response and event
+schemas. Equal numbers on unrelated contracts imply nothing. Keep versions
+out of [registry names](#identifier-namespaces-and-collisions).
+
+### Version boundaries
+
+| Boundary | Version and authority | Compatibility check |
+| --- | --- | --- |
+| Application and extension releases | Independent SemVer releases chosen by each publisher | Apply explicit package constraints during [dependency resolution](#resolving-a-project). A release number alone proves no interface or data compatibility. |
+| Wire protocol | Positive integer per protocol family, such as readiness, peer messages, discovery or remote chat | Both endpoints must support the selected revision of that family before exchanging its payloads. |
+| Host and guest | Separate positive integers for the guest ABI, manifest parts format and execution protocol | Check each applicable declaration against host support before loading or dispatching a part. An extension's public service version cannot satisfy an ABI requirement. |
+| Public API or capability contract | Independent SemVer per exported interface, including host and extension services | The offered version must satisfy all consumer ranges for that binding. Check the actual operation schemas separately. |
+| Registration and operation schemas | Positive integer per descriptor family or operation payload | Validate the descriptor before publication. Validate each payload against the exact selected schema before use. |
+| Persistent data | Positive integer per storage format and owner | Check the outer document, project type data, settings and extension-owned subdocuments independently. Persist the qualified type ID alongside its data schema version. |
+
+Publish a new package release when distributing changed code. Leave unchanged
+contracts at their existing versions. For a stable public interface, raise
+the major version for incompatible behavior, the minor for compatible
+additions and the patch for compatible fixes. For pre-1.0 interfaces require
+explicit consumer ranges. Never infer support for a new minor release.
+An incompatible payload change also breaks an API promising the old payload
+unless that payload remains supported.
+
+For integer revisions, increment the affected contract when its encoding,
+required fields or interpretation change. An optional addition can retain
+the revision only if existing readers explicitly tolerate it and absence
+preserves the previous semantics. Never reuse a revision for a different
+layout. Changing a display label alone needs no schema bump.
+
+### Checking compatibility
+
+1. Read bounded version metadata before interpreting the body. Reject
+   missing mandatory, malformed or unsupported versions. An unversioned
+   package cannot meet a release constraint. Never substitute the application
+   version, a sibling part's version or a default revision.
+2. Where peers advertise supported protocol revisions, select the highest
+   common revision for that family and bind it to the session. For a fixed
+   envelope require exact support. With no common revision, stop that
+   exchange. Never retry by silently dropping checks or fields.
+3. Validate providers and consumers together before activation or replacement.
+   Record the exact selected package and interface versions and relevant
+   schema revisions with the project dependency selection. Recheck them on
+   reopen, reconnect and replacement. Validate responses and events as well
+   as requests. A matching version never supplies authorization.
+4. Reject a change that would invalidate an active required binding before
+   replacing it. Isolate unsupported optional features. Report the affected
+   contract, required and offered versions, owner and dependent path without
+   including payloads or credentials.
+5. On an unsupported stored schema, preserve the original bytes. Block writes
+   that would rewrite or discard unreadable data, including automatic saves.
+   An isolated optional component may remain dormant only if its data can
+   be preserved intact. Explain how to select a compatible provider or create
+   a separate empty location and recreate records manually. The clean start
+   requires no legacy readers, automatic conversion or deletion.
+
+### Compatibility examples
+
+These are illustrative versions for independent checks. All other
+requirements in each row are assumed satisfied.
+
+| Scenario | Required | Offered | Result |
+| --- | --- | --- | --- |
+| Live peer protocol | 2 or 3 | 1 or 2 | Select 2, regardless of the Studio release. |
+| Live project data | 2 | 3 | Refuse to rewrite the project even if its outer document is readable. |
+| Review package | ≥ 5.0.0 and < 6.0.0 | 5.1.0 | Accept the release constraint only. |
+| Review API in that package | ≥ 2.0.0 and < 3.0.0 | 3.0.0 | Reject the replacement despite the compatible package release. |
+| Review response schema | 1 | 2 | Reject the response even if the request schema matched. |
+| Review manifest parts | 1 | 2 | Reject loading even if the guest ABI matches. |
