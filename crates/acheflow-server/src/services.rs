@@ -36,6 +36,19 @@ impl Default for Registry {
 }
 use acheflow_media_api::projects::qualified as valid;
 impl Registry {
+    pub(crate) fn validate_all(&self) -> Result<(), String> {
+        self.validate(&self.definitions.keys().cloned().collect())?;
+        for d in self.projects.descriptors() {
+            if d.required
+                .iter()
+                .chain(&d.optional)
+                .any(|s| !self.definitions.contains_key(s))
+            {
+                return Err(format!("{}: unknown service", d.id));
+            }
+        }
+        Ok(())
+    }
     pub fn register(
         &mut self,
         owner: &str,
@@ -116,6 +129,8 @@ impl Registry {
     }
 }
 struct Running {
+    desired: Services,
+    base: Registry,
     registry: Registry,
     selected: Services,
     failed: BTreeMap<String, String>,
@@ -129,6 +144,8 @@ impl Default for ServicesState {
     fn default() -> Self {
         Self {
             inner: RwLock::new(Running {
+                desired: Default::default(),
+                base: Registry::default(),
                 registry: Registry::default(),
                 selected: preset("Full Studio"),
                 failed: Default::default(),
@@ -139,6 +156,29 @@ impl Default for ServicesState {
     }
 }
 impl ServicesState {
+    pub(crate) fn check_selection(&self, registry: &Registry) -> Result<(), String> {
+        let r = self.inner.read().unwrap();
+        registry.validate(&r.selected).map(|_| ())
+    }
+    pub(crate) fn base(&self) -> Registry {
+        self.inner.read().unwrap().base.clone()
+    }
+    pub(crate) fn publish(&self, registry: Registry) {
+        let mut r = self.inner.write().unwrap();
+        let selected: Services = r
+            .desired
+            .iter()
+            .filter(|id| registry.definitions.contains_key(*id))
+            .cloned()
+            .collect();
+        if !r.desired.is_empty() && registry.validate(&selected).is_ok() {
+            r.selected = selected;
+        } else {
+            r.selected
+                .retain(|id| registry.definitions.contains_key(id));
+        }
+        r.registry = registry;
+    }
     pub fn project_types(&self) -> acheflow_media_api::projects::ProjectTypes {
         self.inner.read().unwrap().registry.projects.clone()
     }
@@ -191,7 +231,7 @@ pub(crate) struct Manager {
 }
 impl Manager {
     pub async fn start(&self, registry: Registry) -> Result<(), String> {
-        let selected = match std::env::var("ACHEFLOW_SERVICES") {
+        let mut selected: Services = match std::env::var("ACHEFLOW_SERVICES") {
             Ok(raw) => serde_json::from_str(&raw).map_err(|e| e.to_string())?,
             Err(std::env::VarError::NotPresent) => match std::fs::read(&self.path) {
                 Ok(raw) => serde_json::from_slice(&raw).map_err(|e| e.to_string())?,
@@ -200,14 +240,21 @@ impl Manager {
             },
             Err(e) => return Err(e.to_string()),
         };
+        let desired = selected.clone();
+        selected.retain(|s| {
+            registry.definitions.contains_key(s) || !valid(s) || s.starts_with("acheflow:")
+        });
         registry.validate(&selected)?;
         let state = &self.host.runtime.services;
         {
             let mut r = state.inner.write().unwrap();
+            r.base = registry.clone();
             r.registry = registry;
             r.selected.clear();
         }
-        self.apply(selected, None).await
+        self.apply(selected, None).await?;
+        state.inner.write().unwrap().desired = desired;
+        Ok(())
     }
     async fn apply(
         &self,
@@ -288,6 +335,7 @@ impl Manager {
             *runtime.capabilities.lock().await = Default::default();
         }
         let mut running = state.inner.write().unwrap();
+        running.desired = selected.clone();
         running.selected = selected;
         running.failed = failures;
         if let Some((socket, tls)) = listener {

@@ -12,9 +12,54 @@ never implicitly transfers credentials.
 
 ## Target project contributions
 
-These design rules extend the [target architecture](architecture.md#project-contracts-in-practice).
-See [runtime dependencies](#runtime-dependencies) for implemented part fields. Use [workspace entries](#registering-workspace-entries)
-for current packages.
+Server logic parts can now declare a `contributions` array alongside
+[workspace entries](#registering-workspace-entries). The package must have a
+SemVer release. Legacy packages without a release can only attach local
+views, tabs or panels to Live and Relay without additional requirements.
+Each of up to 64 definitions has a unique qualified `id`,
+`schema_version: 1` and a typed `spec`. The host supplies the owner and live
+generation. The SDK exports `guest_sdk::contributions::{Definition, Spec, Schema}`.
+
+For example, a project provider can include these two definitions in its
+server part. Other types can share the same package and capability.
+
+```json
+[
+  {"id":"review:index","schema_version":1,"spec":{"kind":"capability","requires":[]}},
+  {"id":"review:board","schema_version":1,"spec":{"kind":"project_type",
+    "settings":{"version":1,"defaults":{"compact":false}},
+    "data":{"version":1,"defaults":{"title":""}},
+    "optional":["review:index"]}}
+]
+```
+
+| Spec kind | Fields and behavior |
+| --- | --- |
+| `project_type` | `settings` and `data` are independent schemas. Optional lists `required` and `optional` reference services. `operations` references the type's action definitions. |
+| `capability` | `requires` lists service IDs. Server configuration selects the service. Readiness also requires a live guest. |
+| `permission` | `scope` is `server` or `project`. No project type is required. |
+| `role` | `name`, `scope` and `grants` describe a copyable template using this owner's same-scope permissions. |
+| `settings` | `target` identifies the project type. Store a JSON string matching `schema` under the definition ID in that package's project config. |
+| `entry` | `target` identifies the type. Set `surface` to `view`, `tab`, `panel` or `action`. Bind `entry` to a local section/mode or, for actions, a command/action. List additional `permissions` and service IDs in `requires`. |
+
+A schema has a positive `version` and a closed `defaults` object. All keys
+are required and retain the default's JSON scalar type (string, number or
+boolean). A type owner receives its own `project` document on guest input.
+An augmenter receives its own `project_settings` keyed by definition ID.
+For a foreign target such as `review:board`, declare a
+[runtime dependency](#runtime-dependencies) with `target.package` set to
+`review` and a compatible release range. Built-in targets `acheflow:live`
+and `acheflow:relay` require no package dependency.
+
+Authenticated clients read `GET /api/access/contributions` for `revision`,
+`project_id`, `effective_permissions` after device limits and a
+`contributions` list. Each row has an owner, release, definition, active
+flag and nullable generation. Match the target and check permissions and
+service availability before presenting an active entry. Refresh on project,
+permission or lifecycle changes. A revision describes the catalog only.
+The editor obtains active ACL definitions and templates from the access
+directory. Saved assignments remain dormant during loss of the owner.
+Rendering these descriptors is tracked in stage 7 of the [roadmap](roadmap.md).
 
 1. Declare each type, permission, service and view once under the
    [package namespace](architecture.md#identifier-namespaces-and-collisions).

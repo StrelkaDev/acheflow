@@ -105,6 +105,8 @@ struct Disk {
     version: u32,
     #[serde(skip)]
     permissions: PermissionRegistry,
+    #[serde(skip)]
+    extension_acl: crate::contributions::Acl,
     catalog: PermissionRegistry,
     roles: BTreeMap<String, AccessRole>,
     users: BTreeMap<String, UserAccess>,
@@ -381,6 +383,7 @@ impl Registry {
                     audit: vec![],
                     permissions: Default::default(),
                     catalog: Default::default(),
+                    extension_acl: Default::default(),
                     roles: roles::templates(),
                     users: BTreeMap::from([(
                         owner_user.clone(),

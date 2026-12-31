@@ -45,7 +45,7 @@ pub struct Availability {
 #[derive(Clone)]
 struct Entry {
     descriptor: ProjectType,
-    validate: fn(&ProjectData) -> bool,
+    validate: std::sync::Arc<dyn Fn(&ProjectData) -> bool + Send + Sync>,
 }
 #[derive(Clone)]
 pub struct ProjectTypes(BTreeMap<String, Entry>);
@@ -87,12 +87,12 @@ impl Default for ProjectTypes {
                     "acheflow",
                     descriptor,
                     if id == LIVE {
-                        |p| {
+                        |p: &ProjectData| {
                             serde_json::from_value::<LiveSettings>(p.settings.clone()).is_ok()
                                 && p.data == serde_json::json!({})
                         }
                     } else {
-                        |p| {
+                        |p: &ProjectData| {
                             serde_json::from_value::<RelaySettings>(p.settings.clone()).is_ok()
                                 && serde_json::from_value::<RelayData>(p.data.clone()).is_ok_and(
                                     |d| d.outputs.len() <= crate::relay::MAX_RELAY_OUTPUTS,
@@ -123,7 +123,7 @@ impl ProjectTypes {
         &mut self,
         owner: &str,
         d: ProjectType,
-        validate: fn(&ProjectData) -> bool,
+        validate: impl Fn(&ProjectData) -> bool + Send + Sync + 'static,
     ) -> Result<(), String> {
         if matches!(owner, "acheflow" | "ui") {
             return Err("Reserved project namespace".into());
@@ -134,7 +134,7 @@ impl ProjectTypes {
         &mut self,
         owner: &str,
         d: ProjectType,
-        validate: fn(&ProjectData) -> bool,
+        validate: impl Fn(&ProjectData) -> bool + Send + Sync + 'static,
     ) -> Result<(), String> {
         if !qualified(&d.id)
             || d.id.split_once(':').unwrap().0 != owner
@@ -157,7 +157,7 @@ impl ProjectTypes {
             d.id.clone(),
             Entry {
                 descriptor: d,
-                validate,
+                validate: std::sync::Arc::new(validate),
             },
         );
         Ok(())

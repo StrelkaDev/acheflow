@@ -101,7 +101,8 @@ pub(super) async fn dispatch(
         return Err(ActivationError::Expired);
     }
     let request = request(host, url)?;
-    host.execute_while(request, &is_live)
+    let action = request.action.clone();
+    host.execute_while(request, || is_live() && host.permits_entry(&action, None))
         .await
         .map(|_| ())
         .map_err(|_| {

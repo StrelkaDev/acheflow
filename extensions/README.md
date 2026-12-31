@@ -1,5 +1,10 @@
 # Developing an extension
 
+Use [project contributions](../docs/extension-contract.md#target-project-contributions)
+to add project types, schemas, scoped permissions, role templates, services
+and entry bindings. The bundled `sample` server part attaches a panel to
+Live. Its local setting toggle remains separate from ACL grants.
+
 Follow [the v2 contract](../docs/extension-contract.md) and
 [the protocol/reference guide](../docs/extensions.md).
 

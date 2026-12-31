@@ -73,6 +73,17 @@ fn configure_public_settings(
     let extension = installed.get(id).ok_or("not_found: extension")?;
     if config.len() > 32
         || config.iter().any(|(key, value)| {
+            if let Some(d) = extension
+                .manifest
+                .contributions
+                .iter()
+                .find(|d| &d.id == key)
+                && let acheflow_extension_api::contributions::Spec::Settings { schema, .. } =
+                    &d.spec
+            {
+                return value.len() > 8192
+                    || !serde_json::from_str(value).is_ok_and(|v| schema.accepts(&v));
+            }
             extension
                 .manifest
                 .settings

@@ -128,6 +128,7 @@ pub(crate) async fn set_enabled_with_commit(
             })
         })?;
         links = plan.edges.remove(id).unwrap_or_default();
+        host.validate_targets(&manifest, &links)?;
         if !plan.degraded.is_empty() {
             warning = Some(format!(
                 "Optional features unavailable: {:?}",
@@ -229,7 +230,8 @@ pub(crate) async fn set_enabled_with_commit(
         ready: ready.clone(),
     };
     let join = tokio::spawn(async move {
-        let result = tokio::select! {_=task_cancel.cancelled()=>return,result=run(&task_host,&owner,&id,&instance,guest,&manifest,inbox,context)=>result};
+        let result = tokio::select! {_=task_cancel.cancelled()=>Ok(()),result=run(&task_host,&owner,&id,&instance,guest,&manifest,inbox,context)=>result};
+        task_host.withdraw(&id, &instance);
         if let Err(error) = result
             && task_host.extension_is_live(&owner, &id, &instance)
         {
@@ -253,7 +255,8 @@ pub(crate) async fn set_enabled_with_commit(
         },
     );
     drop(running);
-    if !extension.manifest.dependencies.empty()
+    if !extension.manifest.contributions.is_empty()
+        || !extension.manifest.dependencies.empty()
         || extension.manifest.version.is_some()
             && host.installed.read().unwrap().values().any(|e| {
                 e.manifest
@@ -353,17 +356,24 @@ async fn run(
                     acheflow_media_api::workspace::new_token()
                 ));
             }
-            input["config"] = serde_json::to_value(
-                host.runtime
-                    .workspace
-                    .read()
-                    .unwrap()
+            {
+                let snapshot = host.runtime.workspace.read().unwrap();
+                let workspace = snapshot
                     .as_ref()
-                    .and_then(|w| w.extensions.get(id))
-                    .map(|s| s.config.clone())
-                    .unwrap_or_default(),
-            )
-            .unwrap();
+                    .filter(|w| w.project_id == context.project && w.id == owner)
+                    .ok_or("Project changed")?;
+                input["config"] = workspace
+                    .extensions
+                    .get(id)
+                    .map(|s| json!(s.config))
+                    .unwrap_or_else(|| json!({}));
+                crate::contributions::guest_input(
+                    &mut input,
+                    manifest,
+                    &workspace.project,
+                    &context.links,
+                );
+            }
             if input["type"] == "entry" {
                 let call =
                     serde_json::from_value(input["call"].clone()).map_err(|_| "invalid entry")?;
@@ -400,6 +410,16 @@ async fn run(
                 input["dependencies"] = json!(context.links);
             }
             let effects = invoke(&guest, input).await?;
+            if context.started.is_some() && !manifest.contributions.is_empty() {
+                check(&mut context.links)?;
+                host.activate_contributions(
+                    owner,
+                    instance,
+                    manifest,
+                    &context.project,
+                    &context.links,
+                )?;
+            }
             context
                 .ready
                 .store(true, std::sync::atomic::Ordering::Release);

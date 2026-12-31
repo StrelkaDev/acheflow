@@ -112,7 +112,12 @@ impl Registry {
             actor_permissions: actor.device.permissions,
             users: disk.users.clone(),
             permissions: disk.permissions.clone(),
-            roles: disk.roles.clone(),
+            roles: disk
+                .roles
+                .iter()
+                .chain(&disk.extension_acl.roles)
+                .map(|(k, r)| (k.clone(), r.clone()))
+                .collect(),
             owner_user: disk.owner_user.clone(),
             devices: disk
                 .devices

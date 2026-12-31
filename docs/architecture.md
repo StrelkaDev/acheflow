@@ -664,7 +664,7 @@ inaccessible resources.
 Target contract for [Project architecture / ARCH-06](roadmap.md#1-architecture-and-contracts).
 Built-in descriptors and extension manifest declarations enter the same
 validation and lookup path. The examples below describe logical records.
-They are outside the current [v2 entry format](extension-contract.md#registering-workspace-entries).
+The [v2 contributions array](extension-contract.md#target-project-contributions) implements these families for server logic and binds surfaces to existing workspace entries.
 
 ### Registration inputs
 

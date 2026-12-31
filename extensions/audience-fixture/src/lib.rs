@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 pub struct Audience;
 impl Audience {
     pub fn handle(&mut self, input: Value) -> Vec<Value> {
+        if input["dependencies"]["project"].is_object() {
+            return vec![];
+        }
         match input["type"].as_str() {
             Some("start") => vec![
                 json!({"type":"channel","channel":{"id":"channel","label":"Audience","capabilities":["chat.read","audience.read"]}}),

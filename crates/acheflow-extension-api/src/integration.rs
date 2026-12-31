@@ -53,6 +53,8 @@ pub enum ExecutionSide {
 pub struct GuestManifest {
     #[serde(default, skip_serializing_if = "crate::dependency::Contract::empty")]
     pub dependencies: crate::dependency::Contract,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<crate::contributions::Definition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub id: String,
@@ -224,6 +226,7 @@ impl GuestManifest {
         }
         self.dependencies.validate(self)?;
         self.validate_entries()?;
+        crate::contributions::validate(self)?;
         crate::discovery::validate_part(self)?;
         crate::parts::validate_actions(self.supported_actions.as_deref())?;
         if self.source_types.len() > 16

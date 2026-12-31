@@ -102,6 +102,10 @@ pub(super) async fn install(
             "Dependency conflict. Stop affected extensions before replacing this package.",
         )
     })?;
+    access
+        .host
+        .check_install(prepared.manifest())
+        .map_err(|_| Error(409, "Invalid contribution or service conflict."))?;
     package_store(&access)?.commit(&prepared).map_err(|_| {
         Error(
             503,
@@ -131,6 +135,10 @@ pub(super) async fn install(
     }
     let review = prepared.review().clone();
     access.host.replace_package(prepared);
+    access
+        .host
+        .refresh_catalog()
+        .map_err(|_| Error(409, "Invalid contribution catalog."))?;
     crate::desktop::log(format_args!(
         "Extension package installed: extension={} digest={} device={}",
         id, review.digest, principal.0.device.id
@@ -176,6 +184,10 @@ pub(super) async fn remove(
         .unwrap()
         .installed
         .remove(&id);
+    access
+        .host
+        .refresh_catalog()
+        .map_err(|_| Error(409, "Invalid contribution catalog."))?;
     Ok(Json(serde_json::json!({"removed":true})))
 }
 pub(super) async fn allow(

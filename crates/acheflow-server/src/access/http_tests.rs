@@ -6798,3 +6798,29 @@ async fn project_api_checks_selected_services_and_preserves_active_edits() {
     assert!(response["workspace"].is_null());
     assert!(response["projects"][0]["availability"]["blockers"][0].is_string());
 }
+
+#[tokio::test]
+async fn contribution_catalog_requires_a_session_and_uses_device_permissions() {
+    let (_dir, access, app, owner) = fixture();
+    let path = "/api/access/contributions";
+    let get = |token| call(&app, "GET", path, token, serde_json::Value::Null, None);
+    assert!(!get(None).await.status().is_success());
+    let session = access.registry.authenticate(&owner, now()).unwrap();
+    let response = get(Some(&owner)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let catalog = value(response).await;
+    assert_eq!(
+        catalog["effective_permissions"],
+        serde_json::json!(session.device.permissions)
+    );
+    assert_eq!(catalog["project_id"], serde_json::json!(session.project_id));
+    assert!(
+        catalog["contributions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["definition"]["id"] == "sample:overview"
+                && r["active"] == false
+                && r["generation"].is_null())
+    );
+}

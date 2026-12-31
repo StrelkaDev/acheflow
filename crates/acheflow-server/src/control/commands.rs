@@ -73,7 +73,10 @@ impl ControlHost {
         self: &Arc<Self>,
         request: ControlRequest,
     ) -> Result<ControlSnapshot, String> {
-        self.execute_detached_if_needed(request, || true).await
+        let host = self.clone();
+        let action = request.action.clone();
+        self.execute_detached_if_needed(request, move || host.permits_entry(&action, None))
+            .await
     }
     pub(super) async fn execute_detached_if_needed(
         self: &Arc<Self>,

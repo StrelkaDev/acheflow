@@ -48,6 +48,9 @@
       ],
       "kind": "logic",
       "supported_actions": [],
+      "contributions": [
+        {"id":"sample:overview","schema_version":1,"spec":{"kind":"entry","target":"acheflow:live","surface":"panel","entry":"sample:counter"}}
+      ],
       "entries": [
         {
           "id": "sample:counter",

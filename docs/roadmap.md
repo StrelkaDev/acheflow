@@ -167,29 +167,28 @@ the supported same-host scope.
 
 ### 6. Extensible projects and permissions
 
-- [ ] **EXT-01** Register project types from extension manifests through PRJ-03.
-- [ ] **EXT-02** Support multiple types from one extension.
-- [ ] **EXT-03** Allow extensions to augment built-in or third-party project types using DEP-03 and DEP-04.
-- [ ] **EXT-04** Connect manifest permission entries to ACL-06 for server and project scopes, independently of type registration.
-- [ ] **EXT-05** Register role templates without automatically assigning them.
-- [ ] **EXT-06** Register server capabilities through CAP-09.
-- [ ] **EXT-07** Expose custom project settings and data schemas.
-- [ ] **EXT-08** Register views, tabs, panels and actions for consumption by stage 7.
-- [ ] **EXT-09** Expose an API for querying the current user's effective permissions.
-- [ ] **EXT-10** Isolate extension identifiers and stored data by owner and scope.
-- [ ] **EXT-11** Bind contributions to the dependency graph and resolved versions.
-- [ ] **EXT-12** Register and withdraw contributions on install, activation, update, disable and removal.
-- [ ] **EXT-13** Preserve project data and dormant grant records when an extension is unavailable.
-- [ ] **EXT-14** Update the SDK, developer guides and built-in extensions together.
-- [ ] **EXT-15** Build independent WASM test extensions for registration, composition and lifecycle tests.
+- [x] **EXT-01** Register project types from extension manifests through PRJ-03.
+- [x] **EXT-02** Support multiple types from one extension.
+- [x] **EXT-03** Allow extensions to augment built-in or third-party project types using DEP-03 and DEP-04.
+- [x] **EXT-04** Connect manifest permission entries to ACL-06 for server and project scopes, independently of type registration.
+- [x] **EXT-05** Register role templates without automatically assigning them.
+- [x] **EXT-06** Register server capabilities through CAP-09.
+- [x] **EXT-07** Expose custom project settings and data schemas.
+- [x] **EXT-08** Register views, tabs, panels and actions for consumption by stage 7.
+- [x] **EXT-09** Expose an API for querying the current user's effective permissions.
+- [x] **EXT-10** Isolate extension identifiers and stored data by owner and scope.
+- [x] **EXT-11** Bind contributions to the dependency graph and resolved versions.
+- [x] **EXT-12** Register and withdraw contributions on install, activation, update, disable and removal.
+- [x] **EXT-13** Preserve project data and dormant grant records when an extension is unavailable.
+- [x] **EXT-14** Update the SDK, developer guides and built-in extensions together.
+- [x] **EXT-15** Build independent WASM test extensions for registration, composition and lifecycle tests.
 
-**Exit criteria.** Install a project provider and a separate extension that
-augments it. Verify type discovery, settings, role editor entries and view
-descriptors through shared interfaces without provider-specific host changes.
-Check that custom permissions cannot authorize core or platform operations.
-Disable and restore a provider without losing data or leaving active grants
-or publishers behind. Reuse [workspace entries](extension-contract.md#registering-workspace-entries)
-and LOGIC-09/LOGIC-10 cancellation tests.
+**Verified.** The [manifest contract](extension-contract.md#target-project-contributions)
+binds project types and service definitions to the existing registries.
+Independent WASM guests exercise multiple types, augmentation, settings,
+permission scopes, template copies, explicit grants, withdrawal and recovery.
+The authenticated catalog exposes descriptors and device-limited permissions
+for stage 7. Host and platform actions still require their own authorization.
 
 ### 7. Dynamic client views
 

@@ -1,5 +1,10 @@
 # WASM extensions
 
+Use [project contributions](extension-contract.md#target-project-contributions)
+to add project types, schemas, scoped permissions, role templates, services
+and entry bindings. The bundled `sample` server part attaches a panel to
+Live. Its local setting toggle remains separate from ACL grants.
+
 The [v2 contract](extension-contract.md) defines `api_version: 2` with
 `parts_version: 1` packages containing client and/or server parts. Each part has
 independent settings, auth, capabilities and WASM entry points. A trusted server

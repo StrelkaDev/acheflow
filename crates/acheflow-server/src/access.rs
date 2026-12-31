@@ -119,6 +119,15 @@ impl DeviceGrant {
 }
 
 impl Access {
+    pub(crate) fn publish_acl(
+        &self,
+        dry_run: bool,
+        acl: crate::contributions::Acl,
+        defs: &[crate::PermissionDefinition],
+    ) -> Result<(), String> {
+        self.registry.publish_acl(dry_run, acl, defs)
+    }
+
     /// Called by the trusted host with the installed package identity.
     pub fn register_permissions(
         &self,
@@ -182,6 +191,7 @@ impl Access {
         });
         access.host.providers.attach_access(Arc::downgrade(&access));
         access.host.runtime.attach_access(Arc::downgrade(&access));
+        access.host.refresh_catalog()?;
         Ok(access)
     }
     pub fn routes(self: &Arc<Self>) -> Router {
@@ -189,6 +199,7 @@ impl Access {
             .route("/api/projects", post(projects))
             .merge(browser_login::routes())
             .route("/api/access/pair", post(pair))
+            .route("/api/access/contributions", get(contributions))
             .route("/api/access/session", get(session))
             .route("/api/access/invitations", post(invite))
             .route("/api/access/link-invitations", post(link_invite))
@@ -735,7 +746,10 @@ async fn authorize(
             &Method::POST,
             "/api/live/mixer" | "/api/live/take" | "/api/live/sources" | "/api/live/scenes",
         ) => principal.workspace_management(),
-        (&Method::GET, "/api/access/session" | "/api/access/my-devices")
+        (
+            &Method::GET,
+            "/api/access/session" | "/api/access/contributions" | "/api/access/my-devices",
+        )
         | (&Method::POST, "/api/access/logout" | "/api/access/link-invitations")
         | (&Method::PUT, "/api/access/profile") => true,
         (_, path)
@@ -1035,6 +1049,14 @@ async fn pair(
         header::HeaderValue::from_static("no-store"),
     );
     Ok(response)
+}
+async fn contributions(
+    State(access): State<Arc<Access>>,
+    Extension(grant): Extension<DeviceGrant>,
+) -> Result<Json<serde_json::Value>, Error> {
+    let catalog = access.host.contributions.lock().unwrap();
+    let principal = grant.current().ok_or(Error(403, "Session expired."))?;
+    Ok(Json(catalog.snapshot(&principal.0)))
 }
 async fn session(
     Extension(principal): Extension<Principal>,

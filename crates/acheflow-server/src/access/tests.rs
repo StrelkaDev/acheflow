@@ -1320,3 +1320,244 @@ fn typed_projects_survive_restart_component_loss_device_limits_and_deletion() {
     );
     assert_eq!(run(List).projects.len(), 2);
 }
+
+#[tokio::test]
+async fn contribution_lifecycle_with_independent_wasm_guests() {
+    use crate::{
+        access::Access,
+        extension_registry::Installed,
+        workspace_extensions::{configure, set_extension},
+    };
+    use acheflow_media_api::access::{RoleChange, Scope};
+    use axum::{Json, extract::State};
+    use serde_json::json;
+    let dir = Directory::new();
+    let (host, mut w) = crate::control::tests::host();
+    let schema = json!({"version":2,"defaults":{"label":"notes"}});
+    let project = json!({"kind":"project_type","settings":schema,"data":{"version":1,"defaults":{"count":0}},"optional":["library:index"]});
+    let provider = json!({"id":"library","name":"Library","api_version":2,"version":"1.0.0","module":"domain.wasm",
+    "contributions":[
+    {"id":"library:book","schema_version":1,"spec":project},
+    {"id":"library:article","schema_version":1,"spec":project},
+    {"id":"library:index","schema_version":1,"spec":{"kind":"capability"}},
+    {"id":"library:admin","schema_version":1,"spec":{"kind":"permission","scope":"server"}},
+    {"id":"library:read","schema_version":1,"spec":{"kind":"permission","scope":"project"}},
+    {"id":"library:reader","schema_version":1,"spec":{"kind":"role","scope":"project","name":"Reader","grants":["library:read"]}}
+    ]});
+    let mut extra = json!({"id":"notes","name":"Notes","api_version":2,"version":"2.0.0","module":"audience.wasm",
+    "dependencies":{"requires":{"project":{"target":{"package":"library","release":"^1"}}}},
+    "entries":[{"id":"notes:list","point":"section","label":"Notes","schema_version":1},{"id":"notes:add","point":"command","label":"Add","schema_version":1}],
+    "contributions":[
+    {"id":"notes:options","schema_version":1,"spec":{"kind":"settings","target":"library:book","schema":schema}},
+    {"id":"notes:write","schema_version":1,"spec":{"kind":"permission","scope":"project"}},
+    {"id":"notes:create","schema_version":1,"spec":{"kind":"entry","target":"library:book","surface":"action","entry":"notes:add","permissions":["notes:write"]}}
+    ]});
+    for (surface, target) in [
+        ("view", "library:book"),
+        ("panel", "acheflow:live"),
+        ("tab", "acheflow:relay"),
+    ] {
+        extra["contributions"].as_array_mut().unwrap().push(json!({"id":format!("notes:{surface}"),"schema_version":1,"spec":{"kind":"entry","target":target,"surface":surface,"entry":"notes:list"}}));
+    }
+    for (manifest, module) in [
+        (
+            provider,
+            include_bytes!("../../tests/fixtures/domain.wasm").as_slice(),
+        ),
+        (
+            extra,
+            include_bytes!("../../tests/fixtures/audience.wasm").as_slice(),
+        ),
+    ] {
+        let id = manifest["id"].as_str().unwrap().to_string();
+        host.installed.write().unwrap().insert(
+            id.clone(),
+            Installed {
+                manifest: serde_json::from_value(manifest).unwrap(),
+                module: module.to_vec(),
+            },
+        );
+        w.extensions.entry(id).or_default().enabled = true;
+    }
+    let access = Access::open(dir.path(), host.clone()).unwrap();
+    let owner = || access.registry.authenticate(&dir.owner(), NOW).unwrap();
+    let directory = || access.registry.directory(&owner(), NOW).unwrap();
+    let read = P::parse("library:read").unwrap();
+    assert_eq!(directory().permissions.scope(&read), None);
+    let types = host.runtime.services.project_types();
+    assert_eq!(
+        types
+            .descriptors()
+            .filter(|d| d.id.starts_with("library:"))
+            .count(),
+        2
+    );
+    let mut data = types
+        .descriptors()
+        .find(|d| d.id == "library:book")
+        .unwrap()
+        .defaults
+        .clone();
+    assert!(types.check(&data, &[]).blockers.is_empty());
+    w.project = data.clone();
+    w.project.data = json!({"count":7});
+    host.runtime
+        .workspace
+        .write()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .project = w.project.clone();
+    data.settings = json!({"label":false});
+    assert!(!types.check(&data, &[]).blockers.is_empty());
+    assert!(
+        host.runtime
+            .services
+            .report()
+            .iter()
+            .any(|s| s.id == "library:index" && !s.ready())
+    );
+    w.extensions
+        .get_mut("notes")
+        .unwrap()
+        .config
+        .insert("notes:options".into(), r#"{"label":"saved"}"#.into());
+    let _ = configure(State(host.clone()), Json(w.clone()))
+        .await
+        .unwrap();
+    let snapshot = || host.contributions.lock().unwrap().snapshot(&owner());
+    let rows = snapshot();
+    let token = host.services.lock().unwrap().instances["notes"].clone();
+    let action = acheflow_media_api::control::ControlAction::InvokeEntry {
+        id: "notes".into(),
+        instance_id: token.clone(),
+        call: acheflow_extension_api::registration::Invocation {
+            id: "notes:add".into(),
+            schema_version: 1,
+            value: "".into(),
+        },
+    };
+    assert!(!host.permits_entry(&action, Some(&owner())));
+    assert!(!host.permits_entry(&action, None));
+    let write = P::parse("notes:write").unwrap();
+    access
+        .registry
+        .change_role(
+            &owner(),
+            RoleChange::OwnerPermission {
+                permission: write,
+                grant: true,
+            },
+            NOW,
+        )
+        .unwrap();
+    assert!(host.permits_entry(&action, Some(&owner())));
+    let mut limited = owner();
+    limited.device.permissions = [write].into();
+    assert!(!super::Principal(limited).command(&action));
+    assert_eq!(
+        rows["contributions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["owner"] == "notes" && r["active"] == true)
+            .count(),
+        6
+    );
+    assert_eq!(directory().permissions.scope(&read), Some(Scope::Project));
+    assert_eq!(
+        directory()
+            .permissions
+            .scope(&P::parse("library:admin").unwrap()),
+        Some(Scope::Server)
+    );
+    assert!(directory().roles["library:reader"].template);
+    assert!(!owner().device.permissions.contains(&read));
+    access
+        .registry
+        .change_role(
+            &owner(),
+            RoleChange::OwnerPermission {
+                permission: read,
+                grant: true,
+            },
+            NOW,
+        )
+        .unwrap();
+    assert!(owner().device.permissions.contains(&read));
+    let copy = access
+        .registry
+        .change_role(
+            &owner(),
+            RoleChange::Copy {
+                template: "library:reader".into(),
+                name: "Book club".into(),
+            },
+            NOW,
+        )
+        .unwrap();
+    assert!(!directory().roles[&copy].template);
+    let mut invalid = host.extension("library").unwrap().manifest;
+    invalid.contributions[4].spec = acheflow_extension_api::contributions::Spec::Permission {
+        scope: acheflow_extension_api::contributions::Scope::Server,
+    };
+    invalid.contributions.pop();
+    assert!(host.check_install(&invalid).is_err());
+    assert!(
+        set_extension(&host, &w.id, "library", false, None)
+            .await
+            .is_err()
+    );
+    for id in ["notes", "library"] {
+        set_extension(&host, &w.id, id, false, None).await.unwrap();
+    }
+    assert!(!owner().device.permissions.contains(&read));
+    assert!(!directory().roles.contains_key("library:reader"));
+    assert!(directory().roles[&copy].grants.contains(&read));
+    assert!(host.services.lock().unwrap().instances.is_empty());
+    let saved = host.installed.write().unwrap().remove("library").unwrap();
+    host.refresh_catalog().unwrap();
+    assert!(
+        !host
+            .runtime
+            .services
+            .project_types()
+            .descriptors()
+            .any(|d| d.id == "library:book")
+    );
+    host.installed
+        .write()
+        .unwrap()
+        .insert("library".into(), saved);
+    host.refresh_catalog().unwrap();
+    for id in ["library", "notes"] {
+        set_extension(&host, &w.id, id, true, None).await.unwrap();
+    }
+    assert!(owner().device.permissions.contains(&read));
+    assert_eq!(
+        host.runtime
+            .workspace
+            .read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .extensions["notes"]
+            .config,
+        w.extensions["notes"].config
+    );
+    assert_eq!(
+        host.runtime
+            .workspace
+            .read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .project,
+        w.project
+    );
+    host.withdraw("notes", &token);
+    assert!(owner().device.permissions.contains(&write));
+    assert!(!host.permits_entry(&action, Some(&owner())));
+    crate::workspace_extensions::suspend(&host).await;
+    assert!(!owner().device.permissions.contains(&read));
+}

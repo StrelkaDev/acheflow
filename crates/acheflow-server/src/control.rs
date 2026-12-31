@@ -51,6 +51,7 @@ pub struct Services {
 }
 
 pub struct ControlHost {
+    pub(crate) contributions: Mutex<crate::contributions::Catalog>,
     pub(crate) infrastructure_only: bool,
     pub runtime: RuntimeState,
     pub client_execution: Mutex<acheflow_control::client_execution::ExecutionRegistry>,
@@ -190,6 +191,7 @@ impl ControlHost {
             runtime.services.infrastructure();
         }
         let host = Arc::new(Self {
+            contributions: Default::default(),
             infrastructure_only,
             provider_catalog: std::sync::RwLock::new(if infrastructure_only {
                 Default::default()
@@ -478,7 +480,7 @@ impl ControlHost {
     pub fn disconnect_extension(&self, owner: &str, id: &str) {
         let mut state = self.services.lock().unwrap();
         if state.owner.as_deref() == Some(owner) {
-            state.instances.remove(id);
+            let generation = state.instances.remove(id);
             state
                 .source_frames
                 .retain(|_, frame| frame.extension_id != id);
@@ -486,6 +488,10 @@ impl ControlHost {
             state.integrations.disconnect(id);
             state.analytics.disconnect(id);
             state.interaction.disconnect(id);
+            drop(state);
+            if let Some(generation) = generation {
+                self.withdraw(id, &generation);
+            }
         }
     }
     pub async fn publish_from(
@@ -862,7 +868,12 @@ pub async fn command(
     Json(request): Json<ControlRequest>,
 ) -> Result<Json<ControlSnapshot>, (StatusCode, Json<Value>)> {
     let action = request.action.clone();
-    let authorized = move || grant.current().is_some_and(|actor| actor.command(&action));
+    let check = host.clone();
+    let authorized = move || {
+        grant.current().is_some_and(|actor| {
+            actor.command(&action) && check.permits_entry(&action, Some(&actor.0))
+        })
+    };
     host.execute_detached_if_needed(request, authorized.clone()).await.map(Json).map_err(|message|{
         let status=if !authorized() {StatusCode::FORBIDDEN} else if message.starts_with("conflict") {StatusCode::CONFLICT}else {StatusCode::BAD_REQUEST};
         (status,Json(json!({"error":{"code":message.split(':').next().unwrap_or("invalid_argument"),"message":message}})))

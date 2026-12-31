@@ -99,6 +99,17 @@ impl Disk {
         }
         Ok(())
     }
+    fn permission_active(&self, p: &Permission, scope: Scope, target: Option<&ProjectId>) -> bool {
+        if self.permissions.scope(p) != Some(scope) {
+            return false;
+        }
+        let acl = &self.extension_acl;
+        if !acl.ids.contains(p) {
+            return true;
+        }
+        self.active() == acl.project && (scope == Scope::Server || target == acl.project.as_ref())
+    }
+
     pub(super) fn resolve(
         &self,
         user: &UserAccess,
@@ -127,7 +138,7 @@ impl Disk {
                 grants.extend(&assignment.denials);
             } else {
                 grants.retain(|p| {
-                    self.permissions.scope(p) == Some(scope) && !assignment.denials.contains(p)
+                    self.permission_active(p, scope, target) && !assignment.denials.contains(p)
                 });
             }
             result.extend(grants);
@@ -214,6 +225,7 @@ impl Registry {
                     let source = disk
                         .roles
                         .get(&template)
+                        .or_else(|| disk.extension_acl.roles.get(&template))
                         .filter(|r| r.template)
                         .ok_or(Error(404, "Unknown template."))?;
                     (
@@ -295,5 +307,52 @@ impl Registry {
             );
             Ok(id)
         })
+    }
+}
+
+impl Registry {
+    pub(crate) fn publish_acl(
+        &self,
+        dry_run: bool,
+        acl: crate::contributions::Acl,
+        definitions: &[crate::PermissionDefinition],
+    ) -> std::result::Result<(), String> {
+        let mut inner = self.inner.lock().map_err(|_| "Access unavailable")?;
+        let mut next = inner.disk.clone();
+        let mut permissions = PermissionRegistry::default();
+        for scope in [Scope::Server, Scope::Project] {
+            for p in next
+                .permissions
+                .in_scope(scope)
+                .difference(&permissions.in_scope(scope))
+            {
+                if !next.extension_acl.ids.contains(p) {
+                    permissions.register(p.id().split_once(':').unwrap().0, *p, scope)?;
+                }
+            }
+        }
+        for (owner, p, scope) in definitions {
+            if let Some(saved) = next.catalog.scope(p) {
+                if saved != *scope {
+                    return Err(format!("{}: permission scope changed", p.id()));
+                }
+            } else {
+                next.catalog.register(owner, *p, *scope)?;
+            }
+            if acl.ids.contains(p) {
+                permissions.register(owner, *p, *scope)?;
+            }
+        }
+        if dry_run {
+            return Ok(());
+        }
+        if next.catalog != inner.disk.catalog {
+            persist(&self.path, &next).map_err(|e| e.1)?;
+        }
+        next.permissions = permissions;
+        next.extension_acl = acl;
+        inner.disk = next;
+        self.changes.send_replace(());
+        Ok(())
     }
 }
