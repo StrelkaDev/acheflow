@@ -165,7 +165,7 @@ available mode the client selects it automatically. If none are available,
 Network and Settings remain accessible. Mode grants control navigation.
 Server APIs still check each action independently.
 
-The server requires access store version 7. An older or incompatible file
+The server requires access store version 8. An older or incompatible file
 blocks startup and remains untouched. Keep the existing directory private.
 Start the local server with a fresh configuration in an empty directory,
 bootstrap the owner, recreate settings and projects, then invite users and
@@ -645,9 +645,23 @@ Under **Manage**, select any number of roles in each section. **Server
 permissions** cover administration, package installation and upload, team
 chat and client modes. **Studio project access** enables a separate set of
 roles and permissions for the current Studio project. Turning it off and
-saving clears that assignment. Independent per-project memberships are
-tracked under ACL-11. Select the appropriate server mode as well as the
-project actions a participant needs.
+saving removes only that membership. The editor shows the active project ID.
+Switch projects and refresh the directory to edit another membership.
+The same user can direct one project and have read-only access to another.
+Select the appropriate server mode as well as the project actions a participant needs.
+
+Session permissions combine server rights with rights for the active
+project only. The server checks the current registration, roles, denials
+and device restrictions again on each request. Losing access ends affected
+audio and Relay preview streams. An invitation with project grants keeps
+the project ID from issue time, even when redeemed after a switch.
+A server-only invitation creates no project membership. A project change
+during a request can require a refresh.
+
+The server owner retains built-in Studio recovery permissions across
+projects. Device limits still apply to paired owner devices. Only the local
+owner credential can change those limits or grant new custom permissions
+to the owner. The owner account cannot be removed through user management.
 
 **Individual grants** add to the union of assigned roles. **Explicit denials**
 block the selected actions from every source in that scope. Removing one
@@ -662,7 +676,9 @@ the user lacks. Self-service links and desktop browser approvals start with
 an allowlist of the rights selected or approved at pairing.
 
 Administrators can manage another non-owner user only when their effective
-permissions cover both the old and new grants. Changing grants cancels
+permissions cover the previous and proposed assignments in every affected
+project. This includes denied grants, role changes and device restrictions.
+Server administration alone gives no authority to assign project rights. Changing grants cancels
 pending codes issued by or targeting that user. Changing device limits
 cancels codes issued by that device. **Remove user** requires confirmation
 and revokes all registrations for that user. Personal bindings remain
@@ -727,8 +743,8 @@ Access responses are non-cacheable. Unknown API routes are denied by default.
 | `POST /api/access/link-invitations` | Create `{permissions: [...]}` for the caller’s own user; grants must be a nonempty subset of the issuing device |
 | `GET /api/access/my-devices` | List the caller’s active linked devices without tokens |
 | `POST /api/access/invitations` | Administrator: invite a new participant with `{permissions: [...]}`; return the code once |
-| `GET /api/access/users` | Read owner ID, actor permissions, active definitions, roles, users and active device/limits pairs |
-| `POST /api/access/users` | Create a user with `{name, server, project}` and return the user ID |
+| `GET /api/access/users` | Read the audit, active project ID, owner ID, actor permissions, active definitions, roles, users and active device/limits pairs |
+| `POST /api/access/users` | Create a user with `{name, server, projects}` and return the user ID |
 | `PUT /api/access/users/{id}` | Replace name and both assignments together |
 | `POST /api/access/roles` | Save, copy or remove a role or template and return its ID |
 | `DELETE /api/access/users/{id}` | Remove a user and revoke all their devices |
@@ -759,8 +775,19 @@ use the shared API namespace, for example `acheflow:studio_view`, `acheflow:chat
 `acheflow:access_manage`. Invalid/revoked sessions return 401, denied grants 403 and rate
 limits 429.
 
-Both assignments use `{"roles":[],"grants":[],"denials":[]}`. Set
-`project` to `null` for server-only access. A role request uses
+Use `server` for the server assignment and `projects` for a map keyed by
+project ID. Each assignment uses `{"roles":[],"grants":[],"denials":[]}`.
+Send `"projects":{}` for server-only access. A user update replaces the
+map, so preserve memberships for other projects. The directory includes
+the active `project_id` and the latest 1,024 audit entries. Entries identify
+the time, actor, device, operation, target and active project. Access changes
+are persisted with their audit entries. For assignment, role and device
+edits, `access.add` and `access.remove` identify changed attributes by
+target ID, scope or project ID where applicable, and attribute path. Other administrative HTTP operations
+record the method and route template after success. No credentials or request
+bodies are included.
+
+A role request uses
 `{"action":"save","id":null,"role":{"scope":"project","name":"Reader","template":false,"grants":["acheflow:chat_read"]}}`.
 Use the returned ID to update that role. Copy with
 `{"action":"copy","template":"<template-id>","name":"Reader"}` or remove

@@ -134,37 +134,28 @@ fn pcm<T: Send + Sync + 'static>(
     samples: fn(&T) -> &[i16],
 ) -> Response {
     let stream = futures_util::stream::unfold(
-        (
-            receiver,
-            tokio::time::Instant::now(),
-            grant,
-            runtime,
-            workspace,
-        ),
-        move |(mut receiver, mut checked, grant, runtime, workspace)| async move {
+        (receiver, grant, runtime, workspace),
+        move |(mut receiver, grant, runtime, workspace)| async move {
             loop {
                 match tokio::time::timeout(Duration::from_secs(2), receiver.recv()).await {
                     Ok(Ok(frame)) => {
-                        if checked.elapsed() >= Duration::from_millis(500) {
-                            if !grant.allowed()
-                                || !runtime
-                                    .workspace
-                                    .read()
-                                    .unwrap()
-                                    .as_ref()
-                                    .is_some_and(|owner| owner.id == workspace)
-                            {
-                                return None;
-                            }
-                            checked = tokio::time::Instant::now();
+                        if !runtime
+                            .workspace
+                            .read()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(|owner| owner.id == workspace)
+                        {
+                            return None;
                         }
+
                         let bytes = samples(&frame)
                             .iter()
                             .flat_map(|sample| sample.to_le_bytes())
                             .collect::<Vec<_>>();
                         return Some((
                             Ok::<_, Infallible>(Bytes::from(bytes)),
-                            (receiver, checked, grant, runtime, workspace),
+                            (receiver, grant, runtime, workspace),
                         ));
                     }
                     Ok(Err(broadcast::error::RecvError::Lagged(_))) => {

@@ -717,6 +717,7 @@ mod tests {
             .with_state(host.clone())
             .layer(axum::Extension(crate::access::Principal(
                 acheflow_media_api::access::Session {
+                    project_id: Default::default(),
                     server_id: "fixture".into(),
                     user: acheflow_media_api::access::User {
                         id: "user".into(),

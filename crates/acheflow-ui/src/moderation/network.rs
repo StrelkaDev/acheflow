@@ -288,6 +288,7 @@ mod tests {
 
     fn session(id: &str, permissions: &[P]) -> Session {
         Session {
+            project_id: "a".repeat(64).try_into().unwrap(),
             server_id: id.into(),
             user: User {
                 id: "user".into(),

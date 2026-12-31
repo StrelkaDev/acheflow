@@ -781,7 +781,7 @@ fn incompatible_access_stores_are_left_intact() {
     drop(registry);
     let mut disk: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
-    for version in 1..=6 {
+    for version in 1..=7 {
         disk["version"] = version.into();
         let bytes = serde_json::to_vec(&disk).unwrap();
         std::fs::write(dir.path(), &bytes).unwrap();
@@ -953,7 +953,11 @@ fn registered_permissions_require_explicit_grants_and_matching_scope_after_resta
             .contains(&custom)
     );
     let mut user = PermissionRegistry::default().split("Reader".into(), Default::default());
-    user.project.as_mut().unwrap().grants.insert(custom);
+    user.projects
+        .get_mut(&PermissionRegistry::studio())
+        .unwrap()
+        .grants
+        .insert(custom);
     assert!(registry.save_user(&owner, None, user.clone(), NOW).is_err());
     registry.change_role(&owner, update.clone(), NOW).unwrap();
     let mut wrong = user.clone();
@@ -1019,7 +1023,10 @@ fn scoped_roles_are_live_template_copies_and_denials_precede_device_limits() {
         assert!(registry.save_user(&owner, None, user.clone(), NOW).is_err());
     }
     user.server.roles.clear();
-    let project = user.project.as_mut().unwrap();
+    let project = user
+        .projects
+        .get_mut(&PermissionRegistry::studio())
+        .unwrap();
     project.roles = [first.clone(), second.clone()].into();
     project.denials.insert(P::ChatSend);
     let id = registry.save_user(&owner, None, user.clone(), NOW).unwrap();
@@ -1050,8 +1057,16 @@ fn scoped_roles_are_live_template_copies_and_denials_precede_device_limits() {
     change(RoleChange::Remove { id: first.clone() });
     assert!(registry.pair(&pending.code, "Other", "peer", NOW).is_err());
     assert_eq!(rights(&a), permissions(&[P::LiveMode, P::ChatRead]));
-    user.project.as_mut().unwrap().roles.remove(&first);
-    user.project.as_mut().unwrap().denials.clear();
+    user.projects
+        .get_mut(&PermissionRegistry::studio())
+        .unwrap()
+        .roles
+        .remove(&first);
+    user.projects
+        .get_mut(&PermissionRegistry::studio())
+        .unwrap()
+        .denials
+        .clear();
     registry
         .save_user(&owner, Some(id.clone()), user, NOW)
         .unwrap();
@@ -1070,4 +1085,84 @@ fn scoped_roles_are_live_template_copies_and_denials_precede_device_limits() {
         registry.current(&a, NOW).unwrap().device.permissions,
         permissions(&[P::LiveMode, P::ChatSend])
     );
+}
+
+#[test]
+fn shared_role_cannot_delegate_an_active_grant_to_another_project_and_audit_is_atomic() {
+    use acheflow_media_api::{
+        access::{AccessRole, Assignment, PermissionRegistry, RoleChange, Scope},
+        server_workspace::ProjectId,
+    };
+    let (dir, registry, owner) = setup();
+    let other = ProjectId::new();
+    let permissions_registry = PermissionRegistry::default();
+    let mut admin = permissions_registry.split(
+        "Manager".into(),
+        permissions(&[P::AccessManage, P::StudioView, P::ScenesManage]),
+    );
+    admin.projects.insert(
+        other.clone(),
+        Assignment {
+            grants: permissions(&[P::StudioView]),
+            ..Default::default()
+        },
+    );
+    let admin_id = registry.save_user(&owner, None, admin, NOW).unwrap();
+    let invite = registry.user_invite(&owner, admin_id, NOW).unwrap();
+    let admin = registry
+        .pair(&invite.code, "Manager", "peer", NOW)
+        .unwrap()
+        .session;
+    let mut role = AccessRole {
+        name: "Shared".into(),
+        scope: Scope::Project,
+        template: false,
+        grants: permissions(&[P::StudioView]),
+    };
+    let id = registry
+        .change_role(
+            &admin,
+            RoleChange::Save {
+                id: None,
+                role: role.clone(),
+            },
+            NOW,
+        )
+        .unwrap();
+    let mut member = permissions_registry.split("Member".into(), Default::default());
+    for project in [owner.project_id.clone(), other.clone()] {
+        member
+            .projects
+            .entry(project)
+            .or_default()
+            .roles
+            .insert(id.clone());
+    }
+    let uid = registry.save_user(&admin, None, member, NOW).unwrap();
+    let before = registry.directory(&owner, NOW).unwrap().audit;
+    assert!(before.iter().any(|e| e.actor == admin.user.id
+        && e.action == "access.add"
+        && e.target == format!("{uid}/{other}/role/{id}")));
+    role.grants.insert(P::ScenesManage);
+    assert_eq!(
+        registry
+            .change_role(
+                &admin,
+                RoleChange::Save {
+                    id: Some(id.clone()),
+                    role
+                },
+                NOW
+            )
+            .unwrap_err()
+            .status(),
+        403
+    );
+    drop(registry);
+    let reopened = Registry::open(dir.path())
+        .unwrap()
+        .directory(&owner, NOW)
+        .unwrap();
+    assert_eq!(reopened.audit, before);
+    assert_eq!(reopened.roles[&id].grants, permissions(&[P::StudioView]));
 }

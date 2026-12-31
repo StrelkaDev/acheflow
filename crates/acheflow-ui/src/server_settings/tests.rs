@@ -35,6 +35,7 @@ fn app() -> Element {
         session: use_signal(|| {
             use acheflow_media_api::access::{Device, Permission, Session, User};
             harness.server_logs.get().then(|| Session {
+                project_id: Default::default(),
                 server_id: "fixture".into(),
                 user: User {
                     id: "fixture".into(),

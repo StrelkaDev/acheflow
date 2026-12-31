@@ -106,6 +106,8 @@ pub struct Device {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    /// Target for the project portion of device.permissions.
+    pub project_id: crate::server_workspace::ProjectId,
     pub user: User,
     pub server_id: String,
     pub device: Device,
@@ -169,8 +171,7 @@ pub struct ProfileRequest {
 pub struct UserAccess {
     pub name: String,
     pub server: Assignment,
-    /// The current Studio project only. Absence means no project access.
-    pub project: Option<Assignment>,
+    pub projects: std::collections::BTreeMap<crate::server_workspace::ProjectId, Assignment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,7 +201,19 @@ impl DeviceLimits {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessAudit {
+    pub time_ms: u64,
+    pub actor: String,
+    pub device: String,
+    pub action: String,
+    pub target: String,
+    pub project_id: crate::server_workspace::ProjectId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessDirectory {
+    pub project_id: crate::server_workspace::ProjectId,
+    pub audit: Vec<AccessAudit>,
     pub actor_permissions: BTreeSet<Permission>,
     pub permissions: PermissionRegistry,
     pub roles: std::collections::BTreeMap<String, AccessRole>,

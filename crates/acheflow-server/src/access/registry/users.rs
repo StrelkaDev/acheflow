@@ -39,14 +39,12 @@ impl Disk {
         self.users.insert(id.clone(), access);
         Ok(id)
     }
-    pub(super) fn manage_user(&self, actor: &Session, id: &str) -> Result<&UserAccess> {
+    pub(super) fn manage_user(&self, actor: &Session, id: &str, now: u64) -> Result<&UserAccess> {
         let target = self.users.get(id).ok_or(Error(404, "Unknown user."))?;
         if id == self.owner_user
             || id == actor.user.id
             || !actor.device.permissions.contains(&Permission::AccessManage)
-            || !self
-                .resolve(target, true)?
-                .is_subset(&actor.device.permissions)
+            || self.may_assign(actor, target, now).is_err()
         {
             return Err(forbidden());
         }
@@ -74,8 +72,33 @@ impl Registry {
         let actor = inner.disk.administrator(actor, now)?;
         let mut next = inner.disk.clone();
         let result = edit(&mut next, &actor)?;
+        next.audit_changes(&inner.disk, &actor, now);
         persist(&self.path, &next)?;
-        inner.disk = next;
+        let previous = std::mem::replace(&mut inner.disk, next);
+        self.changes.send_replace(());
+        let lost: Vec<_> = previous
+            .devices
+            .iter()
+            .map(|d| &d.device.id)
+            .filter(|id| {
+                let before = previous.session_at(id, now, actor.project_id.clone());
+                let after = inner.disk.session_at(id, now, actor.project_id.clone());
+                before.is_some_and(|s| {
+                    after.is_none_or(|current| {
+                        !s.device.permissions.is_subset(&current.device.permissions)
+                    })
+                })
+            })
+            .collect();
+        drop(inner);
+        // Never acquire runtime locks while holding the access store mutex.
+        if !lost.is_empty()
+            && let Some(host) = previous.host.upgrade()
+        {
+            for id in lost {
+                crate::access::withdraw_executor(&host, id);
+            }
+        }
         Ok(result)
     }
     pub fn directory(&self, actor: &Session, now: u64) -> Result<AccessDirectory> {
@@ -83,6 +106,8 @@ impl Registry {
         let disk = &inner.disk;
         let actor = disk.administrator(actor, now)?;
         Ok(AccessDirectory {
+            project_id: actor.project_id.clone(),
+            audit: disk.audit.clone(),
             actor_permissions: actor.device.permissions,
             users: disk.users.clone(),
             permissions: disk.permissions.clone(),
@@ -112,26 +137,24 @@ impl Registry {
                 return Err(Error(400, "Enter a name of at most 80 bytes."));
             }
             access.name = access.name.trim().into();
-            if !disk
-                .resolve(&access, true)?
-                .is_subset(&actor.device.permissions)
-            {
-                return Err(forbidden());
-            }
+            disk.may_assign(actor, &access, now)?;
             if let Some(id) = id {
-                if disk.manage_user(actor, &id)? != &access {
+                if disk.manage_user(actor, &id, now)? != &access {
                     disk.cancel_codes(&id)
                 }
+                disk.audit(actor, now, "user.update", &id);
                 disk.users.insert(id.clone(), access);
                 Ok(id)
             } else {
-                disk.add_user(access)
+                let id = disk.add_user(access)?;
+                disk.audit(actor, now, "user.create", &id);
+                Ok(id)
             }
         })
     }
     pub fn remove_user(&self, actor: &Session, id: String, now: u64) -> Result<Vec<String>> {
         self.administer(actor, now, |disk, actor| {
-            disk.manage_user(actor, &id)?;
+            disk.manage_user(actor, &id, now)?;
             disk.cancel_codes(&id);
             let mut removed = vec![];
             disk.devices.retain(|d| {
@@ -144,6 +167,7 @@ impl Registry {
             });
             disk.users.remove(&id);
             // Preserve personal bindings without making them available to a new account.
+            disk.audit(actor, now, "user.remove", &id);
             disk.retired.insert(id);
             Ok(removed)
         })
@@ -154,19 +178,23 @@ impl Registry {
                 .session(id, now)
                 .ok_or(Error(404, "Unknown device."))?
                 .device;
-            if id == "owner"
-                || !disk.resolve(&disk.users[&device.user_id],true)?
-                    .is_subset(&actor.device.permissions)
-            {
+            if id == "owner" || (device.user_id == disk.owner_user && actor.device.id != "owner") {
                 return Err(forbidden());
             }
-            if limits.exclusions.iter().any(|p|disk.permissions.scope(p).is_none()) || matches!(&limits.ceiling,Ceiling::Only(set) if set.iter().any(|p|disk.permissions.scope(p).is_none())){return Err(Error(400,"Unknown permission."));}
+            disk.may_assign(actor, &disk.users[&device.user_id], now)?;
+            let unknown = |p: &Permission| disk.permissions.scope(p).is_none();
+            if limits.exclusions.iter().any(unknown)
+                || matches!(&limits.ceiling,Ceiling::Only(set) if set.iter().any(unknown))
+            {
+                return Err(Error(400, "Unknown permission."));
+            }
             disk.devices
                 .iter_mut()
                 .find(|d| d.device.id == id)
                 .ok_or_else(forbidden)?
                 .device
                 .limits = limits;
+            disk.audit(actor, now, "device.limits", id);
             disk.invitations.retain(|i| i.issuer != id);
             Ok(())
         })
@@ -193,6 +221,7 @@ impl Registry {
         let mut next = inner.disk.clone();
         let user = next.users.get_mut(&actor.user.id).ok_or_else(forbidden)?;
         user.name = name.trim().into();
+        next.audit(&actor, now, "profile", &actor.user.id);
         let session = next.session(&actor.device.id, now).ok_or_else(forbidden)?;
         persist(&self.path, &next)?;
         inner.disk = next;

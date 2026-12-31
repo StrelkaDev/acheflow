@@ -63,8 +63,6 @@ pub(crate) struct Access {
 }
 #[derive(Clone)]
 pub(crate) struct MonitorGrant {
-    access: Arc<Access>,
-    token: String,
     _slot: Arc<tokio::sync::OwnedSemaphorePermit>,
 }
 
@@ -75,21 +73,48 @@ pub(crate) struct DeviceGrant {
 }
 
 impl DeviceGrant {
+    pub(crate) fn for_target(
+        &self,
+        project: acheflow_media_api::server_workspace::ProjectId,
+    ) -> Option<Principal> {
+        self.access
+            .registry
+            .for_target(&self.session, project, now())
+            .ok()
+            .map(Principal)
+    }
+    // Wake idle subscriptions on ACL commits and recheck after each awaited
+    // chunk. A frame queued before revocation must not escape afterwards.
+    fn guard(&self, body: Body, permissions: &'static [P]) -> Body {
+        use futures_util::StreamExt;
+        let changes = self.access.registry.changes.subscribe();
+        let state = (self.clone(), changes, body.into_data_stream());
+        Body::from_stream(futures_util::stream::unfold(
+            state,
+            move |(grant, mut changes, mut stream)| async move {
+                loop {
+                    let allowed = || grant.current().is_some_and(|p| p.all(permissions));
+                    if !allowed() {
+                        return None;
+                    }
+                    tokio::select! {
+                        result=changes.changed()=>{result.ok()?;},
+                        data=stream.next()=>{
+                            let data=data?;
+                            if !allowed(){return None;}
+                            return Some((data,(grant,changes,stream)))
+                        }
+                    }
+                }
+            },
+        ))
+    }
     pub(crate) fn current(&self) -> Option<Principal> {
         self.access
             .registry
             .current(&self.session, now())
             .ok()
             .map(Principal)
-    }
-}
-
-impl MonitorGrant {
-    pub(crate) fn allowed(&self) -> bool {
-        self.access
-            .registry
-            .authenticate(&self.token, now())
-            .is_some_and(|session| Principal(session).all(&P::AUDIO_MONITORING))
     }
 }
 
@@ -116,6 +141,7 @@ impl Access {
         let project_copies = project_transfer::Copies::new(path.with_extension("project-copies"));
         let remote_chat = remote_chat::Network::new(path.with_extension("remote-chat"));
         let registry = Registry::open(path).map_err(|e| e.1.to_owned())?;
+        registry.attach(&host);
         let origins = std::env::var("ACHEFLOW_UI_ORIGINS")
             .unwrap_or_default()
             .split(',')
@@ -611,12 +637,16 @@ async fn authorize(
                 .map_err(|_| Error(413, "Request exceeds limit."))?
         };
         // A slow body must not carry an expired/revoked session into a handler.
+        let original_project = principal.0.project_id.clone();
         principal = Principal(
             access
                 .registry
                 .authenticate(&token, now())
                 .ok_or(Error(401, "Device session is invalid or expired."))?,
         );
+        if principal.0.project_id != original_project {
+            return Err(Error(409, "Project changed during request."));
+        }
         request = Request::from_parts(parts, Body::from(bytes.clone()));
         Some(bytes)
     } else {
@@ -668,7 +698,18 @@ async fn authorize(
         (&Method::DELETE, path) if path.starts_with("/api/relay/") => {
             principal.allows(P::RelayManage)
         }
-        (&Method::GET, "/api/workspace") => true,
+        (&Method::GET, "/api/workspace") => principal.any(&[
+            P::StudioView,
+            P::ChatRead,
+            P::InteractiveView,
+            P::InteractiveManage,
+            P::ScenesManage,
+            P::MediaManage,
+            P::WorkspaceManage,
+            P::RelayManage,
+            P::ExtensionsConfigure,
+            P::ExtensionsRun,
+        ]),
         (&Method::DELETE, "/api/workspace") => principal.workspace_management(),
         (
             &Method::POST,
@@ -841,17 +882,53 @@ async fn authorize(
             .try_acquire_owned()
             .map_err(|_| Error(429, "Audio monitoring slots are busy."))?;
         request.extensions_mut().insert(MonitorGrant {
-            access: access.clone(),
-            token,
             _slot: Arc::new(slot),
         });
     }
-    request.extensions_mut().insert(DeviceGrant {
+    let grant = DeviceGrant {
         access: access.clone(),
         session: principal.0.clone(),
-    });
+    };
+    request.extensions_mut().insert(grant.clone());
     request.extensions_mut().insert(principal.clone());
+    let admin_action = mutation
+        && (path.starts_with("/api/server/settings")
+            || path.starts_with("/api/extensions/packages/")
+            || path.starts_with("/api/access/server-accounts/")
+            || path.starts_with("/api/server-membership/")
+            || path == browser_login::REVIEW);
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|p| p.as_str().to_owned());
+    let method = request.method().clone();
     let mut response = next.run(request).await;
+    if admin_action
+        && response.status().is_success()
+        && let Some(route) = route
+    {
+        access
+            .registry
+            .record(&principal.0, now(), method.as_str(), &route)?;
+    }
+    if response.status().is_success() && !mutation {
+        if !grant
+            .current()
+            .is_some_and(|p| p.0.device.permissions == principal.0.device.permissions)
+        {
+            return Err(denied());
+        }
+        let required: &'static [P] = if path.starts_with("/api/live/monitor/") {
+            &P::AUDIO_MONITORING
+        } else if path.starts_with("/api/relay/preview/") || path == "/api/relay/preview" {
+            &[P::StudioView]
+        } else {
+            &[]
+        };
+        if !required.is_empty() {
+            response = response.map(|body| grant.guard(body, required));
+        }
+    }
     if response.status().is_success()
         && matches!(
             path.as_str(),
@@ -1079,8 +1156,10 @@ async fn logout(
 }
 async fn withdraw(access: &Access, id: &str) {
     let _command = access.host.command_lock.lock().await;
-    let workspace = access
-        .host
+    withdraw_executor(&access.host, id);
+}
+fn withdraw_executor(host: &crate::control::ControlHost, id: &str) {
+    let workspace = host
         .runtime
         .workspace
         .read()
@@ -1090,7 +1169,7 @@ async fn withdraw(access: &Access, id: &str) {
     let Some(workspace) = workspace else {
         return;
     };
-    let mut registry = access.host.client_execution.lock().unwrap();
+    let mut registry = host.client_execution.lock().unwrap();
     let actors = registry.connections(&workspace, now());
     for actor in actors
         .into_iter()

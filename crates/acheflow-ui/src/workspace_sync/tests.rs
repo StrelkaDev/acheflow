@@ -24,6 +24,7 @@ struct Harness {
 }
 fn session() -> Session {
     Session {
+        project_id: Default::default(),
         user: acheflow_media_api::access::User {
             id: "fixture-user".into(),
             name: "Fixture".into(),

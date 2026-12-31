@@ -69,15 +69,40 @@ impl Disk {
             return Err(unavailable());
         }
         for user in self.users.values() {
-            self.resolve(user, false)?;
+            self.resolve(user, None, false)?;
+            for project in user.projects.keys() {
+                self.resolve(user, Some(project), false)?;
+            }
         }
         Ok(())
     }
-    // Resolve each source against its exact scope before projecting to the
-    // single Studio session. Management checks include even denied grants.
+    // Check latent grants and denials against the acting device in each target.
+    pub(super) fn may_assign(&self, actor: &Session, user: &UserAccess, now: u64) -> Result<()> {
+        if !self
+            .resolve(user, None, true)?
+            .is_subset(&actor.device.permissions)
+        {
+            return Err(forbidden());
+        }
+        for project in user.projects.keys() {
+            let authority = self
+                .session_at(&actor.device.id, now, project.clone())
+                .ok_or_else(forbidden)?;
+            if !self.users[&actor.user.id].projects.contains_key(project)
+                && actor.user.id != self.owner_user
+                || !self
+                    .resolve(user, Some(project), true)?
+                    .is_subset(&authority.device.permissions)
+            {
+                return Err(forbidden());
+            }
+        }
+        Ok(())
+    }
     pub(super) fn resolve(
         &self,
         user: &UserAccess,
+        target: Option<&ProjectId>,
         authority: bool,
     ) -> Result<BTreeSet<Permission>> {
         let mut result = BTreeSet::new();
@@ -109,13 +134,19 @@ impl Disk {
             Ok(())
         };
         append(Scope::Server, &user.server)?;
-        if let Some(project) = &user.project {
+        if let Some(project) = target.and_then(|id| user.projects.get(id)) {
             append(Scope::Project, project)?;
         }
         Ok(result)
     }
-    pub(super) fn effective(&self, id: &str) -> Result<BTreeSet<Permission>> {
-        self.resolve(self.users.get(id).ok_or_else(forbidden)?, false)
+    pub(super) fn effective(&self, id: &str, project: &ProjectId) -> Result<BTreeSet<Permission>> {
+        let user = self.users.get(id).ok_or_else(forbidden)?;
+        let mut result = self.resolve(user, Some(project), false)?;
+        // The server bootstrap retains built-in Studio recovery operations.
+        if id == self.owner_user {
+            result.extend(Permission::BOOTSTRAP);
+        }
+        Ok(result)
     }
 }
 impl Registry {
@@ -141,6 +172,7 @@ impl Registry {
         }
         persist(&self.path, &next)?;
         inner.disk = next;
+        self.changes.send_replace(());
         Ok(())
     }
     pub fn change_role(&self, actor: &Session, change: RoleChange, now: u64) -> Result<String> {
@@ -156,13 +188,21 @@ impl Registry {
                     let assignment =
                         match disk.permissions.scope(&permission).ok_or_else(forbidden)? {
                             Scope::Server => &mut user.server,
-                            Scope::Project => user.project.as_mut().ok_or_else(forbidden)?,
+                            Scope::Project => {
+                                user.projects.entry(actor.project_id.clone()).or_default()
+                            }
                         };
                     if grant {
                         assignment.grants.insert(permission);
                     } else {
                         assignment.grants.remove(&permission);
                     }
+                    disk.audit(
+                        actor,
+                        now,
+                        if grant { "owner.grant" } else { "owner.revoke" },
+                        permission.id(),
+                    );
                     disk.cancel_codes(&actor.user.id);
                     return Ok(actor.user.id.clone());
                 }
@@ -198,17 +238,17 @@ impl Registry {
                     .iter()
                     .filter(|(_, u)| {
                         u.server.roles.contains(&id)
-                            || u.project.as_ref().is_some_and(|a| a.roles.contains(&id))
+                            || u.projects.values().any(|a| a.roles.contains(&id))
                     })
                     .map(|(uid, _)| uid.clone())
                     .collect();
                 for uid in assigned {
-                    disk.manage_user(actor, &uid)?;
+                    disk.manage_user(actor, &uid, now)?;
                     disk.cancel_codes(&uid);
                     if replacement.is_none() {
                         let u = disk.users.get_mut(&uid).ok_or_else(unavailable)?;
                         u.server.roles.remove(&id);
-                        if let Some(a) = &mut u.project {
+                        for a in u.projects.values_mut() {
                             a.roles.remove(&id);
                         }
                     }
@@ -233,6 +273,23 @@ impl Registry {
             } else {
                 disk.roles.remove(&id);
             }
+            for user in disk
+                .users
+                .values()
+                .filter(|u| u.projects.values().any(|a| a.roles.contains(&id)))
+            {
+                disk.may_assign(actor, user, now)?;
+            }
+            disk.audit(
+                actor,
+                now,
+                if replacement.is_some() {
+                    "role.save"
+                } else {
+                    "role.remove"
+                },
+                &id,
+            );
             Ok(id)
         })
     }

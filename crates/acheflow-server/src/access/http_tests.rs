@@ -4814,6 +4814,45 @@ async fn audio_monitor_authorizes_pcm_and_ends_an_open_stream_after_revocation()
         .unwrap();
     assert_eq!(&chunk[..], &[0x57, 0x13, 0xfe, 0xff]);
 
+    let admin = access.registry.authenticate(&owner, now()).unwrap();
+    let mut member =
+        access.registry.directory(&admin, now()).unwrap().users[&listener.session.user.id].clone();
+    member
+        .projects
+        .get_mut(&admin.project_id)
+        .unwrap()
+        .denials
+        .insert(P::AudioMonitor);
+    let response = call(
+        &app,
+        "PUT",
+        &format!("/api/access/users/{}", listener.session.user.id),
+        Some(&owner),
+        serde_json::json!(member),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body.next().await.is_none());
+    let permissions = access
+        .registry
+        .authenticate(listener.token.as_deref().unwrap(), now())
+        .unwrap()
+        .device
+        .permissions;
+    assert!(permissions.contains(&P::StudioView) && !permissions.contains(&P::AudioMonitor));
+    let listener = paired(&app, &owner, &P::AUDIO_MONITORING).await;
+    let response = call(
+        &app,
+        "GET",
+        &endpoint,
+        listener.token.as_deref(),
+        serde_json::Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
     access
         .registry
         .revoke(
@@ -4822,8 +4861,7 @@ async fn audio_monitor_authorizes_pcm_and_ends_an_open_stream_after_revocation()
             now(),
         )
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(520)).await;
-    track.publish(&input, 960, Arc::new(vec![11, 12]));
+    // Even an idle subscription must wake without waiting for another frame.
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(1), body.next())
             .await
@@ -5353,6 +5391,7 @@ async fn command_permissions_are_enforced_before_execution_and_response_projecti
     )
     .unwrap();
     let scene = Principal(Session {
+        project_id: Default::default(),
         device: acheflow_media_api::access::Device {
             permissions: [P::ScenesManage].into_iter().collect(),
             ..root_session.device.clone()
@@ -5377,6 +5416,7 @@ async fn command_permissions_are_enforced_before_execution_and_response_projecti
         url: "https://callbacks.example".into()
     }));
     let configure = Principal(Session {
+        project_id: Default::default(),
         device: acheflow_media_api::access::Device {
             permissions: [P::ExtensionsConfigure].into_iter().collect(),
             ..root_session.device.clone()
@@ -5921,6 +5961,17 @@ async fn saved_configuration_is_private_and_import_requires_all_apply_rights() {
             .same_project(&workspace)
     );
 
+    let old = call(
+        &app,
+        "GET",
+        "/api/workspace",
+        viewer.token.as_deref(),
+        serde_json::Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(old.status(), StatusCode::FORBIDDEN);
+    let viewer = paired(&app, &owner, &[P::StudioView]).await;
     let response = call(
         &app,
         "GET",
@@ -6394,7 +6445,15 @@ async fn owner_can_disconnect_offline_without_deleting_local_access() {
 #[tokio::test]
 async fn user_administration_and_empty_device_ceiling_are_enforced_over_http() {
     use serde_json::json;
-    let (_dir, _access, app, owner) = fixture();
+    let (_dir, access, app, owner) = fixture();
+    let project = access
+        .host
+        .runtime
+        .saved_state()
+        .1
+        .unwrap()
+        .project_id
+        .to_string();
     let users = "/api/access/users";
     let admin = Some(owner.as_str());
     let response = call(
@@ -6402,7 +6461,7 @@ async fn user_administration_and_empty_device_ceiling_are_enforced_over_http() {
         "POST",
         users,
         admin,
-        json!({"name":"Alex","server":{"grants":[],"roles":[],"denials":[]},"project":{"grants":["acheflow:chat_read"],"roles":[],"denials":[]}}),
+        json!({"name":"Alex","server":{"grants":[],"roles":[],"denials":[]},"projects":{(project.clone()):{"grants":["acheflow:chat_read"],"roles":[],"denials":[]}}}),
         None,
     )
     .await;
@@ -6464,7 +6523,7 @@ async fn user_administration_and_empty_device_ceiling_are_enforced_over_http() {
             "PUT",
             &path,
             admin,
-            json!({"name":"Updated","server":{"grants":[],"roles":[],"denials":[]},"project":{"grants":["acheflow:studio_view"],"roles":[],"denials":[]}}),
+            json!({"name":"Updated","server":{"grants":[],"roles":[],"denials":[]},"projects":{(project.clone()):{"grants":["acheflow:studio_view"],"roles":[],"denials":[]}}}),
             None
         )
         .await
@@ -6492,7 +6551,15 @@ async fn user_administration_and_empty_device_ceiling_are_enforced_over_http() {
 #[tokio::test]
 async fn role_grants_and_user_denials_are_checked_on_direct_http_requests() {
     use serde_json::json;
-    let (_dir, _access, app, owner) = fixture();
+    let (_dir, access, app, owner) = fixture();
+    let project = access
+        .host
+        .runtime
+        .saved_state()
+        .1
+        .unwrap()
+        .project_id
+        .to_string();
     let admin = Some(owner.as_str());
     let pair = paired(&app, &owner, &[P::ChatRead]).await;
     let token = pair.token.as_deref();
@@ -6507,7 +6574,7 @@ async fn role_grants_and_user_denials_are_checked_on_direct_http_requests() {
     let role = value(call(&app, "POST", roles, admin, copy, None).await).await;
     assert!(role.is_string());
     let path = format!("/api/access/users/{}", pair.session.user.id);
-    let mut user = json!({"name":"Member","server":{"roles":[],"grants":[],"denials":[]},"project":{"roles":[role],"grants":[P::ChatRead],"denials":[P::ChatRead,P::StudioView,P::InteractiveView]}});
+    let mut user = json!({"name":"Member","server":{"roles":[],"grants":[],"denials":[]},"projects":{(project.clone()):{"roles":[role],"grants":[P::ChatRead],"denials":[P::ChatRead,P::StudioView,P::InteractiveView]}}});
     for expected in [StatusCode::FORBIDDEN, StatusCode::OK] {
         assert_eq!(
             call(&app, "PUT", &path, admin, user.clone(), None)
@@ -6521,6 +6588,182 @@ async fn role_grants_and_user_denials_are_checked_on_direct_http_requests() {
                 .status(),
             expected
         );
-        user["project"]["denials"] = json!([]);
+        user["projects"][project.as_str()]["denials"] = json!([]);
     }
+}
+
+#[tokio::test]
+async fn memberships_follow_project_identity_and_never_union_across_devices() {
+    use acheflow_media_api::access::{Assignment, Ceiling, DeviceLimits, RoleChange};
+    use acheflow_media_api::workspace::Workspace;
+    let (_dir, access, app, key) = fixture();
+    let registry = &access.registry;
+    let runtime = &access.host.runtime;
+    let mut first = Workspace::default();
+    let mut second = Workspace::default();
+    let a = first.project_id.clone();
+    let b = second.project_id.clone();
+    runtime.install(first.clone(), true).await.unwrap();
+    let owner = registry.authenticate(&key, now()).unwrap();
+    let copy = |template: &str| {
+        registry
+            .change_role(
+                &owner,
+                RoleChange::Copy {
+                    template: template.into(),
+                    name: template.into(),
+                },
+                now(),
+            )
+            .unwrap()
+    };
+    let reader = copy("viewer");
+    let operator = copy("operator");
+    let mut alice = UserAccess {
+        name: "Alice".into(),
+        server: Assignment::default(),
+        projects: [
+            (
+                a.clone(),
+                Assignment {
+                    roles: [operator.clone(), reader.clone()].into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                b.clone(),
+                Assignment {
+                    roles: [reader.clone()].into(),
+                    denials: [P::StudioView].into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    };
+    let uid = registry
+        .save_user(&owner, None, alice.clone(), now())
+        .unwrap();
+    let mut bob = alice.clone();
+    bob.name = "Bob".into();
+    bob.server.grants.insert(P::AccessManage);
+    bob.projects.remove(&b);
+    let bid = registry
+        .save_user(&owner, None, bob.clone(), now())
+        .unwrap();
+    let pair = |id: &String, name: &str| {
+        let code = registry
+            .user_invite(&owner, id.clone(), now())
+            .unwrap()
+            .code;
+        registry.pair(&code, name, name, now()).unwrap()
+    };
+    let laptop = pair(&uid, "Laptop");
+    let phone = pair(&uid, "Phone");
+    let admin = pair(&bid, "Admin");
+    registry
+        .limits(
+            &owner,
+            &phone.session.device.id,
+            DeviceLimits {
+                ceiling: Ceiling::Only([P::StudioView].into()),
+                exclusions: Default::default(),
+            },
+            now(),
+        )
+        .unwrap();
+    registry
+        .limits(
+            &owner,
+            &laptop.session.device.id,
+            DeviceLimits {
+                ceiling: Ceiling::Unrestricted,
+                exclusions: [P::MediaManage].into(),
+            },
+            now(),
+        )
+        .unwrap();
+    let get = |device: &PairResponse| {
+        registry
+            .authenticate(device.token.as_ref().unwrap(), now())
+            .unwrap()
+    };
+    assert!(get(&laptop).device.permissions.contains(&P::ScenesManage));
+    assert!(!get(&laptop).device.permissions.contains(&P::MediaManage));
+    assert_eq!(get(&phone).device.permissions, [P::StudioView].into());
+    assert!(
+        registry
+            .save_user(&admin.session, Some(uid.clone()), alice.clone(), now())
+            .is_err()
+    );
+    assert!(
+        registry
+            .remove_user(&admin.session, owner.user.id.clone(), now())
+            .is_err()
+    );
+    alice
+        .projects
+        .get_mut(&a)
+        .unwrap()
+        .denials
+        .insert(P::StudioView);
+    let update = call(
+        &app,
+        "PUT",
+        &format!("/api/access/users/{uid}"),
+        Some(&key),
+        serde_json::json!(alice),
+        None,
+    )
+    .await;
+    assert!(update.status().is_success());
+    let read = |token| {
+        call(
+            &app,
+            "GET",
+            "/api/control/state",
+            token,
+            serde_json::Value::Null,
+            None,
+        )
+    };
+    assert_eq!(
+        read(phone.token.as_deref()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(read(admin.token.as_deref()).await.status(), StatusCode::OK);
+    let pending = registry
+        .invite(&owner, [P::StudioView].into(), now())
+        .unwrap();
+    second.edit_revision = runtime.saved_state().0;
+    runtime.install(second, true).await.unwrap();
+    let invited = registry
+        .pair(&pending.code, "Invited", "peer", now())
+        .unwrap();
+    assert!(get(&invited).device.permissions.is_empty());
+    assert!(registry.current(&laptop.session, now()).is_err());
+    assert_eq!(get(&laptop).project_id, b);
+    assert!(!get(&laptop).device.permissions.contains(&P::ScenesManage));
+    assert!(get(&laptop).device.permissions.contains(&P::ChatRead));
+    assert_eq!(
+        read(admin.token.as_deref()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    first.edit_revision = runtime.saved_state().0;
+    runtime.install(first, true).await.unwrap();
+    assert!(get(&laptop).device.permissions.contains(&P::ScenesManage));
+    assert!(get(&invited).device.permissions.contains(&P::StudioView));
+    let directory = registry.directory(&owner, now()).unwrap();
+    assert!(
+        directory
+            .audit
+            .iter()
+            .any(|e| e.actor == owner.user.id && e.action == "user.update" && e.target == uid)
+    );
+    assert!(
+        !serde_json::to_string(&directory.audit)
+            .unwrap()
+            .contains(&key)
+    );
+    runtime.close().await;
 }

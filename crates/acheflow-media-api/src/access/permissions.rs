@@ -138,6 +138,10 @@ impl PermissionRegistry {
             .filter_map(|(p, s)| (*s == scope).then_some(*p))
             .collect()
     }
+    /// Local Studio before any workspace has been activated.
+    pub fn studio() -> crate::server_workspace::ProjectId {
+        "0".repeat(64).try_into().unwrap()
+    }
     pub fn split(&self, name: String, grants: BTreeSet<Permission>) -> UserAccess {
         let (server, project) = grants
             .into_iter()
@@ -148,10 +152,14 @@ impl PermissionRegistry {
                 grants: server,
                 ..Default::default()
             },
-            project: Some(Assignment {
-                grants: project,
-                ..Default::default()
-            }),
+            projects: [(
+                Self::studio(),
+                Assignment {
+                    grants: project,
+                    ..Default::default()
+                },
+            )]
+            .into(),
         }
     }
 }

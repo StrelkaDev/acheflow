@@ -5,13 +5,15 @@ mod roles;
 use roles::RolePanel;
 type Roles = BTreeMap<String, AccessRole>;
 fn manageable(user: &UserAccess, roles: &Roles, available: &BTreeSet<P>) -> bool {
-    std::iter::once(&user.server).chain(&user.project).all(|a| {
-        a.grants.is_subset(available)
-            && a.denials.is_subset(available)
-            && a.roles
-                .iter()
-                .all(|id| roles.get(id).is_some_and(|r| r.grants.is_subset(available)))
-    })
+    std::iter::once(&user.server)
+        .chain(user.projects.values())
+        .all(|a| {
+            a.grants.is_subset(available)
+                && a.denials.is_subset(available)
+                && a.roles
+                    .iter()
+                    .all(|id| roles.get(id).is_some_and(|r| r.grants.is_subset(available)))
+        })
 }
 
 use acheflow_media_api::access::{AccessDirectory, Ceiling, DeviceLimits, Invitation, UserAccess};
@@ -83,7 +85,7 @@ pub(super) fn Directory(url: String, actor: Session) -> Element {
        if let Some(id)=selected {
            ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{selection.set(None);error.set(String::new());code.set(String::new())},{tr("Back")}}
            if id.is_empty() || data.users.get(&id).is_some_and(|u|manageable(u,&data.roles,available) && id!=actor.user.id && id!=data.owner_user){
-               UserEditor {registry:data.permissions.clone(),roles:data.roles.clone(),key:"user-{id}",id:id.clone(),initial:data.users.get(&id).cloned(),available:available.clone(),busy:busy(),submit}
+               UserEditor {project_id:data.project_id.clone(),registry:data.permissions.clone(),roles:data.roles.clone(),key:"user-{id}-{data.project_id}",id:id.clone(),initial:data.users.get(&id).cloned(),available:available.clone(),busy:busy(),submit}
            }
            if !code.read().is_empty(){
                label {class:"field",span {{tr("One-time invitation code")}} input {r#type:if show(){"text"}else{"password"},readonly:true,value:code()}}
@@ -112,6 +114,7 @@ async fn get_directory(url: String) -> Result<AccessDirectory, String> {
 
 #[component]
 fn UserEditor(
+    project_id: acheflow_media_api::server_workspace::ProjectId,
     id: String,
     initial: Option<UserAccess>,
     registry: PermissionRegistry,
@@ -122,12 +125,31 @@ fn UserEditor(
 ) -> Element {
     let mut name = use_signal(|| initial.as_ref().map(|u| u.name.clone()).unwrap_or_default());
     let server = use_assignment(initial.as_ref().map(|u| &u.server));
-    let project = use_assignment(initial.as_ref().and_then(|u| u.project.as_ref()));
-    let mut member = use_signal(|| initial.as_ref().is_none_or(|u| u.project.is_some()));
+    let project = use_assignment(initial.as_ref().and_then(|u| u.projects.get(&project_id)));
+    let mut member = use_signal(|| {
+        initial
+            .as_ref()
+            .is_none_or(|u| u.projects.contains_key(&project_id))
+    });
+    let saved = use_signal(|| {
+        initial
+            .as_ref()
+            .map(|u| u.projects.clone())
+            .unwrap_or_default()
+    });
+    let target = use_signal(|| project_id.clone());
     let draft = move || UserAccess {
         name: name(),
         server: server.value(),
-        project: member().then(|| project.value()),
+        projects: {
+            let mut projects = saved();
+            if member() {
+                projects.insert(target(), project.value());
+            } else {
+                projects.remove(&target());
+            }
+            projects
+        },
     };
     let mut confirm = use_signal(|| false);
     let path = format!("users/{id}");
@@ -137,6 +159,7 @@ fn UserEditor(
     label {class:"field",span {{tr("Participant name")}} input {value:name(),disabled:busy,maxlength:80,oninput:move|e|name.set(e.value())}}
     AssignmentEditor {scope:Scope::Server,fields:server,registry:registry.clone(),available:available.clone(),roles:roles.clone(),busy}
     ActionButton {class:"access-permission",pressed:Some(member()),disabled:busy,onclick:move |_|member.set(!member()),if member(){"✓ "}{tr("Studio project access")}}
+    small {"{project_id}"}
     if member(){AssignmentEditor {scope:Scope::Project,fields:project,registry,available,roles,busy}}
     ActionButton {class:"primary",disabled:busy||!valid_participant_name(name.read().trim()),onclick:move |_|{
        let (method,path)=if id.is_empty(){(Method::POST,"users".into())}else{(Method::PUT,update.clone())};
@@ -258,7 +281,7 @@ mod tests {
                 assert_eq!(path, "users/fixture");
                 sent.set(sent.get() + 1);
             });
-            rsx! {UserEditor{roles:Roles::new(),registry:PermissionRegistry::default(),id:"fixture".to_owned(),initial:Some(PermissionRegistry::default().split("Alice".into(),Default::default())),available:BTreeSet::new(),busy:false,submit}}
+            rsx! {UserEditor{project_id:PermissionRegistry::studio(),roles:Roles::new(),registry:PermissionRegistry::default(),id:"fixture".to_owned(),initial:Some(PermissionRegistry::default().split("Alice".into(),Default::default())),available:BTreeSet::new(),busy:false,submit}}
         }
         activate(panel, &[(".access-revoke", 0), (".access-revoke", 1)]);
     }

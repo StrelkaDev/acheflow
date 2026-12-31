@@ -76,13 +76,13 @@ variants. Trace a denied request and a missing dependency through the contracts.
 - [x] **ACL-08** Support role creation, editing and removal with editable role templates.
 - [x] **ACL-09** Combine grants from multiple roles within the same scope.
 - [x] **ACL-10** Support individual grants and explicit denials, with denial taking precedence.
-- [ ] **ACL-11** Support independent memberships and roles across projects.
-- [ ] **ACL-12** Centralize server authorization for commands, reads and subscriptions.
-- [ ] **ACL-13** Apply changes to active sessions immediately, including ongoing access.
-- [ ] **ACL-14** Audit permission changes and administrative actions.
-- [ ] **ACL-15** Protect server ownership and prevent delegation beyond the actor's authority.
+- [x] **ACL-11** Support independent memberships and roles across projects.
+- [x] **ACL-12** Centralize server authorization for commands, reads and subscriptions.
+- [x] **ACL-13** Apply changes to active sessions immediately, including ongoing access.
+- [x] **ACL-14** Audit permission changes and administrative actions.
+- [x] **ACL-15** Protect server ownership and prevent delegation beyond the actor's authority.
 
-The current Registry has a server assignment and one optional Studio project assignment per user. ACL-11 will key the latter by project membership. See [roles, templates and denials](server-access.md#manage-users-and-device-limits).
+The Registry resolves [memberships and device limits](server-access.md#manage-users-and-device-limits) per project. PRJ-12 covers integration with the future project lifecycle.
 
 Suggested server templates include Owner, Administrator, Server Operator and
 Member. Project templates include Project Owner, Director, Audio Engineer,

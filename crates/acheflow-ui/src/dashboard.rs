@@ -795,6 +795,7 @@ mod mode_navigation_tests {
         assert!(!exists(&doc, "[data-available-live-section]"));
 
         let session_with = |grants: &[P]| Session {
+            project_id: Default::default(),
             user: User {
                 id: "test-user".into(),
                 name: "Test user".into(),

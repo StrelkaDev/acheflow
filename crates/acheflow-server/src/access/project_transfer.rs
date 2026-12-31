@@ -174,7 +174,10 @@ async fn review(
 ) -> Result<Json<ProjectTransferReview>> {
     let (snapshot, token) = fetch(&access).await?;
     let store = access.project_copies.0.lock().await;
-    check(&grant)?;
+    grant
+        .for_target(snapshot.export.project.project_id.clone())
+        .filter(allowed)
+        .ok_or_else(denied)?;
     let (revision, local) = access.host.runtime.saved_state();
     let project = &snapshot.export.project;
     let copy_revision = store
@@ -212,7 +215,10 @@ async fn save(
     let store = access.project_copies.0.lock().await;
     let runtime = &access.host.runtime;
     let local = runtime.workspace.read().unwrap();
-    check(&grant)?;
+    grant
+        .for_target(snapshot.export.project.project_id.clone())
+        .filter(allowed)
+        .ok_or_else(denied)?;
     let old = store.load(
         &snapshot.export.project.id,
         &snapshot.export.project.project_id,
@@ -249,7 +255,13 @@ async fn copies(
 ) -> Result<Json<Vec<ProjectCopySummary>>> {
     let store = access.project_copies.0.lock().await;
     check(&grant)?;
-    store.list().map(Json)
+    let mut copies = store.list()?;
+    copies.retain(|c| {
+        grant
+            .for_target(c.project.project_id.clone())
+            .is_some_and(|p| allowed(&p))
+    });
+    Ok(Json(copies))
 }
 
 async fn restore(
@@ -260,7 +272,10 @@ async fn restore(
     let store = access.project_copies.0.lock().await;
     let runtime = &access.host.runtime;
     let local = runtime.workspace.read().unwrap();
-    check(&grant)?;
+    grant
+        .for_target(request.project_id.clone())
+        .filter(allowed)
+        .ok_or_else(denied)?;
     let mut copy = store
         .load(&request.workspace_id, &request.project_id)?
         .ok_or_else(conflict)?;
@@ -281,7 +296,10 @@ async fn bindings(
     Query(request): Query<ProjectCopyRequest>,
 ) -> Result<Json<Vec<ProjectSourceBindingPlan>>> {
     let store = access.project_copies.0.lock().await;
-    check(&grant)?;
+    grant
+        .for_target(request.project_id.clone())
+        .filter(allowed)
+        .ok_or_else(denied)?;
     let (revision, local) = access.host.runtime.saved_state();
     let copy = store
         .load(&request.workspace_id, &request.project_id)?
@@ -314,7 +332,11 @@ async fn apply(
         )
     };
     let store = access.project_copies.0.lock().await;
-    check(&grant).map_err(map_error)?;
+    grant
+        .for_target(request.project_id.clone())
+        .filter(allowed)
+        .ok_or_else(denied)
+        .map_err(map_error)?;
     let (revision, local) = access.host.runtime.saved_state();
     let copy = store
         .load(&request.workspace_id, &request.project_id)

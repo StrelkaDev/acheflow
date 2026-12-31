@@ -1,3 +1,4 @@
+mod audit;
 mod browser_login;
 mod personal;
 pub(super) mod project_events;
@@ -17,7 +18,9 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
-const STORE_VERSION: u32 = 7;
+use acheflow_media_api::{access::AccessAudit, server_workspace::ProjectId};
+const STORE_LIMIT: u64 = 2 * 1024 * 1024;
+const STORE_VERSION: u32 = 8;
 const SESSION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const INVITE_MS: u64 = 10 * 60 * 1000;
 const ATTEMPT_MS: u64 = 15 * 60 * 1000;
@@ -80,6 +83,7 @@ struct StoredDevice {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredInvite {
+    project_id: ProjectId,
     token_hash: String,
     permissions: BTreeSet<Permission>,
     issuer: String,
@@ -92,6 +96,9 @@ struct StoredInvite {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Disk {
+    #[serde(skip)]
+    host: std::sync::Weak<crate::control::ControlHost>,
+    audit: Vec<AccessAudit>,
     version: u32,
     #[serde(skip)]
     permissions: PermissionRegistry,
@@ -118,13 +125,41 @@ struct Disk {
     server_membership: server_membership::Membership,
 }
 impl Disk {
+    fn active(&self) -> Option<ProjectId> {
+        let Some(host) = self.host.upgrade() else {
+            return Some(PermissionRegistry::studio());
+        };
+        let workspace = host.runtime.workspace.try_read().ok()?;
+        Some(
+            workspace
+                .as_ref()
+                .map(|w| w.project_id.clone())
+                .unwrap_or_else(PermissionRegistry::studio),
+        )
+    }
+    fn audit(&mut self, actor: &Session, now: u64, action: &str, target: &str) {
+        self.audit.push(AccessAudit {
+            time_ms: now,
+            actor: actor.user.id.clone(),
+            device: actor.device.id.clone(),
+            action: action.into(),
+            target: target.into(),
+            project_id: actor.project_id.clone(),
+        });
+        if self.audit.len() > 1024 {
+            self.audit.remove(0);
+        }
+    }
     fn session(&self, id: &str, now: u64) -> Option<Session> {
+        self.session_at(id, now, self.active()?)
+    }
+    fn session_at(&self, id: &str, now: u64, project_id: ProjectId) -> Option<Session> {
         let device = if id == "owner" {
             Device {
                 user_id: self.owner_user.clone(),
                 id: "owner".into(),
                 name: "Local server owner".into(),
-                permissions: self.effective(&self.owner_user).ok()?,
+                permissions: self.effective(&self.owner_user, &project_id).ok()?,
                 expires_at_ms: u64::MAX,
             }
         } else {
@@ -138,10 +173,13 @@ impl Disk {
                 user_id: d.user_id.clone(),
                 name: d.name.clone(),
                 expires_at_ms: d.expires_at_ms,
-                permissions: d.limits.effective(&self.effective(&d.user_id).ok()?),
+                permissions: d
+                    .limits
+                    .effective(&self.effective(&d.user_id, &project_id).ok()?),
             }
         };
         Some(Session {
+            project_id,
             user: User {
                 id: device.user_id.clone(),
                 name: self.users.get(&device.user_id)?.name.clone(),
@@ -152,7 +190,10 @@ impl Disk {
     }
     fn current(&self, actor: &Session, now: u64) -> Result<Session> {
         let current = self.session(&actor.device.id, now).ok_or_else(forbidden)?;
-        if current.server_id != actor.server_id || current.user.id != actor.user.id {
+        if current.project_id != actor.project_id
+            || current.server_id != actor.server_id
+            || current.user.id != actor.user.id
+        {
             return Err(forbidden());
         }
         Ok(current)
@@ -207,11 +248,31 @@ impl Inner {
 }
 
 pub(super) struct Registry {
+    pub(super) changes: tokio::sync::watch::Sender<()>,
     path: PathBuf,
     inner: Mutex<Inner>,
     _lock: File,
 }
 impl Registry {
+    pub fn record(&self, actor: &Session, now: u64, action: &str, route: &str) -> Result<()> {
+        let mut inner = self.inner.lock().map_err(|_| unavailable())?;
+        let mut next = inner.disk.clone();
+        next.audit(actor, now, action, route);
+        persist(&self.path, &next)?;
+        inner.disk = next;
+        Ok(())
+    }
+    pub fn attach(&self, host: &std::sync::Arc<crate::control::ControlHost>) {
+        self.inner.lock().unwrap().disk.host = std::sync::Arc::downgrade(host);
+    }
+    pub fn for_target(&self, actor: &Session, project: ProjectId, now: u64) -> Result<Session> {
+        let inner = self.inner.lock().map_err(|_| unavailable())?;
+        inner.disk.current(actor, now)?;
+        inner
+            .disk
+            .session_at(&actor.device.id, now, project)
+            .ok_or_else(forbidden)
+    }
     pub fn current(&self, actor: &Session, now: u64) -> Result<Session> {
         self.inner
             .lock()
@@ -239,7 +300,7 @@ impl Registry {
             .map_err(|_| Error(503, "Another server owns this access store."))?;
         let disk = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => {
-                if !metadata.is_file() || metadata.len() > 1024 * 1024 {
+                if !metadata.is_file() || metadata.len() > STORE_LIMIT {
                     return Err(unavailable());
                 }
                 #[cfg(unix)]
@@ -310,6 +371,8 @@ impl Registry {
                 let owner_user = random(16)?;
                 let disk = Disk {
                     version: STORE_VERSION,
+                    host: Default::default(),
+                    audit: vec![],
                     permissions: Default::default(),
                     catalog: Default::default(),
                     roles: roles::templates(),
@@ -363,6 +426,7 @@ impl Registry {
                 handoff_readiness: Default::default(),
                 project_events,
             }),
+            changes: tokio::sync::watch::channel(()).0,
             _lock: lock,
         })
     }
@@ -433,8 +497,8 @@ impl Registry {
             inner.disk.administrator(actor, now)?
         };
         let permissions = if let Some(id) = &target {
-            inner.disk.manage_user(&actor, id)?;
-            inner.disk.effective(id)?
+            inner.disk.manage_user(&actor, id, now)?;
+            inner.disk.effective(id, &actor.project_id)?
         } else {
             permissions
         };
@@ -450,7 +514,16 @@ impl Registry {
         }
         let code = random(16)?;
         let expires_at_ms = now.saturating_add(INVITE_MS);
+        next.audit(
+            &actor,
+            now,
+            "invite",
+            target
+                .as_deref()
+                .unwrap_or(if link { "self" } else { "new" }),
+        );
         next.invitations.push(StoredInvite {
+            project_id: actor.project_id.clone(),
             token_hash: hash(&code),
             permissions,
             participant_name,
@@ -494,6 +567,7 @@ impl Registry {
             token_hash: hash(&token),
         });
         let session = next.session(&device.id, now).ok_or_else(unavailable)?;
+        next.audit(&session, now, "pair", &device.id);
         persist(&self.path, &next)?;
         inner.disk = next;
         Ok(PairResponse {
@@ -522,32 +596,48 @@ impl Registry {
                 })
                 .ok_or(Error(401, "Invitation is invalid or expired."))?;
             let invite = next.invitations.remove(index);
-            let issuer = next.session(&invite.issuer, now).ok_or_else(forbidden)?;
+            // The project at issue time determines what can be delegated,
+            // even if another project is active when the code is redeemed.
+            let issuer = next
+                .session_at(&invite.issuer, now, invite.project_id)
+                .ok_or_else(forbidden)?;
             if !invite.permissions.is_subset(&issuer.device.permissions) {
                 return Err(forbidden());
             }
             match invite.target_user {
                 Some(id) if id == issuer.user.id => (id, Ceiling::Only(invite.permissions)),
                 Some(id) => {
-                    next.manage_user(&issuer, &id)?;
-                    if next.effective(&id)? != invite.permissions {
+                    next.manage_user(&issuer, &id, now)?;
+                    if next.effective(&id, &issuer.project_id)? != invite.permissions {
                         return Err(forbidden());
                     }
                     (id, Ceiling::Unrestricted)
                 }
                 None => {
-                    next.administrator(&issuer, now)?;
-                    let id = next.add_user(
-                        next.permissions.split(
-                            invite
-                                .participant_name
-                                .as_deref()
-                                .unwrap_or(name)
-                                .trim()
-                                .into(),
-                            invite.permissions,
-                        ),
-                    )?;
+                    if !issuer
+                        .device
+                        .permissions
+                        .contains(&Permission::AccessManage)
+                    {
+                        return Err(forbidden());
+                    }
+                    let mut access = next.permissions.split(
+                        invite
+                            .participant_name
+                            .as_deref()
+                            .unwrap_or(name)
+                            .trim()
+                            .into(),
+                        invite.permissions,
+                    );
+                    let assignment = access
+                        .projects
+                        .remove(&PermissionRegistry::studio())
+                        .unwrap();
+                    if !assignment.grants.is_empty() {
+                        access.projects.insert(issuer.project_id, assignment);
+                    }
+                    let id = next.add_user(access)?;
                     (id, Ceiling::Unrestricted)
                 }
             }
@@ -596,25 +686,27 @@ impl Registry {
             .any(|d| d.device.id == id && d.device.user_id == actor.user.id);
         if !own {
             let administrator = inner.disk.administrator(&actor, now)?;
-            if inner.disk.session(id, now).is_some_and(|s| {
-                !s.device
-                    .permissions
-                    .is_subset(&administrator.device.permissions)
-            }) {
-                return Err(forbidden());
+            if let Some(d) = inner.disk.devices.iter().find(|d| d.device.id == id) {
+                inner
+                    .disk
+                    .manage_user(&administrator, &d.device.user_id, now)?;
             }
         }
         let mut next = inner.disk.clone();
+        if next.devices.iter().any(|d| d.device.id == id) {
+            next.audit(&actor, now, "revoke", id);
+        }
         next.devices.retain(|d| d.device.id != id);
         next.invitations.retain(|i| i.issuer != id);
         persist(&self.path, &next)?;
         inner.disk = next;
+        self.changes.send_replace(());
         Ok(())
     }
 }
 fn persist(path: &std::path::Path, disk: &Disk) -> Result<()> {
     let bytes = serde_json::to_vec(disk).map_err(|_| unavailable())?;
-    if bytes.len() > 1024 * 1024 {
+    if bytes.len() as u64 > STORE_LIMIT {
         return Err(unavailable());
     }
     persist_bytes(path, &bytes)

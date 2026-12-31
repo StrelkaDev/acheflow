@@ -5,6 +5,7 @@ use std::sync::{Arc, RwLock};
 
 fn session() -> Session {
     Session {
+        project_id: Default::default(),
         server_id: "server".into(),
         user: User {
             id: "user".into(),
@@ -53,6 +54,7 @@ async fn serve_with_directory(
     entries: Vec<ModerationWorkspace>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let identity = Session {
+        project_id: Default::default(),
         server_id: state.read().unwrap().server_id.clone(),
         ..session()
     };

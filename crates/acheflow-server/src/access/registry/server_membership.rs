@@ -412,6 +412,7 @@ impl Registry {
         next.server_membership.advance(&next.server_id)?;
         next.server_membership.directory_writes_sealed = true;
         next.server_membership.directory_seal_unconfirmed = true;
+        next.audit(actor, now, "seal_directory_writes", "directory");
         persist(&self.path, &next)?;
         inner.disk = next;
         inner
@@ -531,6 +532,7 @@ impl Registry {
             role,
             expires_at_ms,
         });
+        next.audit(actor, now, "invite_server", "peer");
         persist(&self.path, &next)?;
         inner.disk = next;
         Ok(Invitation {
@@ -688,6 +690,7 @@ impl Registry {
         membership.quorum_keys.remove(id);
         membership.quorum_agreement_keys.remove(id);
         membership.advance(&next.server_id)?;
+        next.audit(actor, now, "revoke_server", id);
         persist(&self.path, &next)?;
         inner.disk = next;
         inner.discovery.remove(id);
@@ -723,6 +726,7 @@ impl Registry {
             }
         }
         membership.advance(&next.server_id)?;
+        next.audit(actor, now, "set_server_anchor", id);
         persist(&self.path, &next)?;
         inner.disk = next;
         Ok(())
@@ -753,6 +757,7 @@ impl Registry {
         }
         peer.member.role = role;
         membership.advance(&next.server_id)?;
+        next.audit(actor, now, "set_server_role", id);
         persist(&self.path, &next)?;
         inner.disk = next;
         Ok(())

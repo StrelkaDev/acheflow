@@ -67,6 +67,7 @@ fn app() -> Element {
     let access = crate::server_access::AccessState {
         session: use_signal(|| {
             Some(Session {
+                project_id: Default::default(),
                 server_id: "server".into(),
                 user: User {
                     id: "user".into(),

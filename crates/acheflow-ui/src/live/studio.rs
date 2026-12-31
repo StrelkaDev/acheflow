@@ -770,6 +770,7 @@ mod studio_selection_tests {
         let session = use_signal(|| {
             use acheflow_media_api::access::{Device, Session, User};
             Some(Session {
+                project_id: Default::default(),
                 user: User {
                     id: "operator".into(),
                     name: "Operator".into(),

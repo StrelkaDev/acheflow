@@ -179,6 +179,10 @@ impl Mcp {
         }
         use acheflow_media_api::access::{Device, Permission as P, Session};
         crate::access::Principal(Session {
+            project_id: snapshot
+                .project_id
+                .clone()
+                .unwrap_or_else(acheflow_media_api::access::PermissionRegistry::studio),
             user: acheflow_media_api::access::User {
                 id: "fixture-user".into(),
                 name: "Fixture".into(),

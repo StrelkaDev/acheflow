@@ -20,8 +20,21 @@ pub(super) async fn handle(
     if query.version != 1 {
         return Err(Error(422, "Unsupported project catalog version."));
     }
+    let target = match &query.operation {
+        CatalogOperation::List => None,
+        CatalogOperation::Publish { project_id, .. } | CatalogOperation::Open { project_id } => {
+            Some(project_id.clone())
+        }
+        CatalogOperation::Save { project, .. } => Some(project.project_id.clone()),
+    };
     let workspace = &query.workspace_id;
     let authorize = || {
+        if let Some(id) = &target {
+            grant
+                .for_target(id.clone())
+                .filter(Principal::workspace_management)
+                .ok_or_else(denied)?;
+        }
         grant
             .current()
             .filter(Principal::workspace_management)
@@ -94,7 +107,25 @@ pub(super) async fn handle(
         authorize()?;
         let runtime = &access.host.runtime;
         let formats = runtime.formats.lock().await;
-        catalog.preview = formats.iter().find_map(preview_info);
+        let can_manage = |id: &acheflow_media_api::server_workspace::ProjectId| {
+            grant
+                .for_target(id.clone())
+                .is_some_and(|p| p.workspace_management())
+        };
+        catalog
+            .entries
+            .retain(|entry| can_manage(&entry.project_id));
+        if catalog
+            .selected
+            .as_ref()
+            .is_some_and(|s| !can_manage(&s.project.project_id))
+        {
+            return Err(denied());
+        }
+        catalog.preview = formats
+            .iter()
+            .find_map(preview_info)
+            .filter(|p| can_manage(&p.project_id));
         let local = runtime.workspace.read().unwrap();
         catalog.local_revision = runtime.revision_for(&local);
         if catalog.version != 1
@@ -185,6 +216,10 @@ pub(super) async fn preview(
     }
     let authorize = || {
         grant
+            .for_target(request.project_id.clone())
+            .filter(Principal::workspace_management)
+            .ok_or_else(denied)?;
+        grant
             .current()
             .filter(Principal::workspace_management)
             .ok_or_else(denied)
@@ -256,6 +291,10 @@ pub(super) async fn stop(
             project_id: f.project_id.clone(),
         })
         .ok_or(Error(409, "Preview changed."))?;
+    grant
+        .for_target(target.project_id.clone())
+        .filter(Principal::workspace_management)
+        .ok_or_else(denied)?;
     runtime.stop().await;
     jobs::reserve(runtime, &target, vec![]).await?;
     Ok(Json(()))

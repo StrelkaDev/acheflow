@@ -169,7 +169,7 @@ pub(crate) async fn install_saved_project(
         ));
     }
     let principal = grant
-        .current()
+        .for_target(request.workspace.project_id.clone())
         .filter(Principal::workspace_management)
         .ok_or_else(|| {
             (
