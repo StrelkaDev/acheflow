@@ -6,57 +6,14 @@ use crate::{
     sparks::SparksWidget,
     workspaces::{WorkspaceSwitcher, Workspaces, use_workspaces},
 };
-use acheflow_media_api::{access::Permission as P, server::ClientMode as BroadcastMode};
+use acheflow_media_api::access::Permission as P;
+mod views;
 use base64::Engine;
 use dioxus_native::{CustomWidgetAttr, prelude::*};
+use views::{View, selected};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROJECT_REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-
-trait ModeNavigation {
-    fn allowed(self) -> bool;
-    fn page(self) -> &'static str;
-    fn visible_page(self, requested: &'static str) -> &'static str;
-}
-
-impl ModeNavigation for BroadcastMode {
-    fn allowed(self) -> bool {
-        if !crate::server_settings::client_mode_allowed(self) {
-            return false;
-        }
-        match self {
-            Self::Live => crate::live::SECTIONS
-                .iter()
-                .any(|name| crate::live::section_allowed(name)),
-            Self::Relay => crate::server_access::section_allowed(&[P::RelayManage, P::StudioView]),
-            Self::Moderation => crate::moderation::available(),
-        }
-    }
-
-    fn page(self) -> &'static str {
-        match self {
-            Self::Live => "Live",
-            Self::Relay => "Relay",
-            Self::Moderation => "Moderation",
-        }
-    }
-
-    fn visible_page(self, requested: &'static str) -> &'static str {
-        match requested {
-            "Live" | "Relay" | "Moderation" => self.page(),
-            _ => requested,
-        }
-    }
-}
-
-fn selected_mode(preferred: BroadcastMode) -> BroadcastMode {
-    preferred
-        .allowed()
-        .then_some(preferred)
-        .or_else(|| BroadcastMode::ALL.into_iter().find(|mode| mode.allowed()))
-        // The sidebar and page list both omit inaccessible pages.
-        .unwrap_or(preferred)
-}
 
 pub fn dashboard() -> Element {
     let (project, catalog, storage_status) = use_workspaces();
@@ -109,9 +66,6 @@ fn page_allowed(page: &str) -> bool {
     use crate::server_access::section_allowed;
     match page {
         "Overview" => section_allowed(&[P::StudioView]),
-        "Live" => BroadcastMode::Live.allowed(),
-        "Relay" => BroadcastMode::Relay.allowed(),
-        "Moderation" => BroadcastMode::Moderation.allowed(),
         "Extensions" => section_allowed(&[
             P::ChatSend,
             P::ChatDelete,
@@ -141,7 +95,7 @@ pub(crate) fn DashboardShell(
         )
     });
     let backend = use_signal(|| "Starting GPU...".to_owned());
-    let mut page = use_signal(|| catalog.peek().client_mode().page());
+    let mut page = use_signal(|| "View");
     let mut network_section = use_signal(|| "Overview");
     let monitor_tab = use_signal(|| true);
     let indicator_telemetry = use_signal(|| false);
@@ -183,23 +137,33 @@ pub(crate) fn DashboardShell(
     let live = use_live_client(project);
     crate::media::provide_encoder_discovery(project);
 
-    let effective_mode = use_memo(move || selected_mode(catalog.read().client_mode()));
-    let mode = effective_mode();
+    let current_project = use_memo(move || project.read().project_id.clone());
+    let mut previous = use_signal(|| project.peek().project_id.clone());
     use_effect(move || {
-        let visible = effective_mode().visible_page(page());
-        if visible != *page.peek() {
-            page.set(visible);
+        let id = current_project();
+        if *previous.peek() != id {
+            previous.set(id);
+            page.set("View");
         }
     });
-    let requested = mode.visible_page(page());
+    let (key, options, extras) = views::registry(project, access);
+    let active = selected(&options, catalog.read().preferred_view(&key));
+    let route = active.as_ref().map(|v| v.page).unwrap_or("Settings");
+    let requested = page();
     let current_page = if page_allowed(requested) {
         requested
     } else {
-        ["Overview", mode.page(), "Extensions", "Settings"]
-            .into_iter()
-            .find(|item| page_allowed(item))
-            .unwrap_or("Settings")
+        route
     };
+    use_effect(use_reactive((&route,), move |(route,)| {
+        if route != "Settings"
+            && matches!(page(), "View" | "Live" | "Relay" | "Moderation" | "Guest")
+            && page() != route
+        {
+            page.set(route)
+        }
+    }));
+    let monitor_key = key.clone();
     let chat_docked = live.chat_docked()
         && current_page != "Moderation"
         && !(current_page == "Relay" && relay_tab().visible() == RelayTab::Preview)
@@ -213,7 +177,10 @@ pub(crate) fn DashboardShell(
     };
     use_effect(move || {
         if moderation_target().is_some() {
-            catalog.write().set_client_mode(BroadcastMode::Moderation);
+            catalog.write().remember_view(
+                monitor_key.clone(),
+                acheflow_media_api::server::MODERATION.into(),
+            );
             page.set("Moderation");
         }
     });
@@ -241,15 +208,11 @@ pub(crate) fn DashboardShell(
                 div {class:"brand",img {class:"brand-mark",alt:"Acheflow",src:logo}"acheflow"}
                 div {class:"workspace-label",{tr("WORKSPACE")}}
                 div {class:"sidebar-workspaces",WorkspaceSwitcher {project,catalog,open:workspace_open}}
-                SidebarNavigation {mode,current_page,
-                    onchange:move|next:BroadcastMode|{
-                        if next.allowed() {
-                            if next != BroadcastMode::Moderation {
-                                moderation_target.set(None);
-                            }
-                            catalog.write().set_client_mode(next);
-                            page.set(next.page());
-                        }
+                SidebarNavigation {options:options.clone(),active:active.clone(),current_page,
+                    onchange:move|next:View|{
+                        if next.page!="Moderation" {moderation_target.set(None);}
+                        catalog.write().remember_view(key.clone(),next.id);
+                        page.set(next.page);
                     },
                     onnavigate:move|next|page.set(next)}
                 SidebarFooter {backend,empty:(sync.empty)(),following:(sync.following)(),ready:(sync.ready)(),conflict:(control.sync_conflict)()}
@@ -259,8 +222,15 @@ pub(crate) fn DashboardShell(
                 if manage_workspace || !crate::server_access::hosted_interface() {Workspaces {project,catalog,storage_status,open:workspace_open, onnetwork:move |section|{network_section.set(section);page.set("Network");}}}
                 else {crate::workspaces::NetworkPicker {project,catalog,open:workspace_open}}
                 if current_page!="Live" {{notices()}}
+                if current_page!="Guest" && current_page==route {
+                    for view in extras.clone(){views::GuestEntry{key:"{view.id}",view}}
+                }
                 div {class:if chat_docked{"workspace-body with-live-chat"}else{"workspace-body"},
-                div {class:"tab-viewport",for tab in PAGES.into_iter().filter(|tab|page_allowed(tab)) {
+                div {class:"tab-viewport",if current_page=="Guest" {
+                    div {class:"tab-scroll active",main{class:"content",if let Some(view)=active.clone(){h1{"{view.label}"} views::GuestEntry{view}}
+                    for view in extras.clone(){views::GuestEntry{key:"{view.id}",view}}}}
+                }
+                for tab in PAGES.into_iter().filter(|tab|page_allowed(tab)||options.iter().any(|v|v.page==*tab)) {
                     div {key:"{tab}",class:if current_page==tab{"tab-scroll active"}else{"tab-scroll"},"aria-hidden":if current_page==tab{"false"}else{"true"},
                         if tab=="Live" {
                             Live {key:"{catalog.read().active_id()}",project,visible:current_page=="Live",monitor_tab,workspace_notices:if current_page=="Live" {notices()} else {VNode::empty()}}
@@ -300,41 +270,35 @@ pub(crate) fn DashboardShell(
 
 #[component]
 fn SidebarNavigation(
-    mode: BroadcastMode,
+    options: Vec<View>,
+    active: Option<View>,
     current_page: &'static str,
-    onchange: EventHandler<BroadcastMode>,
+    onchange: EventHandler<View>,
     onnavigate: EventHandler<&'static str>,
 ) -> Element {
-    let options = BroadcastMode::ALL
-        .into_iter()
-        .filter(|option| option.allowed())
-        .map(|option| {
-            (
-                option.page().to_owned(),
-                tr(option.permission().label()).to_owned(),
-            )
-        })
+    let route = active.as_ref().map(|v| v.page);
+    let choices = options
+        .iter()
+        .map(|v| (v.id.clone(), v.label.clone()))
         .collect::<Vec<_>>();
     rsx! {
         if options.is_empty() {
-            p {class:"form-help",{tr("No client mode is available. Check the server settings and participant permissions.")}}
+            p {class:"form-help",{tr("No available view. Check the project type, running services and device permissions.")}}
         }
         if options.len() > 1 {div {class:"sidebar-mode",
             crate::extension_panel::KeyedPanelSelect {
-                label:tr("Broadcast mode"),value:mode.page().to_owned(),options,
+                label:tr("Project view"),value:active.as_ref().map(|v|v.id.clone()).unwrap_or_default(),options:choices,
                 onselect:move |value:String| {
-                    if let Some(option)=BroadcastMode::ALL.into_iter().find(|option| option.page()==value) {
-                        onchange.call(option);
-                    }
+                    if let Some(option)=options.iter().find(|v|v.id==value){onchange.call(option.clone());}
                 },
             }
         }}
         nav {"aria-label":tr("Workspace"),
-            for item in ["Overview",mode.page(),"Extensions","Network","Settings"].into_iter().filter(|item|page_allowed(item)) {
+            for item in ["Overview",route.unwrap_or(""),"Extensions","Network","Settings"].into_iter().filter(|item|Some(*item)==route||page_allowed(item)) {
                 button {class:if current_page==item{"nav-item selected"}else{"nav-item"},"data-section":item,
                     "aria-current":if current_page==item {Some("page")} else {None},onclick:move |_|onnavigate.call(item),
                     span {class:"nav-symbol","aria-hidden":"true",if item=="Live"{"▷"}else if item=="Relay"{"⇄"}else if item=="Network"{"⇆"}else if item=="Settings"{"⚙"}else{"▦"}}
-                    span {class:"nav-label",{tr(item)}}
+                    span {class:"nav-label",if item=="Guest" {{active.as_ref().unwrap().label.clone()}}else{{tr(item)}}}
                 }
             }
         }
@@ -595,7 +559,7 @@ mod tests {
                 div {class:"app",lang:"ru",
                     aside {class:"sidebar",
                         SidebarNavigation {
-                            mode:BroadcastMode::Relay,
+                            options:views::builtins(None),active:selected(&views::builtins(None),Some(acheflow_media_api::server::RELAY)),
                             current_page:"Overview",onchange:move |_|{},onnavigate:move |_|{}
                         }
                     }
@@ -771,7 +735,7 @@ mod mode_navigation_tests {
         });
         crate::localization::provide(catalog);
         rsx! {DashboardGate {project,catalog,language:"en",
-            SidebarNavigation {mode:selected_mode(BroadcastMode::Live),current_page:"Live",
+            SidebarNavigation {options:views::builtins(None),active:selected(&views::builtins(None),None),current_page:"Live",
                 onchange:move |_|{},onnavigate:move |_|{}}
             for name in crate::live::SECTIONS.into_iter().filter(|name|crate::live::section_allowed(name)) {
                 span {"data-available-live-section":name}
@@ -823,7 +787,7 @@ mod mode_navigation_tests {
         assert!(exists(&doc, "[data-section=Live]"));
         assert!(exists(&doc, "[data-section=Settings]"));
         assert!(!exists(&doc, "[data-section=Extensions]"));
-        assert!(exists(&doc, "button[aria-label='Broadcast mode']"));
+        assert!(exists(&doc, "button[aria-label='Project view']"));
         for name in ["Analytics", "Studio", "Chat", "Interactive"] {
             assert!(exists(
                 &doc,
@@ -837,6 +801,29 @@ mod mode_navigation_tests {
             ));
         }
 
+        // A monitor can inspect audio without gaining scene or workspace editing.
+        session.set(Some(session_with(&[
+            P::LiveMode,
+            P::StudioView,
+            P::AudioMonitor,
+        ])));
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-available-live-section=Mixer]"));
+        assert!(!exists(&doc, "[data-available-live-section=Scenes]"));
+        session.set(Some(session_with(&[P::LiveMode, P::StudioView])));
+        settle(&mut doc);
+        assert!(!exists(&doc, "[data-available-live-section=Mixer]"));
+        session.set(Some(session_with(&[
+            P::LiveMode,
+            P::StudioView,
+            P::WorkspaceManage,
+            P::MediaManage,
+            P::ScenesManage,
+            P::ExtensionsRun,
+            P::ExtensionsConfigure,
+        ])));
+        settle(&mut doc);
+        assert!(exists(&doc, "[data-available-live-section=Scenes]"));
         session.set(Some(session_with(&[
             P::ModerationMode,
             P::ChatRead,
@@ -876,12 +863,13 @@ mod mode_navigation_tests {
     }
 
     fn app() -> Element {
-        let mut preferred = use_signal(|| BroadcastMode::Live);
+        let mut preferred = use_signal(String::new);
         let mut page = use_signal(|| "Live");
-        let mode = selected_mode(preferred());
+        let options = views::builtins(None);
+        let active = selected(&options, Some(&preferred()));
         rsx! {
-            SidebarNavigation {mode,current_page:mode.visible_page(page()),
-                onchange:move|next:BroadcastMode|{preferred.set(next);page.set(next.page());},
+            SidebarNavigation {options,active,current_page:page(),
+                onchange:move|next:View|{preferred.set(next.id);page.set(next.page);},
                 onnavigate:move|next|page.set(next)}
         }
     }
@@ -897,7 +885,7 @@ mod mode_navigation_tests {
         let mut second = DioxusDocument::new(VirtualDom::new(app), DocumentConfig::default());
         second.initial_build();
         settle(&mut second);
-        const MODE: &str = "button[aria-label='Broadcast mode']";
+        const MODE: &str = "button[aria-label='Project view']";
         const LIVE: &str = ".sidebar-mode [role=option]:first-child";
         const RELAY: &str = ".sidebar-mode [role=option]:nth-child(2)";
         const MODERATION: &str = ".sidebar-mode [role=option]:last-child";

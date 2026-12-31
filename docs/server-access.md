@@ -81,7 +81,7 @@ to see the current run. Use **Project copies** for explicit imports.
 
 ### Job status and remote frames
 
-Changing the broadcast mode affects only the current client. Use **Overview**
+Changing the project view affects only the current client. Use **Overview**
 to check the workspace, project and connected server. **Network → Servers**
 also shows load for other saved endpoints of the same workspace when this
 device has media management permission on those servers. A hosted browser
@@ -153,17 +153,38 @@ To add someone else, open **Network → Participants** and use **Invite a partic
 Quick invitation presets copy individual grants into their respective scopes.
 For ongoing role assignments, create a user under **Server users** first.
 Viewer and Scene operator open Live. Chat and Moderator open Moderation.
-Relay operator opens Relay. Operator and Administrator include all three modes.
+Relay operator opens Relay. Operator and Administrator include all three view grants.
 Under **Customize permissions**, select **Client modes** and the individual
 actions the participant needs. For example, grant Moderation and Read chat
 for read-only chat. Deleting messages also requires Delete chat messages and
 the corresponding platform rights.
 
-The client offers only modes with [ready services](local-server.md#configuring-a-running-server)
-for which the device has both a mode grant and a usable section. With one
-available mode the client selects it automatically. If none are available,
-Network and Settings remain accessible. Mode grants control navigation.
+### Projects and views
+
+Open the workspace switcher to choose a local draft or a network workspace.
+**Saved server projects** lists projects the current device can inspect.
+Open one to see its type and revision. Editors can update the JSON settings
+of an inactive project. Save before switching. **Make active on server**
+changes the shared project and starts following it on this client.
+A running production or active extensions can prevent this change.
+Creating a project requires server configuration and workspace management
+rights. Check required services next to each type before creating it.
+
+Live and Relay projects open their respective studios. Both can offer
+Moderation. The sidebar selects an available view automatically. Use
+**Project view** when several qualify. The selection applies to this
+user, device and project. A grant alone is insufficient. The view also
+needs a compatible project, [ready services](local-server.md#configuring-a-running-server)
+and a usable section. Extension views require a live instance. When
+access changes the client checks the selection again. Network and Settings
+remain available if no view qualifies.
+
 Server APIs still check each action independently.
+
+For an audio monitor, grant Live, studio viewing and audio monitoring.
+Mixer shows levels and monitoring controls. Editing the mix requires
+workspace management permissions. A viewer with only Live and studio
+viewing has no mixer controls.
 
 The server requires access store version 9 and active workspace store version 3. An older or incompatible file
 blocks startup and remains untouched. Keep the existing directory private.
@@ -285,7 +306,7 @@ For pending or revoked connections use **Clear saved connection**.
 The participating server keeps its dedicated coordinator credential in its
 private access file. Protect this file and its backups as administrator
 credentials. Server membership roles describe the members in the roster. Use
-the broadcast mode dropdown to change the view on this client.
+the **Project view** menu to change the view on this client.
 
 To manage the directory from a participating server, sign in to the
 coordinator with **Manage device access**. In the desktop app, open
@@ -643,7 +664,7 @@ removal clears its assignments. A role name never conveys ownership.
 
 Under **Manage**, select any number of roles in each section. **Server
 permissions** cover administration, package installation and upload, team
-chat and client modes. **Studio project access** enables a separate set of
+chat and client modes. For users with several project assignments, select a project ID and save the changes before editing another membership. **Studio project access** enables a separate set of
 roles and permissions for the current Studio project. Turning it off and
 saving removes only that membership. The editor shows the active project ID.
 Switch projects and refresh the directory to edit another membership.

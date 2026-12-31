@@ -84,8 +84,8 @@ and retrying routes, and the number of outputs configured on active routes.
 
 ### Moderation
 
-Choose **Moderation** from the mode selector to monitor an active Live or Relay
-session. The mode has **Preview**, **Analytics**, **Chat**, and **Interactive**
+Choose **Moderation** from **Project view** to monitor an active Live or Relay
+session. The view has **Preview**, **Analytics**, **Chat**, and **Interactive**
 tabs. Preview lists active inputs, Live program feeds, and available broadcasts
 published by extensions. Analytics follows the current session's mode. Your
 device permissions determine which tabs and chat or interactive actions are

@@ -1056,7 +1056,13 @@ async fn contributions(
 ) -> Result<Json<serde_json::Value>, Error> {
     let catalog = access.host.contributions.lock().unwrap();
     let principal = grant.current().ok_or(Error(403, "Session expired."))?;
-    Ok(Json(catalog.snapshot(&principal.0)))
+    let member = access.registry.project_member(&principal.0, now())?;
+    let mut snapshot = catalog.snapshot(&principal.0);
+    snapshot["member"] = serde_json::json!(member);
+    snapshot["server_id"] = serde_json::json!(principal.0.server_id);
+    snapshot["user_id"] = serde_json::json!(principal.0.user.id);
+    snapshot["device_id"] = serde_json::json!(principal.0.device.id);
+    Ok(Json(snapshot))
 }
 async fn session(
     Extension(principal): Extension<Principal>,

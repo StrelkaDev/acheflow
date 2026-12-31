@@ -43,7 +43,10 @@ pub(crate) fn section_allowed(name: &str) -> bool {
     use crate::server_access::{section_allowed, workspace_editor_visible};
     match name {
         "Analytics" => section_allowed(&[P::StudioView]),
-        "Sources" | "Scenes" | "Mixer" | "Settings" => workspace_editor_visible(),
+        "Mixer" => {
+            workspace_editor_visible() || crate::server_access::allows_all(&P::AUDIO_MONITORING)
+        }
+        "Sources" | "Scenes" | "Settings" => workspace_editor_visible(),
         "Studio" => crate::live_client::status_visible(),
         "Chat" => section_allowed(&[P::ChatRead, P::ChatSend]),
         "Interactive" => section_allowed(&[P::InteractiveView, P::InteractiveManage]),

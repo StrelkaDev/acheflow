@@ -31,6 +31,7 @@ pub(super) fn Directory(url: String, actor: Session) -> Element {
     let mut show = use_signal(|| false);
     let mut code = use_signal(String::new);
     let mut revision = use_signal(|| 0_u64);
+    let mut membership = use_signal(|| None);
     let mut selection = use_signal(|| None::<String>);
     let submit = use_callback(move |Change(method, path, body): Change| {
         if *busy.peek() {
@@ -77,6 +78,9 @@ pub(super) fn Directory(url: String, actor: Session) -> Element {
     };
     let available = &data.actor_permissions;
     let selected = selection();
+    let target = membership()
+        .filter(|id| data.project_ids.contains(id))
+        .unwrap_or_else(|| data.project_id.clone());
     rsx! {section {class:"access-card access-participants-card",
        div {class:"access-card-heading",h3 {{tr("Server users")}}
            ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{selection.set(None);code.set(String::new());revision+=1;directory.restart();},{tr("Refresh")}}
@@ -85,7 +89,12 @@ pub(super) fn Directory(url: String, actor: Session) -> Element {
        if let Some(id)=selected {
            ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{selection.set(None);error.set(String::new());code.set(String::new())},{tr("Back")}}
            if id.is_empty() || data.users.get(&id).is_some_and(|u|manageable(u,&data.roles,available) && id!=actor.user.id && id!=data.owner_user){
-               UserEditor {project_id:data.project_id.clone(),registry:data.permissions.clone(),roles:data.roles.clone(),key:"user-{id}-{data.project_id}",id:id.clone(),initial:data.users.get(&id).cloned(),available:available.clone(),busy:busy(),submit}
+               if data.project_ids.len()>1{
+                div{class:"project-tabs",for pid in data.project_ids.iter().cloned(){
+                    button{class:if pid==target{"selected"}else{""},disabled:busy(),onclick:move |_|membership.set(Some(pid.clone())),"{pid}"}
+                }}
+               }
+               div{UserEditor {key:"user-{id}-{target}-{revision}",project_id:target.clone(),registry:data.permissions.clone(),roles:data.roles.clone(),id:id.clone(),initial:data.users.get(&id).cloned(),available:available.clone(),busy:busy(),submit}}
            }
            if !code.read().is_empty(){
                label {class:"field",span {{tr("One-time invitation code")}} input {r#type:if show(){"text"}else{"password"},readonly:true,value:code()}}

@@ -53,6 +53,7 @@ fn info(p: &Stored, s: &Session, types: &ProjectTypes, services: &[ServiceStatus
             .iter()
             .all(|v| s.device.permissions.contains(v));
     ProjectInfo {
+        editable: editable(s),
         project_id: w.project_id.clone(),
         name: w.name.clone(),
         revision: w.edit_revision,
@@ -73,6 +74,14 @@ fn check(types: &ProjectTypes, services: &[ServiceStatus], w: &Workspace) -> Res
 }
 const CONFLICT: Error = Error(409, "Project has changed or is active.");
 impl Registry {
+    pub fn project_member(&self, actor: &Session, now: u64) -> Result<bool> {
+        let inner = self.inner.lock().map_err(|_| unavailable())?;
+        let current = inner.disk.current(actor, now)?;
+        Ok(inner.disk.users[&current.user.id]
+            .projects
+            .contains_key(&current.project_id))
+    }
+
     // The active store is authoritative until a switch. Checkpoint before replacing it.
     pub fn checkpoint(&self, old: Option<&Workspace>, new: Option<&Workspace>) -> Result<()> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;

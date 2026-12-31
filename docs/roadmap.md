@@ -192,26 +192,32 @@ for stage 7. Host and platform actions still require their own authorization.
 
 ### 7. Dynamic client views
 
-- [ ] **UI-01** Create a dynamic view registry.
-- [ ] **UI-02** Compute available functions from project type, server capabilities, user grants, device limits and active extensions.
-- [ ] **UI-03** Update startup and project selection for local work and connected servers.
-- [ ] **UI-04** Offer available project types during creation and display requirements.
-- [ ] **UI-05** Implement the Live studio as a view.
-- [ ] **UI-06** Implement Relay as a view.
-- [ ] **UI-07** Implement Moderation as a permission-dependent view.
-- [ ] **UI-08** Allow switching between authorized views.
-- [ ] **UI-09** Remember the preferred view per user, project and device and revalidate it on open.
-- [ ] **UI-10** Render third-party contributions registered through EXT-08.
-- [ ] **UI-11** Refresh the UI on permission changes and close revoked views and subscriptions.
-- [ ] **UI-12** Provide user, role, membership and permission management.
-- [ ] **UI-13** Explain unavailable functions and missing requirements.
-- [ ] **UI-14** Remove mandatory ClientMode selection and obsolete client mode routing.
+- [x] **UI-01** Create a dynamic view registry.
+- [x] **UI-02** Compute available functions from project type, server capabilities, user grants, device limits and active extensions.
+- [x] **UI-03** Update startup and project selection for local work and connected servers.
+- [x] **UI-04** Offer available project types during creation and display requirements.
+- [x] **UI-05** Implement the Live studio as a view.
+- [x] **UI-06** Implement Relay as a view.
+- [x] **UI-07** Implement Moderation as a permission-dependent view.
+- [x] **UI-08** Allow switching between authorized views.
+- [x] **UI-09** Remember the preferred view per user, project and device and revalidate it on open.
+- [x] **UI-10** Render third-party contributions registered through EXT-08.
+- [x] **UI-11** Refresh the UI on permission changes and close revoked views and subscriptions.
+- [x] **UI-12** Provide user, role, membership and permission management.
+- [x] **UI-13** Explain unavailable functions and missing requirements.
+- [x] **UI-14** Remove mandatory ClientMode selection and obsolete client mode routing.
 
 **Exit criteria.** On native and WASM clients, open only authorized projects
 and select an allowed view automatically. Verify director, audio engineer,
 moderator and viewer access to the same project. Switch views, reopen
 preferences, revoke rights live and check safe fallback. Verify a new WASM
 project type, its settings, UI and permissions without editing shared UI.
+
+**Implementation.** The native and browser clients share the view registry,
+the project picker and the membership editor. See [projects and views](server-access.md#projects-and-views)
+and [preferences](settings-persistence.md). The server retains authority over
+activation, action checks and project settings. Monitoring access exposes
+read-only mixer controls. The legacy mode preference remains readable.
 
 ### 8. Distributed operation and security
 

@@ -229,6 +229,8 @@ pub enum ProjectAction {
 }
 #[derive(Serialize, Deserialize)]
 pub struct ProjectInfo {
+    #[serde(default)]
+    pub editable: bool,
     pub project_id: ProjectId,
     pub name: String,
     pub type_id: String,

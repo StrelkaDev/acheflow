@@ -166,6 +166,7 @@ mod scale_tests {
 pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
     let client = use_context::<LiveClient>();
     let mut selected = use_signal(|| None::<u32>);
+    let editable = crate::server_access::workspace_editor_visible();
     let workspace = project.read().clone();
     let current = workspace
         .scenes
@@ -202,25 +203,25 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
             }
             div {class:"mixer-layout",
             section {class:"panel mixer-buses",div {class:"panel-heading",h2 {{tr("Output buses")}}
-                button {disabled:scene.audio.buses.len()>=8,onclick:move |_|{
+                if editable {button {disabled:scene.audio.buses.len()>=8,onclick:move |_|{
                     let id=project.peek().scenes.iter().find(|s|s.id==scene.id)
                         .filter(|s|s.audio.buses.len()<8)
                         .map(|s|(1..=9).find(|id|!s.audio.buses.iter().any(|b|b.id==*id)).unwrap());
                     if let Some(id)=id {edit_bus(client,scene.id,id,BusChange::Add);}
-                },{tr("+ Add bus")}}
+                },{tr("+ Add bus")}}}
             }
             div {class:"audio-bus-grid",for bus in scene.audio.buses.clone() {
                 div {key:"{scene.id}-{bus.id}",class:"audio-bus",
                     if bus.id==1 {span {class:"mixer-default-bus",{tr("Default destination bus")}}}
-                    crate::live::CommittedName {label:tr("Bus name"),max_bytes:Some(128),value:bus.name.clone(),change:move |v|{edit_bus(client,scene.id,bus.id,BusChange::Name(v))}}
+                    if editable {crate::live::CommittedName {label:tr("Bus name"),max_bytes:Some(128),value:bus.name.clone(),change:move |v|{edit_bus(client,scene.id,bus.id,BusChange::Name(v))}}} else {h3{"{bus.name}"} span{"{bus.gain}%"} if bus.muted {span{{tr("Mute")}}}}
                     if visible {LiveMeters {target:MeterTarget::Bus {orientation:scene.orientation,scene_id:scene.id,bus_id:bus.id},fallback:status.as_ref().into_iter().flat_map(|s|&s.formats).flat_map(|f|&f.audio_buses).find(|b|b.scene_id==scene.id && b.bus_id==bus.id).map(|b|b.meter.clone()).unwrap_or_default()}}
-                    GainFader {label:tr("Master gain"),gain:bus.gain,change:move |v:u32|{edit_bus(client,scene.id,bus.id,BusChange::Gain(v))}}
+                    if editable {GainFader {label:tr("Master gain"),gain:bus.gain,change:move |v:u32|{edit_bus(client,scene.id,bus.id,BusChange::Gain(v))}}
                     div {class:"row",button {class:if bus.muted{"selected"}else{""},"aria-pressed":bus.muted.to_string(),onclick:move |_|{edit_bus(client,scene.id,bus.id,BusChange::Mute(!bus.muted))},{tr("Mute")}}
-                        if bus.id!=1 {button {onclick:move |_|edit_bus(client,scene.id,bus.id,BusChange::Remove),{tr("Remove bus")}}}
+                        if bus.id!=1 {button {onclick:move |_|edit_bus(client,scene.id,bus.id,BusChange::Remove),{tr("Remove bus")}}}}
                     }
                 }
             }}
-            div {class:"panel-note",{tr("Removing a bus moves its destinations to Program. Meters reflect the active server mix.")}}
+            if editable {div {class:"panel-note",{tr("Removing a bus moves its destinations to Program. Meters reflect the active server mix.")}}}else{p{{tr("Monitoring only")}}}
             }
             section {class:"panel mixer-tracks",div {class:"panel-heading",h2 {{tr("Source tracks")}}span {class:"form-help",{tr("Stereo · 48 kHz")}}}
                 for source in audio_sources.clone() {
@@ -258,7 +259,7 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                                             }
                                         }
                                     }
-                                    StripControls {scene_id:scene.id,strip:strip.clone()}
+                                    if editable {StripControls {scene_id:scene.id,strip:strip.clone()}
                                     div {class:"mixer-routing",role:"group","aria-label":tr("Bus sends"),
                                         h4 {{tr("Bus sends")}}
                                         div {class:"audio-sends",for bus in &scene.audio.buses {
@@ -266,7 +267,7 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                                                 GainFader {label:bus.name.clone(),gain:strip.sends.get(&bus.id).copied().unwrap_or(0),reset_unity:false,change:{let id=bus.id;move |v:u32|edit_strip(client,scene.id,key,StripChange::Send {bus:id,gain:v})}}
                                             }
                                         }}
-                                    }
+                                    }}
                                 }}
                             }
                         }}

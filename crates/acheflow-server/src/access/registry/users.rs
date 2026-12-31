@@ -107,6 +107,12 @@ impl Registry {
         let disk = &inner.disk;
         let actor = disk.administrator(actor, now)?;
         Ok(AccessDirectory {
+            project_ids: disk.users[&actor.user.id]
+                .projects
+                .keys()
+                .cloned()
+                .chain([actor.project_id.clone()])
+                .collect(),
             project_id: actor.project_id.clone(),
             audit: disk.audit.clone(),
             actor_permissions: actor.device.permissions,

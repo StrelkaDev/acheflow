@@ -82,12 +82,18 @@ fn app() -> Element {
     harness.project.set(Some(project));
     harness.catalog.set(Some(catalog));
     let section = use_signal(|| "Servers");
-    let modes = ClientMode::ALL
-        .into_iter()
-        .filter(|mode| client_mode_allowed(*mode))
-        .collect::<Vec<_>>();
+    use acheflow_media_api::access::Permission as Grant;
+    let modes = [
+        (LIVE, Grant::LiveMode, "Live"),
+        (RELAY, Grant::RelayMode, "Relay"),
+        (MODERATION, Grant::ModerationMode, "Moderation"),
+    ]
+    .into_iter()
+    .filter(|(service, permission, _)| service_allowed(service, *permission))
+    .map(|(_, _, name)| name)
+    .collect::<Vec<_>>();
     rsx! {style {{include_str!("../dashboard.css")}}div {class:"content",
-        for mode in modes {span {"data-allowed-mode":format!("{mode:?}")}}
+        for mode in modes {span {"data-allowed-mode":mode}}
         crate::dashboard::Network {project,catalog,storage_status,section,status:"Local draft"}
         crate::dashboard::GeneralSettings {effects,project,catalog}
     }}

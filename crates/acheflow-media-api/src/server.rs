@@ -1,43 +1,11 @@
 //! Server-wide listener settings. Certificate values are server-local PEM paths.
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClientMode {
-    #[default]
-    Live,
-    Relay,
-    Moderation,
-}
-
-impl ClientMode {
-    pub const ALL: [Self; 3] = [Self::Live, Self::Relay, Self::Moderation];
-
-    pub fn permission(self) -> crate::access::Permission {
-        use crate::access::Permission as P;
-        match self {
-            Self::Live => P::LiveMode,
-            Self::Relay => P::RelayMode,
-            Self::Moderation => P::ModerationMode,
-        }
-    }
-}
-
 pub const LIVE: &str = "acheflow:live";
 pub const RELAY: &str = "acheflow:relay";
 pub const MODERATION: &str = "acheflow:moderation";
 pub const MEDIA: &str = "acheflow:media";
 pub type Services = std::collections::BTreeSet<String>;
-
-impl ClientMode {
-    pub fn service(self) -> &'static str {
-        match self {
-            Self::Live => LIVE,
-            Self::Relay => RELAY,
-            Self::Moderation => MODERATION,
-        }
-    }
-}
 
 pub type ServiceDefinitions = std::collections::BTreeMap<String, Services>;
 pub fn builtins() -> ServiceDefinitions {

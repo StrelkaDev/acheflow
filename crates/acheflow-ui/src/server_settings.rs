@@ -181,18 +181,21 @@ fn local_endpoint_if_current(
     .then(|| format!("http://127.0.0.1:{port}"))
 }
 
-pub(crate) fn client_mode_allowed(mode: ClientMode) -> bool {
+pub(crate) fn service_allowed(
+    service: &str,
+    permission: acheflow_media_api::access::Permission,
+) -> bool {
     let access = try_consume_context::<crate::server_access::AccessState>();
     let connected = access.is_some_and(|a| a.session.read().is_some());
     let Some(state) = try_consume_context::<ServerState>() else {
-        return !connected || crate::server_access::allows(mode.permission());
+        return !connected || crate::server_access::allows(permission);
     };
     let info = state.info.read();
     match info.as_ref() {
         Some(info) => match &info.services {
             Some(modes) => {
-                modes.iter().any(|s| s.id == mode.service() && s.ready())
-                    && (!connected || crate::server_access::allows(mode.permission()))
+                modes.iter().any(|s| s.id == service && s.ready())
+                    && (!connected || crate::server_access::allows(permission))
             }
             None => true, // Older servers only understand functional permissions.
         },
@@ -484,4 +487,20 @@ fn read_services<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Services, D::
         }
     }
     Ok(ids)
+}
+
+pub(crate) fn ready_services() -> Services {
+    let Some(state) = try_consume_context::<ServerState>() else {
+        return Services::new();
+    };
+    state
+        .info
+        .read()
+        .as_ref()
+        .and_then(|i| i.services.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|s| s.ready())
+        .map(|s| s.id.clone())
+        .collect()
 }

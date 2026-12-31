@@ -79,7 +79,13 @@ impl Catalog {
             for d in &m.contributions {
                 let active = self.bound(owner, d) && self.live[owner].project == s.project_id;
                 let generation = active.then(|| &self.live[owner].generation);
-                rows.push(json!({"owner":owner,"release":m.version,"definition":d,"active":active,"generation":generation}));
+                let label = match &d.spec {
+                    Spec::Entry { entry, .. } => {
+                        m.entries.iter().find(|e| e.id == *entry).map(|e| &e.label)
+                    }
+                    _ => None,
+                };
+                rows.push(json!({"owner":owner,"label":label,"release":m.version,"definition":d,"active":active,"generation":generation}));
             }
         }
         json!({"revision":self.revision,"project_id":s.project_id,"effective_permissions":s.device.permissions,"contributions":rows})

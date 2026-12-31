@@ -1,4 +1,12 @@
 {
+  "Monitoring only": "Только мониторинг",
+  "Extension view unavailable. Check access and instance status.": "Представление расширения недоступно. Проверьте права и состояние расширения.",
+  "Project view": "Представление проекта",
+  "No available view. Check the project type, running services and device permissions.": "Нет доступных представлений. Проверьте тип проекта, запущенные сервисы и права устройства.",
+  "Saved server projects": "Сохранённые проекты сервера",
+  "Make active on server": "Сделать активным на сервере",
+  "Project settings (JSON)": "Настройки проекта (JSON)",
+  "Required service": "Обязательный сервис",
   "Server permissions": "Серверные разрешения",
   "Project permissions": "Разрешения проекта",
   "Individual grants": "Индивидуальные разрешения",

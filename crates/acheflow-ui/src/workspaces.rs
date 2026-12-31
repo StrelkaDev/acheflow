@@ -1,6 +1,7 @@
 mod persistence;
 mod picker;
 mod projects;
+mod saved;
 pub(crate) use picker::NetworkPicker;
 
 pub(crate) use persistence::FlushCatalog;
@@ -27,7 +28,9 @@ pub struct WorkspaceRecord {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Preferences {
-    client_mode: acheflow_media_api::server::ClientMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_mode: Option<String>,
+    views: std::collections::BTreeMap<String, String>,
     background_animation: bool,
     language: crate::localization::LanguagePreference,
     preview_fps: u32,
@@ -38,7 +41,8 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            client_mode: Default::default(),
+            client_mode: None,
+            views: Default::default(),
             background_animation: true,
             language: Default::default(),
             preview_fps: crate::video_preview::DEFAULT_PREVIEW_FPS,
@@ -78,11 +82,11 @@ impl Default for Catalog {
 }
 
 impl Catalog {
-    pub(crate) fn client_mode(&self) -> acheflow_media_api::server::ClientMode {
-        self.preferences.client_mode
+    pub(crate) fn preferred_view(&self, key: &str) -> Option<&str> {
+        self.preferences.views.get(key).map(String::as_str)
     }
-    pub(crate) fn set_client_mode(&mut self, mode: acheflow_media_api::server::ClientMode) {
-        self.preferences.client_mode = mode;
+    pub(crate) fn remember_view(&mut self, key: String, id: String) {
+        self.preferences.views.insert(key, id);
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn server_preferences(&self) -> crate::server_settings::ServerPreferences {
@@ -735,8 +739,8 @@ mod preference_tests {
         let path =
             std::env::temp_dir().join(format!("af-server-preferences-{}.json", std::process::id()));
         let mut catalog = Catalog::default();
-        use acheflow_media_api::server::ClientMode;
-        catalog.set_client_mode(ClientMode::Moderation);
+
+        catalog.remember_view("one".into(), "guest:board".into());
         let prefs = crate::server_settings::ServerPreferences {
             services: acheflow_media_api::server::preset("Relay Server"),
             start_with_client: true,
@@ -751,7 +755,8 @@ mod preference_tests {
         save_at(&path, &catalog).unwrap();
         let restored = load_at(&path).unwrap().unwrap();
         assert_eq!(restored.server_preferences(), prefs);
-        assert_eq!(restored.client_mode(), ClientMode::Moderation);
+        assert_eq!(restored.preferred_view("one"), Some("guest:board"));
+        assert_eq!(restored.preferred_view("two"), None);
         let workspace = restored.current().json().unwrap();
         assert!(!workspace.contains("start_with_client"));
         assert!(!workspace.contains("keep_running_on_exit"));

@@ -179,7 +179,7 @@ pub(super) fn Projects(
                     if action==Edit::New {
                         div {class:"project-tabs",
                         for id in acheflow_media_api::projects::ProjectTypes::default().descriptors().map(|d|d.id.clone()).collect::<Vec<_>>() {
-                            button {class:if kind()==id {"selected"}else{""},onclick:move |_|kind.set(id.clone()),"{id}"}
+                            button {class:if kind()==id {"selected"}else{""},onclick:move |_|kind.set(id.clone()),"{id}" small{{tr("Required service")} " · {id}"}}
                         }}
                     }
                     label {class:"field",span {{tr("Project name")}}

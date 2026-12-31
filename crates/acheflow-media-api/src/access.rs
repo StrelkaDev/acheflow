@@ -212,6 +212,8 @@ pub struct AccessAudit {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessDirectory {
+    #[serde(default)]
+    pub project_ids: std::collections::BTreeSet<crate::server_workspace::ProjectId>,
     pub project_id: crate::server_workspace::ProjectId,
     pub audit: Vec<AccessAudit>,
     pub actor_permissions: BTreeSet<Permission>,

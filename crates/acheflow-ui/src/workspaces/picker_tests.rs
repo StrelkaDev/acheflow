@@ -54,11 +54,21 @@ async fn serve_with_directory(
     entries: Vec<ModerationWorkspace>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let identity = Session {
-        project_id: Default::default(),
+        project_id: state
+            .read()
+            .unwrap()
+            .summary
+            .as_ref()
+            .map(|s| s.project_id.clone())
+            .unwrap_or_default(),
         server_id: state.read().unwrap().server_id.clone(),
         ..session()
     };
+    let actor = identity.clone();
     let app = Router::new()
+        .route("/api/access/contributions",get(move ||async move{
+            Json(serde_json::json!({"member":true,"server_id":actor.server_id,"device_id":actor.device.id,"user_id":actor.user.id,"project_id":actor.project_id,"effective_permissions":actor.device.permissions,"contributions":[]}))
+        }))
         .route(
             "/api/access/session",
             get(move || async move { Json(identity) }),

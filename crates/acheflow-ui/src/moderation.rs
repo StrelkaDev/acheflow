@@ -242,3 +242,7 @@ fn preview_uses_space_left_after_controls() {
     );
     assert_eq!(panel.height, 520.);
 }
+
+pub(crate) fn network_selected() -> bool {
+    network::selected().is_some()
+}

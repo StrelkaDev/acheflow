@@ -232,8 +232,9 @@ pub(super) fn Choices(
         Vec::new()
     };
     let mut available = listing.read().clone();
-    if !crate::server_settings::client_mode_allowed(
-        acheflow_media_api::server::ClientMode::Moderation,
+    if !crate::server_settings::service_allowed(
+        acheflow_media_api::server::MODERATION,
+        acheflow_media_api::access::Permission::ModerationMode,
     ) && let Some(list) = &mut available
     {
         list.moderation.clear();
@@ -256,6 +257,9 @@ pub(super) fn Choices(
                         }
                     }
                 }
+            }
+            if let (Some(url),Some(actor))=(endpoint(),(access.session)()){
+                super::saved::SavedProjects{key:"{url}-{actor.server_id}-{actor.user.id}-{actor.device.id}-{actor.project_id}",url,actor}
             }
             h3 {{tr("Network workspaces")}}
             if let Some(list)=available {
