@@ -101,6 +101,14 @@ fn page(
         }
     }
     if chat {
+        if !access
+            .host
+            .runtime
+            .services
+            .ready(acheflow_media_api::server::MODERATION)
+        {
+            return Err(Error(403, "Moderation unavailable."));
+        }
         read_chat(access, token, active, &mut result)?;
     }
     if project {

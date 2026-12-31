@@ -217,7 +217,17 @@ async fn settings_logs_open_with_keyboard_and_switch_between_client_and_server()
     let mut state = harness.state.get().unwrap();
     let address = "127.0.0.1:12345".parse().unwrap();
     state.info.set(Some(ServerInfo {
-        client_modes: Some([ClientMode::Live, ClientMode::Relay].into_iter().collect()),
+        services: Some(
+            [LIVE, RELAY]
+                .into_iter()
+                .map(|id| ServiceStatus {
+                    id: id.into(),
+                    requires: Services::new(),
+                    state: Availability::Ready,
+                    reason: None,
+                })
+                .collect(),
+        ),
         protocol_version: 1,
         version: "fixture".into(),
         process_id: 1,
@@ -376,7 +386,7 @@ async fn server_panel_refreshes_encoder_inventory_when_the_selected_server_resta
         project.write().server_url = format!("http://{address}")
     });
     let info = |process_id| ServerInfo {
-        client_modes: None,
+        services: None,
         protocol_version: 1,
         version: "test".into(),
         process_id,
@@ -450,9 +460,10 @@ async fn server_controls_follow_ownership_and_preferences_work_with_keyboard() {
             .unwrap()
             .read()
             .server_preferences()
-            .client_modes,
-        [ClientMode::Relay, ClientMode::Moderation]
+            .services,
+        preset("Full Studio")
             .into_iter()
+            .filter(|s| s != LIVE)
             .collect()
     );
     assert_eq!(
@@ -545,7 +556,7 @@ async fn server_controls_follow_ownership_and_preferences_work_with_keyboard() {
         state.process.set(Status::default());
         state.busy.set(false);
         state.external.set(Some(ServerInfo {
-            client_modes: None,
+            services: None,
             protocol_version: 1,
             version: "0.1.3".into(),
             process_id: 50,

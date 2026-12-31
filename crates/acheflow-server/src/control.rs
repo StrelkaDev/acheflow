@@ -177,6 +177,9 @@ impl ControlHost {
     }
 
     fn build(runtime: RuntimeState, infrastructure_only: bool) -> Arc<Self> {
+        if infrastructure_only {
+            runtime.services.infrastructure();
+        }
         let host = Arc::new(Self {
             infrastructure_only,
             provider_catalog: std::sync::RwLock::new(if infrastructure_only {

@@ -3,7 +3,7 @@ use super::*;
 // Preview renders do not publish. Any later promotion to an output must
 // independently pass the same server policy, even for the server owner.
 pub(crate) fn require_live(runtime: &Runtime) -> Result<(), (StatusCode, Json<ApiError>)> {
-    if runtime.live_enabled {
+    if runtime.services.ready(acheflow_media_api::server::LIVE) {
         Ok(())
     } else {
         Err((

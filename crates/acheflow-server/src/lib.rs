@@ -49,7 +49,9 @@ pub mod quorum;
 mod relay;
 mod rtmp;
 mod server_workspace;
+pub mod services;
 mod settings;
+pub use settings::Args;
 mod srt_input;
 mod tls;
 mod traffic;
@@ -137,12 +139,25 @@ async fn serve(
     shutdown: Shutdown,
     definitions: Vec<PermissionDefinition>,
 ) -> Result<(), Box<dyn Error>> {
-    use acheflow_media_api::server::{ClientMode, ClientModes};
-    let client_modes: ClientModes = match std::env::var("ACHEFLOW_CLIENT_MODES") {
-        Ok(value) => serde_json::from_str(&value)?,
-        Err(std::env::VarError::NotPresent) => ClientMode::ALL.into_iter().collect(),
-        Err(error) => return Err(error.into()),
-    };
+    serve_registered(
+        args,
+        request,
+        shutdown,
+        definitions,
+        services::Registry::default(),
+    )
+    .await
+}
+
+/// Trusted embedders bind installed implementations before opening the API.
+pub async fn serve_registered(
+    args: settings::Args,
+    request: Option<acheflow_launcher::Request>,
+    shutdown: Shutdown,
+    definitions: Vec<PermissionDefinition>,
+    registry: services::Registry,
+) -> Result<(), Box<dyn Error>> {
+    let services_path = args.config.with_extension("services.json");
     let infrastructure_only = args.infrastructure_only;
     if infrastructure_only && request.is_some() {
         return Err("Native activation is unavailable in infrastructure mode.".into());
@@ -167,15 +182,14 @@ async fn serve(
         listener.local_addr()?
     ));
     let http_address = listener.local_addr()?;
-    let live_enabled = client_modes.contains(&ClientMode::Live);
-    let discovery = |rtmp_address| {
+    let discovery = |rtmp_address, runtime: live::RuntimeState| {
         Router::new()
             .route("/healthz", get(|| async { "ok\n" }))
             .route(
                 "/api/server/info",
                 get({
                     let info = acheflow_media_api::server::ServerInfo {
-                        client_modes: Some(client_modes),
+                        services: None,
                         protocol_version: acheflow_media_api::server::SERVER_PROTOCOL_VERSION,
                         version: env!("CARGO_PKG_VERSION").into(),
                         process_id: std::process::id(),
@@ -187,8 +201,21 @@ async fn serve(
                     let attached = desktop.attached;
                     move || {
                         let mut info = info.clone();
+                        let rows = runtime.services.report();
+                        if !rows
+                            .iter()
+                            .any(|s| s.id == acheflow_media_api::server::LIVE && s.ready())
+                        {
+                            info.rtmp_address.set_port(0);
+                        }
+                        info.services = Some(rows);
                         info.desktop_attached = attached.load(std::sync::atomic::Ordering::Acquire);
-                        async move { axum::Json(info) }
+                        async move {
+                            (
+                                [(axum::http::header::CACHE_CONTROL, "no-store")],
+                                axum::Json(info),
+                            )
+                        }
                     }
                 }),
             )
@@ -202,16 +229,19 @@ async fn serve(
         let runtime_shutdown = host.runtime.shutdown.clone();
         let access = access::Access::open(access_path, host.clone())?;
         access.register_permissions(definitions)?;
-        let app = discovery(std::net::SocketAddr::new(http_address.ip(), 0))
-            .merge(server_workspace::routes(host))
-            .merge(
-                access
-                    .routes()
-                    .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
-            )
-            .layer(cors)
-            .fallback_service(ServeDir::new(web_root).append_index_html_on_directories(true))
-            .layer(axum::middleware::from_fn(diagnostics::requests));
+        let app = discovery(
+            std::net::SocketAddr::new(http_address.ip(), 0),
+            host.runtime.clone(),
+        )
+        .merge(server_workspace::routes(host))
+        .merge(
+            access
+                .routes()
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
+        .layer(cors)
+        .fallback_service(ServeDir::new(web_root).append_index_html_on_directories(true))
+        .layer(axum::middleware::from_fn(diagnostics::requests));
         return serve_http(
             listener,
             http_tls,
@@ -223,39 +253,23 @@ async fn serve(
         )
         .await;
     }
-    let rtmp_tls = tls::load(&config.rtmp_tls)?;
-    let rtmp_listener =
-        tokio::net::TcpListener::bind((config.rtmp_host.as_str(), config.rtmp_port)).await?;
-    crate::desktop::log(format_args!(
-        "{} ingest listening on {}",
-        if rtmp_tls.is_some() { "RTMPS" } else { "RTMP" },
-        rtmp_listener.local_addr()?
-    ));
-    let capabilities = tokio::select! {
-        _ = shutdown.cancelled() => return Ok(()),
-        _ = desktop.shutdown.cancelled() => return Ok(()),
-        capabilities = ffmpeg::discover() => capabilities,
-    };
-    crate::desktop::log(format_args!(
-        "FFmpeg: {}",
-        capabilities
-            .version
-            .as_deref()
-            .or(capabilities.error.as_deref())
-            .unwrap_or("unavailable")
-    ));
-    let media_state: ffmpeg::CapabilityState =
-        std::sync::Arc::new(tokio::sync::Mutex::new(capabilities));
-    let runtime = live::Runtime::with_live_policy(
-        media_state.clone(),
-        rtmp_listener.local_addr()?.to_string(),
-        live_enabled,
-    );
+    let rtmp_address = tokio::net::lookup_host((config.rtmp_host.as_str(), config.rtmp_port))
+        .await?
+        .next()
+        .ok_or("Unknown RTMP host")?;
+    let media_state: ffmpeg::CapabilityState = Default::default();
+    let runtime = live::Runtime::new(media_state.clone(), rtmp_address.to_string());
     let _ = runtime
         .relay
         .egress_limit
         .set(settings.egress_limit.clone());
     let control_host = control::ControlHost::new(runtime.clone());
+    let manager = std::sync::Arc::new(services::Manager {
+        host: control_host.clone(),
+        path: services_path,
+        tls: config.rtmp_tls.clone(),
+    });
+    manager.start(registry).await?;
     let access = access::Access::open(access_path, control_host.clone())?;
     access.register_permissions(definitions)?;
     control_host.providers.set_server(&access.server_id())?;
@@ -285,9 +299,6 @@ async fn serve(
         )
         .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024))
         .with_state(control_host.clone());
-    runtime
-        .rtmp_tls
-        .store(rtmp_tls.is_some(), std::sync::atomic::Ordering::Relaxed);
     let settings_routes = Router::new()
         .route(
             "/api/server/settings",
@@ -297,7 +308,15 @@ async fn serve(
             "/api/server/settings/egress",
             get(settings::get_egress).put(settings::save_egress),
         )
-        .with_state(settings);
+        .with_state(settings)
+        .merge(
+            Router::new()
+                .route(
+                    "/api/server/settings/services",
+                    axum::routing::put(services::save),
+                )
+                .with_state(manager),
+        );
     let live_routes = audio_monitor::routes()
         .route("/api/live/status", get(live::status))
         .route("/api/live/telemetry", get(live::telemetry))
@@ -346,7 +365,7 @@ async fn serve(
             get(ffmpeg::get).post(ffmpeg::refresh),
         )
         .with_state(media_state)
-        .merge(discovery(rtmp_listener.local_addr()?))
+        .merge(discovery(rtmp_address, runtime.clone()))
         .merge(live_routes)
         .merge(relay::routes(runtime.clone()))
         .merge(control_routes)
@@ -361,12 +380,6 @@ async fn serve(
         .merge(settings_routes)
         .fallback_service(ServeDir::new(web_root).append_index_html_on_directories(true))
         .layer(axum::middleware::from_fn(diagnostics::requests));
-    let rtmp_runtime = runtime.clone();
-    let rtmp_task = tokio::spawn(async move {
-        if let Err(error) = rtmp::serve(rtmp_listener, rtmp_runtime, rtmp_tls).await {
-            crate::desktop::log(format_args!("RTMP listener stopped: {error}"));
-        }
-    });
     let result = serve_http(
         listener,
         http_tls,
@@ -383,7 +396,7 @@ async fn serve(
         let _ = task.await;
     }
     let _ = mcp_task.await;
-    let _ = rtmp_task.await;
+    runtime.services.stop_listener().await;
     result
 }
 

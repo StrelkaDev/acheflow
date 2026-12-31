@@ -1,17 +1,20 @@
 //! Shared connection settings and native-only process controls.
 mod callback_proxy;
+mod services;
 use crate::localization::{tr, tr_text, trf};
 use crate::project::Workspace;
-use acheflow_media_api::server::{ClientMode, ClientModes, ServerInfo};
+use acheflow_media_api::server::*;
 use dioxus_native::prelude::*;
 use serde::{Deserialize, Serialize};
+use services::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerPreferences {
-    pub client_modes: ClientModes,
+    #[serde(alias = "client_modes", deserialize_with = "read_services")]
+    pub services: Services,
     pub start_with_client: bool,
     pub keep_running_on_exit: bool,
     pub allow_network: bool,
@@ -23,7 +26,7 @@ pub(crate) struct ServerPreferences {
 impl Default for ServerPreferences {
     fn default() -> Self {
         Self {
-            client_modes: ClientMode::ALL.into_iter().collect(),
+            services: preset("Full Studio"),
             start_with_client: false,
             keep_running_on_exit: false,
             allow_network: false,
@@ -186,9 +189,9 @@ pub(crate) fn client_mode_allowed(mode: ClientMode) -> bool {
     };
     let info = state.info.read();
     match info.as_ref() {
-        Some(info) => match &info.client_modes {
+        Some(info) => match &info.services {
             Some(modes) => {
-                modes.contains(&mode)
+                modes.iter().any(|s| s.id == mode.service() && s.ready())
                     && (!connected || crate::server_access::allows(mode.permission()))
             }
             None => true, // Older servers only understand functional permissions.
@@ -238,6 +241,11 @@ pub(crate) fn ServerSettings(
                 {local_server_choice(project, catalog, state)}
                 if !address_error().is_empty() {p {class:"error",role:"alert",{tr_text(address_error())}}}
                 p {class:"form-help",role:"status",{storage_status.read().label()}}
+            }
+            if let Some(rows)=(state.info)().and_then(|i|i.services) {
+                if let Ok(endpoint)=crate::media::server_url(&project.read(),"/api/server/settings/services") {
+                    RemoteServices {key:"{endpoint}",endpoint,rows}
+                }
             }
             crate::egress::Settings {project}
             if crate::media::encoders_visible() {ServerEncoderInventory {project}}
@@ -372,24 +380,14 @@ fn LocalControls(
             }
             if !ports_error().is_empty() {p {class:"error",role:"alert",{tr_text(ports_error())}}}
             FfmpegPathSetting {catalog,busy}
-            div {class:"access-permission-group",role:"group","aria-label":tr("Client modes"),
-                h4 {{tr("Client modes")}}
-                for mode in ClientMode::ALL {
-                    ActionButton {
-                        id:format!("local-mode-{mode:?}"),
-                        class:if preferences.client_modes.contains(&mode) {"access-permission selected"}else{"access-permission"},
-                        pressed:Some(preferences.client_modes.contains(&mode)),disabled:busy,
-                        onclick:move |_|{
-                            let mut prefs=catalog.peek().server_preferences();
-                            if !prefs.client_modes.remove(&mode) {prefs.client_modes.insert(mode);}
-                            catalog.write().set_server_preferences(prefs);
-                        },
-                        span {class:"access-check","aria-hidden":"true",if preferences.client_modes.contains(&mode) {"✓"}}
-                        {tr(mode.permission().label())}
-                    }
+            ServiceChoices {selected:preferences.services.clone(),definitions:builtins(),busy, prefix:"local",
+                onchange:move |services|{
+                    let mut prefs=catalog.peek().server_preferences();
+                    prefs.services=services;
+                    catalog.write().set_server_preferences(prefs);
                 }
-                p {class:"form-help",{tr("Restart the local server to apply. Each participant also needs permission for the mode and its tools.")}}
             }
+            p {class:"form-help",{tr("Local startup settings apply on restart.")}}
             div {class:"server-preferences",
                 label {input {r#type:"checkbox",id:"server-allow-network",checked:preferences.allow_network,disabled:busy,
                     onkeydown:move|e|{if !busy && !e.is_auto_repeating() && (e.key()==Key::Character(" ".into())||e.key()==Key::Named(NamedKey::Enter)) {e.prevent_default();let mut prefs=catalog.peek().server_preferences();prefs.allow_network= !prefs.allow_network;catalog.write().set_server_preferences(prefs);}},
@@ -473,3 +471,17 @@ fn StartupLogs() -> Element {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+
+// Convert the old catalog selection once without broadening it.
+fn read_services<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Services, D::Error> {
+    let mut ids = Services::deserialize(d)?;
+    for (old, id) in [("live", LIVE), ("relay", RELAY), ("moderation", MODERATION)] {
+        if ids.remove(old) {
+            ids.insert(id.into());
+            if id != MODERATION {
+                ids.insert(MEDIA.into());
+            }
+        }
+    }
+    Ok(ids)
+}

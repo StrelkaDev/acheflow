@@ -52,9 +52,7 @@ fn config(directory: &Directory) -> LaunchConfig {
         http_port: http,
         rtmp_port: rtmp,
         ffmpeg_path: None,
-        client_modes: [acheflow_media_api::server::ClientMode::Relay]
-            .into_iter()
-            .collect(),
+        services: acheflow_media_api::server::preset("Full Studio"),
         allow_network: false,
         startup_timeout: Duration::from_secs(15),
     }
@@ -70,7 +68,7 @@ async fn missing_binary_is_reported_without_starting_a_process() {
         directory: directory.0.clone(),
         http_port: 21295,
         rtmp_port: 1935,
-        client_modes: Default::default(),
+        services: Default::default(),
         ffmpeg_path: None,
         allow_network: false,
         startup_timeout: Duration::from_secs(1),
@@ -96,8 +94,18 @@ async fn production_server_becomes_ready_stops_and_restarts() {
     let ready = server.start(config.clone()).await.unwrap();
     assert_eq!(ready.phase, Phase::Ready);
     assert_eq!(
-        ready.info.as_ref().unwrap().client_modes.as_ref(),
-        Some(&config.client_modes)
+        ready
+            .info
+            .as_ref()
+            .unwrap()
+            .services
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|s| s.configured())
+            .map(|s| s.id.clone())
+            .collect::<acheflow_media_api::server::Services>(),
+        config.services
     );
     assert_eq!(
         ready.info.as_ref().unwrap().version,

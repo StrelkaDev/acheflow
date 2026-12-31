@@ -737,7 +737,7 @@ mod preference_tests {
         use acheflow_media_api::server::ClientMode;
         catalog.set_client_mode(ClientMode::Moderation);
         let prefs = crate::server_settings::ServerPreferences {
-            client_modes: [ClientMode::Relay].into_iter().collect(),
+            services: acheflow_media_api::server::preset("Relay Server"),
             start_with_client: true,
             keep_running_on_exit: true,
             allow_network: true,

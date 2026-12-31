@@ -120,7 +120,12 @@ pub(super) async fn prepare(config: &mut LaunchConfig) -> Result<(), ServerError
             return Err(ServerError::VersionProbeFailed);
         }
     }
-    for port in [config.http_port, config.rtmp_port] {
+    for port in std::iter::once(config.http_port).chain(
+        config
+            .services
+            .contains(acheflow_media_api::server::LIVE)
+            .then_some(config.rtmp_port),
+    ) {
         let connection = timeout(
             Duration::from_millis(200),
             tokio::net::TcpStream::connect(("127.0.0.1", port)),
@@ -156,8 +161,8 @@ pub(super) fn spawn(config: &LaunchConfig, instance: &str) -> Result<Child, Serv
         .arg(config.rtmp_port.to_string())
         .env("ACHEFLOW_DESKTOP_INSTANCE", instance)
         .env(
-            "ACHEFLOW_CLIENT_MODES",
-            serde_json::to_string(&config.client_modes).map_err(|_| ServerError::InvalidConfig)?,
+            "ACHEFLOW_SERVICES",
+            serde_json::to_string(&config.services).map_err(|_| ServerError::InvalidConfig)?,
         )
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())

@@ -23,7 +23,70 @@ impl ClientMode {
     }
 }
 
-pub type ClientModes = std::collections::BTreeSet<ClientMode>;
+pub const LIVE: &str = "acheflow:live";
+pub const RELAY: &str = "acheflow:relay";
+pub const MODERATION: &str = "acheflow:moderation";
+pub const MEDIA: &str = "acheflow:media";
+pub type Services = std::collections::BTreeSet<String>;
+
+impl ClientMode {
+    pub fn service(self) -> &'static str {
+        match self {
+            Self::Live => LIVE,
+            Self::Relay => RELAY,
+            Self::Moderation => MODERATION,
+        }
+    }
+}
+
+pub type ServiceDefinitions = std::collections::BTreeMap<String, Services>;
+pub fn builtins() -> ServiceDefinitions {
+    [
+        (MEDIA, Services::new()),
+        (LIVE, [MEDIA.into()].into()),
+        (RELAY, [MEDIA.into()].into()),
+        (MODERATION, Services::new()),
+    ]
+    .into_iter()
+    .map(|(id, deps)| (id.into(), deps))
+    .collect()
+}
+
+pub const PROFILES: [&str; 4] = ["Full Studio", "Relay Server", "Moderation Server", "Custom"];
+pub fn preset(name: &str) -> Services {
+    let ids: &[&str] = match name {
+        "Full Studio" => &[LIVE, RELAY, MEDIA, MODERATION],
+        "Relay Server" => &[RELAY, MEDIA],
+        "Moderation Server" => &[MODERATION],
+        _ => &[],
+    };
+    ids.iter().map(|id| id.to_string()).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    Disabled,
+    Ready,
+    Blocked,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceStatus {
+    pub id: String,
+    pub requires: Services,
+    pub state: Availability,
+    pub reason: Option<String>,
+}
+impl ServiceStatus {
+    pub fn ready(&self) -> bool {
+        self.state == Availability::Ready
+    }
+    pub fn configured(&self) -> bool {
+        self.state != Availability::Disabled
+    }
+}
 
 /// Desktop readiness contract. The launch identifier correlates a child, not an
 /// authorization credential; it grants no access to control operations.
@@ -31,9 +94,9 @@ pub const SERVER_PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
-    /// Absent on servers predating explicit mode grants.
+    /// Older servers do not report runtime readiness.
     #[serde(default)]
-    pub client_modes: Option<ClientModes>,
+    pub services: Option<Vec<ServiceStatus>>,
     pub protocol_version: u32,
     pub version: String,
     pub process_id: u32,

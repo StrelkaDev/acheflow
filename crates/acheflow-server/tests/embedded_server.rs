@@ -67,3 +67,83 @@ async fn embedding_owner_cancels_and_joins_the_running_backend() {
     assert!(std::net::TcpListener::bind(("127.0.0.1", http)).is_ok());
     assert!(std::net::TcpListener::bind(("127.0.0.1", rtmp)).is_ok());
 }
+
+#[tokio::test]
+async fn registered_service_tracks_real_probe_without_a_new_profile() {
+    use acheflow_media_api::server::{Availability, MODERATION, ServiceStatus};
+    use acheflow_server::{
+        Args, Shutdown,
+        services::{Implementation, Registry},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct Archive(AtomicBool);
+    impl Implementation for Archive {
+        fn ready(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+        fn in_use(&self) -> bool {
+            false
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("server.json");
+    std::fs::write(
+        config.with_extension("services.json"),
+        r#"["acheflow:moderation","archive:search"]"#,
+    )
+    .unwrap();
+    let http = port();
+    let probe = Arc::new(Archive(AtomicBool::new(false)));
+    let mut registry = Registry::default();
+    registry
+        .register(
+            "archive",
+            "archive:search",
+            [MODERATION.into()].into(),
+            probe.clone(),
+        )
+        .unwrap();
+    let args = Args {
+        config,
+        port: Some(http),
+        listen: Some("127.0.0.1".into()),
+        ..Default::default()
+    };
+    let shutdown = Shutdown::new();
+    let run = acheflow_server::serve_registered(args, None, shutdown.clone(), vec![], registry);
+    let inspect = async {
+        for expected in [Availability::Failed, Availability::Ready] {
+            let info = tokio::time::timeout(Duration::from_secs(12), async {
+                loop {
+                    if let Ok(Some(info)) = acheflow_client::server::inspect_local(http).await {
+                        break info;
+                    }
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let rows = info.services.unwrap();
+            assert_eq!(
+                rows.iter()
+                    .find(|s| s.id == "archive:search")
+                    .unwrap()
+                    .state,
+                expected
+            );
+            assert!(
+                rows.iter()
+                    .filter(|s| s.id == MODERATION)
+                    .any(ServiceStatus::ready)
+            );
+            assert_eq!(info.rtmp_address.port(), 0);
+            probe.0.store(true, Ordering::Release);
+        }
+        shutdown.cancel();
+    };
+    let (result, ()) = tokio::join!(run, inspect);
+    result.unwrap();
+}

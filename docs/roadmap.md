@@ -96,21 +96,23 @@ Reuse the equipment and account scenarios in SHARED-08 and SHARED-11.
 
 ### 3. Server capabilities
 
-- [ ] **CAP-01** Build a dynamic server capability registry.
-- [ ] **CAP-02** Separate Live, Relay and Moderation into independently configurable services.
-- [ ] **CAP-03** Declare dependencies between capabilities and validate configurations.
-- [ ] **CAP-04** Manage service startup and shutdown with active project checks.
-- [ ] **CAP-05** Expose availability states and diagnostic reasons.
-- [ ] **CAP-06** Advertise actual runtime capabilities through the server API.
-- [ ] **CAP-07** Configure capabilities on local and remote servers.
-- [ ] **CAP-08** Provide editable Full Studio, Relay Server, Moderation Server and Custom profiles.
-- [ ] **CAP-09** Expose the registration interface for extension capabilities used by EXT-06.
-- [ ] **CAP-10** Remove fixed server mode policy and configuration.
+- [x] **CAP-01** Build a dynamic server capability registry.
+- [x] **CAP-02** Separate Live, Relay and Moderation into independently configurable services.
+- [x] **CAP-03** Declare dependencies between capabilities and validate configurations.
+- [x] **CAP-04** Manage service startup and shutdown with active project checks.
+- [x] **CAP-05** Expose availability states and diagnostic reasons.
+- [x] **CAP-06** Advertise actual runtime capabilities through the server API.
+- [x] **CAP-07** Configure capabilities on local and remote servers.
+- [x] **CAP-08** Provide editable Full Studio, Relay Server, Moderation Server and Custom profiles.
+- [x] **CAP-09** Expose the registration interface for extension capabilities used by EXT-06.
+- [x] **CAP-10** Remove fixed server mode policy and configuration.
 
-**Exit criteria.** Start a moderation server without the media engine.
-Compare advertised services with running components. Exercise dependency
-failures and disabling a service in use. Register a capability without
-changing the profile list. Profiles only preselect settings.
+**Verification.** [Service configuration](local-server.md#configuring-a-running-server)
+and the [runtime registry](architecture.md#runtime-service-registry) are covered
+by server registry tests, `live_policy` and `embedded_server`. They exercise
+Moderation without FFmpeg or studio ingest, advertised readiness, dependency
+errors, active Relay protection, Live listener recovery and extension readiness
+without adding a profile. Profiles only preselect settings.
 
 ### 4. Project types
 

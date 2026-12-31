@@ -15,18 +15,44 @@ the connection of a workspace switched while startup was pending. Starting a
 local server automatically connects a matching local/default workspace after
 readiness; a remote target remains configured until Use local server is chosen.
 
-Under **Client modes**, select Live, Relay and/or Moderation, then start or
-restart the local server. These choices apply to clients of this server.
-They do not change the workspace address or the policy of a remote server.
-All modes are enabled by default. Clearing every mode leaves administrative
-pages accessible. Use **Network / Participants** to [grant modes and
-actions](server-access.md) when inviting someone.
+Under **Server services**, choose the startup configuration and edit individual
+services. Restart the owned process to use these local preferences. Older catalog
+selections are converted on read. [Participant permissions](server-access.md)
+are independent of these settings.
 
-An independently launched server accepts `ACHEFLOW_CLIENT_MODES` as a JSON
-array, for example `["live","moderation"]`. The third supported value is `"relay"`.
-Omitting `"live"` blocks Live publishing and output restarts through the API
-even for the server owner. Preview, stopping outputs, Relay and moderation
-remain available subject to their usual permissions.
+| Preset | Initial selection |
+| --- | --- |
+| Full Studio (default) | Media engine, Live, Relay and Moderation |
+| Relay Server | Media engine and Relay |
+| Moderation Server | Moderation |
+| Custom | Empty selection, administration remains available |
+
+Live and Relay require the media engine. Only Live opens the studio RTMP
+listener. Relay opens its own input ports as routes start. Moderation alone
+skips FFmpeg discovery and studio ingest. No profile name is stored.
+
+## Configuring a running server
+
+Connect to the intended server in Settings. With **Configure server** permission,
+edit the service selection and choose **Apply services**. The change applies
+immediately. Stop active streams, previews, routes or collectors before removing
+their services. A dependency error or a busy service rejects the selection.
+Saved projects and access grants are retained.
+
+The authenticated `PUT /api/server/settings/services` takes the complete JSON
+array of service IDs, for example `["acheflow:moderation"]`. Use the usual
+request-intent header. Successful updates save the selection beside the server
+configuration in `acheflow-server.services.json` for the default filename.
+A standalone launch can override this file with `ACHEFLOW_SERVICES` using
+the same JSON format. Desktop launches always override it with the local
+startup selection. To keep a runtime change across such launches, update the
+startup selection too.
+
+Read `services` in `GET /api/server/info` for each ID, dependencies, state
+and diagnostic reason. Only `ready` means usable. A configured service can
+be `failed` (for example a busy RTMP port) or `blocked` by a failed dependency.
+After fixing the cause, apply the selection again. Unselected services are
+`disabled`. A zero RTMP port means there is no studio listener.
 
 ## Settings / Logs
 
@@ -91,7 +117,7 @@ never the Finder/caller working directory.
 `LocalServer::new()` runs inside a Tokio runtime. `start(config)` first checks
 `acheflow --server --version`, with a three-second deadline and bounded output;
 the version must exactly match the client's package version. It then checks the
-requested HTTP and RTMP ports, spawns the child with argument-array invocation,
+requested HTTP port and, for Live, the RTMP port, spawns the child with argument-array invocation,
 and waits for readiness. HTTP defaults to `127.0.0.1:21295`, RTMP to
 `127.0.0.1:1935`. Both ports are configurable and distinct. The process loads
 `acheflow-server.json` from its data directory, while launch arguments override
@@ -171,7 +197,7 @@ the first manager's server, but cannot stop it.
 
 `cargo test --locked -p acheflow --test owned_server` exercises
 the unified production executable for readiness, matching identity/version, saved-listener
-overrides, loopback/network binding and switching modes on restart, graceful
+overrides, loopback/network binding and switching services on restart, graceful
 stop/restart, owner drop, crash and cross-manager isolation.
 Small real executable fixtures exercise incompatible versions, startup timeout,
 large diagnostic output, canceled startup, wrong launch identity and forced

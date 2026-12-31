@@ -18,21 +18,38 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 const CONNECTION_LIMIT: usize = 16;
 const FLV_HEADER: &[u8] = b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00";
 
+#[cfg(test)]
 pub async fn serve(
     listener: TcpListener,
     runtime: RuntimeState,
     tls: Option<axum_server::tls_openssl::OpenSSLConfig>,
 ) -> Result<(), Error> {
+    let stop = runtime.shutdown.child_token();
+    serve_until(listener, runtime, tls, stop).await
+}
+
+pub(crate) async fn serve_until(
+    listener: TcpListener,
+    runtime: RuntimeState,
+    tls: Option<axum_server::tls_openssl::OpenSSLConfig>,
+    stop: CancellationToken,
+) -> Result<(), Error> {
+    let mut connections = JoinSet::new();
     let capacity = Arc::new(Semaphore::new(CONNECTION_LIMIT));
     loop {
-        let (socket, _) = tokio::select! {_=runtime.shutdown.cancelled()=>return Ok(()),result=listener.accept()=>result?};
+        let (socket, _) = tokio::select! {
+            _=stop.cancelled()=>{connections.shutdown().await;return Ok(())},
+            _=connections.join_next(),if !connections.is_empty()=>continue,
+            result=listener.accept()=>result?
+        };
         let Ok(permit) = capacity.clone().try_acquire_owned() else {
             drop(socket);
             continue;
         };
         let runtime = runtime.clone();
+        let stop = stop.child_token();
         let tls = tls.clone();
-        tokio::spawn(async move {
+        connections.spawn(async move {
             let _permit = permit;
             let _ = socket.set_nodelay(true);
             if let Some(tls) = tls {
@@ -43,24 +60,14 @@ pub async fn serve(
                     return;
                 };
                 let accepted = tokio::select! {
-                    _ = runtime.shutdown.cancelled() => return,
+                    _ = stop.cancelled() => return,
                     result = tokio::time::timeout(Duration::from_secs(5), std::pin::Pin::new(&mut stream).accept()) => result,
                 };
                 if let Ok(Ok(())) = accepted {
-                    let _ = connection(
-                        stream,
-                        Source::Studio(&runtime),
-                        runtime.shutdown.child_token(),
-                    )
-                    .await;
+                    let _ = connection(stream, Source::Studio(&runtime), stop.child_token()).await;
                 }
             } else {
-                let _ = connection(
-                    socket,
-                    Source::Studio(&runtime),
-                    runtime.shutdown.child_token(),
-                )
-                .await;
+                let _ = connection(socket, Source::Studio(&runtime), stop.child_token()).await;
             }
         });
     }

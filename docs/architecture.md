@@ -304,6 +304,22 @@ settings. Registration alone neither starts a service nor grants a right.
 The channel capabilities in the [extension contract](extension-contract.md)
 describe provider operations and retain their own checks.
 
+### Runtime service registry
+
+The server builds `services::Registry` before serving requests. Trusted hosts
+can register an installed package’s qualified service ID, dependencies and
+implementation probes and pass the registry to `serve_registered`. Registration
+does not enable the service or change any preset. The server validates the
+selection and resolves readiness in dependency order. A running provider
+reports readiness and active use independently. Guest registration through
+extension manifests remains EXT-06.
+
+[Runtime service settings](local-server.md#configuring-a-running-server)
+control studio ingest, FFmpeg discovery, relay routes and moderation.
+Client view preferences and device grants remain separate. The legacy
+infrastructure-only entry point exposes its restricted network routes
+without opening a studio store.
+
 ### Resolving a request
 
 1. Resolve the authenticated actor and target on the server. For project

@@ -97,6 +97,22 @@ impl ControlHost {
         is_live: impl Fn() -> bool + Send + Sync,
     ) -> Result<ControlSnapshot, String> {
         let _command = self.command_lock.lock().await;
+        use acheflow_media_api::server::{LIVE, MODERATION};
+        let service = match &request.action {
+            ControlAction::SetScene { .. } => Some(LIVE),
+            ControlAction::SendChat { .. }
+            | ControlAction::SendChatAs { .. }
+            | ControlAction::CreatePoll { .. }
+            | ControlAction::ClosePoll { .. }
+            | ControlAction::SetCommand { .. }
+            | ControlAction::SetInteraction { .. }
+            | ControlAction::TriggerInteraction { .. }
+            | ControlAction::TriggerInteractionOn { .. } => Some(MODERATION),
+            _ => None,
+        };
+        if service.is_some_and(|id| !self.runtime.services.ready(id)) {
+            return Err("unavailable: required service stopped".into());
+        }
         if !is_live() {
             return Err("unavailable: request expired".into());
         }

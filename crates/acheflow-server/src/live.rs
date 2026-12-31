@@ -49,7 +49,7 @@ struct InputChanges {
 }
 
 pub struct Runtime {
-    live_enabled: bool,
+    pub(crate) services: crate::services::ServicesState,
     pub visual_services: RwLock<Option<Arc<Mutex<crate::control::Services>>>>,
     pub control_revision: std::sync::atomic::AtomicU64,
     pub workspace: RwLock<Option<Workspace>>,
@@ -71,21 +71,13 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(capabilities: crate::ffmpeg::CapabilityState, rtmp_address: String) -> Arc<Self> {
-        Self::with_live_policy(capabilities, rtmp_address, true)
-    }
-
-    pub(crate) fn with_live_policy(
-        capabilities: crate::ffmpeg::CapabilityState,
-        rtmp_address: String,
-        live_enabled: bool,
-    ) -> Arc<Self> {
         let shutdown = CancellationToken::new();
         let relay_bind = rtmp_address
             .parse::<std::net::SocketAddr>()
             .map(|address| address.ip())
             .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
         Arc::new(Self {
-            live_enabled,
+            services: Default::default(),
             visual_services: RwLock::new(None),
             control_revision: std::sync::atomic::AtomicU64::new(0),
             workspace: RwLock::new(None),
@@ -104,6 +96,13 @@ impl Runtime {
             saved: Mutex::new((0, None)),
             access: Mutex::new(Weak::new()),
         })
+    }
+
+    pub(crate) async fn live_in_use(&self) -> bool {
+        self.activated.load(Ordering::Acquire)
+            || !self.formats.lock().await.is_empty()
+            || !self.inputs.lock().unwrap().is_empty()
+            || !self.source_previews.lock().unwrap().is_empty()
     }
 
     pub(crate) fn attach_access(&self, access: Weak<crate::access::Access>) {
@@ -149,6 +148,7 @@ impl Runtime {
     }
 
     async fn status_snapshot(&self, include_load: bool) -> LiveStatus {
+        let live_ready = self.services.ready(acheflow_media_api::server::LIVE);
         let running = self.formats.lock().await;
         let relay_active = self.relay.active().await;
         let workspace = self.workspace.read().unwrap();
@@ -183,8 +183,12 @@ impl Runtime {
             edit_revision: workspace.map_or(0, |workspace| workspace.edit_revision),
             workspace_id,
             project_id: workspace.map(|w| w.project_id.clone()),
-            rtmp_address: self.rtmp_address.clone(),
-            rtmp_tls: self.rtmp_tls.load(Ordering::Relaxed),
+            rtmp_address: if live_ready {
+                self.rtmp_address.clone()
+            } else {
+                String::new()
+            },
+            rtmp_tls: live_ready && self.rtmp_tls.load(Ordering::Relaxed),
             sources,
             formats,
             server_load: if include_load {

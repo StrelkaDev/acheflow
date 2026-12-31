@@ -67,7 +67,18 @@ impl Running {
             && info.http_address
                 == std::net::SocketAddr::from((self.config.listen_ip(), self.config.http_port))
             && info.rtmp_address
-                == std::net::SocketAddr::from((self.config.listen_ip(), self.config.rtmp_port))
+                == std::net::SocketAddr::from((
+                    self.config.listen_ip(),
+                    if info.services.as_ref().is_some_and(|rows| {
+                        !rows
+                            .iter()
+                            .any(|s| s.id == acheflow_media_api::server::LIVE && s.ready())
+                    }) {
+                        0
+                    } else {
+                        self.config.rtmp_port
+                    },
+                ))
     }
     fn complete(&mut self, result: Result<Status, ServerError>) {
         if let Some(reply) = self.pending.take() {

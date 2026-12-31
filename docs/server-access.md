@@ -159,7 +159,7 @@ actions the participant needs. For example, grant Moderation and Read chat
 for read-only chat. Deleting messages also requires Delete chat messages and
 the corresponding platform rights.
 
-The client offers only modes enabled by the [server](local-server.md#desktop-settings)
+The client offers only modes with [ready services](local-server.md#configuring-a-running-server)
 for which the device has both a mode grant and a usable section. With one
 available mode the client selects it automatically. If none are available,
 Network and Settings remain accessible. Mode grants control navigation.

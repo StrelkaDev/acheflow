@@ -218,6 +218,14 @@ impl Manager {
             })
             .collect()
     }
+    pub(crate) async fn hold_idle(&self) -> Option<impl Drop + '_> {
+        let running = self.running.lock().await;
+        running
+            .values()
+            .all(|task| task.join.is_finished())
+            .then_some(running)
+    }
+
     pub async fn active(&self) -> bool {
         self.running
             .lock()
@@ -304,6 +312,13 @@ impl Manager {
             })
             .collect();
         let mut running = self.running.lock().await;
+        if !host
+            .runtime
+            .services
+            .ready(acheflow_media_api::server::MODERATION)
+        {
+            return;
+        }
         let remove: Vec<_> = running
             .iter()
             .filter(|(id, r)| desired.get(*id) != Some(&r.spec) || r.join.is_finished())

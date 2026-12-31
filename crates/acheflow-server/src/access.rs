@@ -583,6 +583,19 @@ async fn authorize(
         if membership && !server_membership::compatible(request.headers()) {
             return Err(server_membership::incompatible());
         }
+        let _lease = if path.starts_with("/api/server-membership/chat-") {
+            Some(
+                access
+                    .host
+                    .runtime
+                    .services
+                    .enter(acheflow_media_api::server::MODERATION)
+                    .await
+                    .ok_or(Error(403, "Moderation unavailable."))?,
+            )
+        } else {
+            None
+        };
         let mut response = next.run(request).await;
         if membership {
             response.headers_mut().insert(
@@ -778,9 +791,12 @@ async fn authorize(
         (&Method::DELETE, path) if path.starts_with("/api/access/devices/") => {
             true // Registry enforces ownership or administrative authority.
         }
-        (&Method::GET | &Method::PUT, "/api/server/settings" | "/api/server/settings/egress") => {
-            principal.allows(P::ServerConfigure)
-        }
+        (
+            &Method::GET | &Method::PUT,
+            "/api/server/settings"
+            | "/api/server/settings/egress"
+            | "/api/server/settings/services",
+        ) => principal.allows(P::ServerConfigure),
         (&Method::GET, "/api/server/logs") => principal.allows(P::ServerLogsRead),
         (&Method::GET, "/api/media/capabilities") => principal.any(&[
             P::StudioView,
@@ -875,6 +891,18 @@ async fn authorize(
     if !allowed {
         return Err(denied());
     }
+    let _service_lease = if let Some(id) = crate::services::ServicesState::required(&path) {
+        Some(access.host.runtime.services.enter(id).await.ok_or(Error(
+            403,
+            if id == acheflow_media_api::server::LIVE {
+                "Live broadcasting is disabled on this server."
+            } else {
+                "Required service unavailable."
+            },
+        ))?)
+    } else {
+        None
+    };
     if path.starts_with("/api/live/monitor/") {
         let slot = access
             .monitor_slots
