@@ -124,3 +124,165 @@ Adding a provider must not require editing production server/shared UI code.
 
 Product direction and unfinished capabilities are tracked in one
 [roadmap](roadmap.md), rather than implementation-session transcripts.
+
+## Project identities and ownership
+
+Target contract for [Project architecture / ARCH-01](roadmap.md#1-architecture-and-contracts).
+The current Workspace and network records above do not yet implement this model.
+These are logical keys and constraints. Storage formats and authorization
+precedence belong to later contracts.
+
+### Keys and relationships
+
+A Server is the authority for its own records. It creates a globally unique
+opaque ServerId at initial setup and issues opaque, typed IDs within that
+server. Persist all IDs across restarts and renames. Never reuse retired IDs.
+Every reference below includes the same ServerId, even when implicit in a
+local lookup. Reject unknown, wrong-kind or foreign references.
+
+| Entity | Identity | Required relationships |
+| --- | --- | --- |
+| Server | ServerId | Exactly one active owner User on this server. Has one or more users and zero or more projects. |
+| User | (ServerId, UserId) | One account on one server. Can own multiple projects, have zero or more devices and join zero or more projects. |
+| Device | (ServerId, DeviceId) | One independently named registration bound permanently to one User. |
+| Project | (ServerId, ProjectId) | One authoritative server, one type reference, one data schema version and exactly one owner User with active Membership in this project. |
+| Membership | (ServerId, MembershipId) | One immutable pair of Project and User. At most one active membership per pair on a server. |
+
+Names may repeat. Changing an endpoint, capability profile, project title,
+role template or extension version leaves these keys intact. A workspace
+file, session, invitation, hardware identifier or external provider account
+cannot establish identity. The same installation can pair separately with
+different accounts or servers. Each pairing has its own DeviceId.
+
+Linked servers retain the originating keys on replicas. Resolve accounts
+through an explicit verified link between qualified User keys (DIST-01).
+Matching names or local IDs confer no relationship. A replica references
+the original project and its memberships. An independent copy gets new keys.
+
+### Creation and access
+
+1. Bootstrap the server and its first owner together. Local Studio uses a
+   persistent local authority, initial user and paired device without an
+   external server. Reopening uses those records. Connecting to a remote
+   server requires its own account and pairing.
+2. An authorized creator selects a project type and an active local user
+   as owner. Commit the project and owner's membership together. Built-in
+   and extension types use the same relationships. Missing dependencies
+   can block opening a project while its identity, data and members survive.
+3. Bind a paired session to its authenticated server, device and user.
+   Resolve the user from the active registration on every protected
+   operation. Reject a conflicting caller-supplied identity. Server grants
+   and role assignments belong to the User. Project grants and roles belong
+   to that user through the active Membership for the requested project.
+   Device restrictions can only narrow access. Local execution consent
+   remains independent.
+4. Require active membership for project work, including through extension
+   APIs. Server administration alone creates no membership. A client view
+   cannot authorize an operation. Recheck affected sessions and subscriptions
+   when a binding, grant or restriction changes.
+
+### Ownership and lifecycle
+
+Ownership is a protected reference. Editing or assigning an Owner role
+template cannot transfer ownership. Server and project owners may differ.
+Only the current owner can initiate transfer of that ownership, subject to
+authorization and delegation limits. Validate the successor and replace the
+reference atomically against the current owner. A project successor must
+already be an active member. Transfer leaves ordinary role assignments
+unchanged. Reject concurrent transfers based on a superseded owner.
+
+- Reject removal or suspension of an owner until all affected ownerships
+  have transferred. Likewise reject ending the current project owner's
+  membership. Revoking a device leaves the owner's account intact.
+- Revocation ends access for that device alone. Pairing again creates a
+  fresh registration. Ending membership invalidates its assignments only.
+  Rejoining creates a fresh MembershipId without earlier grants. Stale
+  sessions or replicated updates cannot reactivate retired keys.
+- Removing a user invalidates all their registrations and memberships.
+  Explicit project deletion ends its memberships and leaves users, devices
+  and other projects intact. Copying creates a new project with a new owner
+  membership only. Never import access bindings from the source.
+- On incompatible data, stop before writing and explain how to choose an
+  empty location, bootstrap the owner, pair devices and recreate settings,
+  projects and memberships manually. Never migrate, erase or overwrite the
+  old data automatically.
+
+### Worked identity checks
+
+On a local server Alice owns Live and Bob owns an extension-defined
+test project. Alice joins the test project as Viewer. Bob pairs a laptop
+and a phone and joins Live as Director.
+
+| Change or request | Expected outcome |
+| --- | --- |
+| Bob directs Live from a phone restricted to viewing | Denied. His laptop retains the Director assignment through the same membership. |
+| Alice edits the test project using server ownership alone | Denied. Her Viewer membership supplies no edit grant. |
+| Bob leaves Live and rejoins as Viewer | The old Director membership stays invalid. His test project ownership survives. |
+| Bob tries to leave his test project | Blocked until he transfers ownership to an active member such as Alice. |
+| The test extension disappears and returns | The same project and memberships remain available for reopening once requirements are met. |
+| A second server presents the same local UserId as Alice | No membership resolves without a verified account link. |
+
+## Server capabilities, project types, permissions and client views
+
+Target contract for [Project architecture / ARCH-02](roadmap.md#1-architecture-and-contracts).
+Today `ClientMode::permission()` maps a mode to a permission. In the target
+model the server evaluates operations independently of how the client
+presents them. The [identity rules](#project-identities-and-ownership) apply
+to built-in and extension contributions alike.
+
+| Concept | Question | Definition and runtime facts |
+| --- | --- | --- |
+| Server capability | Can this server provide a service now? | A service definition declares requirements. Each server reports configuration, current readiness and reasons for unavailability. |
+| Project type | What work and data does this project support? | A type describes its schema, supported operations and mandatory and optional service requirements. Many projects can share one type with independent data and members. |
+| Permission | May this actor perform this operation here? | A definition identifies a server or project scope. The server resolves effective access for the current user, device and target in that scope. New permissions start ungranted. |
+| Client view | Which functions can this client present together? | A view declares its context, compatible types when applicable, required services, entry permissions and available actions. Each action can require additional checks. |
+
+Use separate typed references for all four concepts. Matching display names
+carry no implied relationship. A server profile only preselects service
+settings. Registration alone neither starts a service nor grants a right.
+The channel capabilities in the [extension contract](extension-contract.md)
+describe provider operations and retain their own checks.
+
+### Resolving a request
+
+1. Resolve the authenticated actor and target on the server. For project
+   work require active membership and resolve the stored type. Server-only
+   operations such as configuring services need no selected project.
+2. Resolve the operation from an active built-in or extension definition.
+   It declares the applicable scope, supported targets, required services
+   and permissions. Reject unknown operations and unresolved requirements.
+   A caller cannot supply a weaker set of checks.
+3. Require all applicable permissions, including device restrictions and
+   any independent channel, platform or local consent checks. Check service
+   readiness where the work executes. A configured but stopped service
+   cannot satisfy a requirement. Recheck at execution and on changes to
+   ongoing access. Apply the same rules to reads, commands, subscriptions
+   and public APIs, including requests with no client view.
+4. A missing mandatory service blocks running the project. Preserve the
+   project and allow separately authorized inspection of its requirements.
+   A missing optional service blocks only functions that depend on it.
+   Report missing requirements only to actors allowed to inspect them.
+
+### Selecting views
+
+The client filters active view contributions by context, supported type,
+available services and effective entry permissions. Filter each action
+again using its own requirements. A permitted read-only view can remain
+open without write controls. Revalidate a saved preference on open and
+refresh on service, extension or access changes. Close invalid views and
+subscriptions. If no view qualifies, show an explanation within the user's
+access and allow a different selection. Never infer a grant from a visible
+control or require a view to exist for an authorized API call.
+
+### Contract examples
+
+The names below illustrate relationships without fixing registry identifiers.
+
+| Situation | Expected result |
+| --- | --- |
+| One server runs composition, relay and moderation | Live and Relay projects can coexist. Each can offer the same Moderation view when compatible. Switching views leaves project type and services unchanged. |
+| A moderator can read chat but cannot publish | Chat opens on a compatible project. A direct publish request fails even when the publishing service is ready. |
+| A linked node runs only moderation for a Live project running elsewhere | The node checks membership, chat rights and its moderation service. It needs no local compositor. The production node still checks Live requirements. |
+| Optional moderation stops during Relay operation | Moderation subscriptions close. Relay continues if its own requirements hold. Restoring moderation adds no grants. |
+| An extension registers a review project type using existing services, a review view and a project approval permission | The type needs no new server mode. A reviewer with read access can inspect items. Approval remains denied until granted and is checked again by the API. |
+| Another extension adds a second review view | Both views can use the same authorized operations. Removing one leaves the type, other view and assignments intact. |

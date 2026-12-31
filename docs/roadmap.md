@@ -7,7 +7,7 @@ and update the owning guide before closing a task.
 
 ## Project architecture, access control and extension ecosystem
 
-This track covers 116 open tasks. A server advertises what it can run. A
+This track covers 114 open tasks. A server advertises what it can run. A
 project type defines the work and its requirements. Users have memberships
 and permissions. Devices can narrow access. Clients build views from those
 constraints and the active extensions.
@@ -48,8 +48,8 @@ the contracts. Refer to tasks with the track and ID in cross-project reports
 
 ### 1. Architecture and contracts
 
-- [ ] **ARCH-01** Define Server, User, Device, Project and Membership identities, ownership and relationships.
-- [ ] **ARCH-02** Separate server capabilities, project types, permissions and client views.
+- [x] **ARCH-01** Define [Server, User, Device, Project and Membership identities, ownership and relationships](architecture.md#project-identities-and-ownership).
+- [x] **ARCH-02** Separate [server capabilities, project types, permissions and client views](architecture.md#server-capabilities-project-types-permissions-and-client-views). See [ADR-005](decisions/005-project-access.md).
 - [ ] **ARCH-03** Define namespaces and collision rules for built-in and third-party identifiers.
 - [ ] **ARCH-04** Assign settings to server, project, user or local device storage.
 - [ ] **ARCH-05** Specify effective permissions, scope, precedence and revocation.
