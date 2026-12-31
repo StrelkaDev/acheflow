@@ -175,6 +175,10 @@ parts format and operation schemas have independent lifecycles.
 
 ### Registering workspace entries
 
+The [common contribution contract](architecture.md#common-contribution-registration)
+defines the target registry for built-ins and extensions. Its example batches
+are design examples. Current v2 manifests use the declarations below.
+
 | Surface | Declaration | Host behavior |
 | --- | --- | --- |
 | Capture, mixer and visual sources | Built-in `acheflow:<kind>` or server logic `source_types` with local ID, name and public settings | Resolve schema 1, validate settings and bind by exact package and type. The guest receives matching sources and returns bounded visual documents. |

@@ -7,7 +7,7 @@ and update the owning guide before closing a task.
 
 ## Project architecture, access control and extension ecosystem
 
-This track covers 111 open tasks. A server advertises what it can run. A
+This track covers 110 open tasks. A server advertises what it can run. A
 project type defines the work and its requirements. Users have memberships
 and permissions. Devices can narrow access. Clients build views from those
 constraints and the active extensions.
@@ -53,7 +53,7 @@ the contracts. Refer to tasks with the track and ID in cross-project reports
 - [x] **ARCH-03** Define [namespaces and collision rules for built-in and third-party identifiers](architecture.md#identifier-namespaces-and-collisions).
 - [x] **ARCH-04** Assign [settings to server, project, user or local device storage](architecture.md#settings-ownership-and-storage).
 - [x] **ARCH-05** Specify [effective permissions, scope, precedence and revocation](architecture.md#effective-permissions-and-revocation).
-- [ ] **ARCH-06** Define a common registration contract for built-in and extension contributions.
+- [x] **ARCH-06** Define a [common registration contract for built-in and extension contributions](architecture.md#common-contribution-registration).
 - [ ] **ARCH-07** Model component dependencies, providers and execution contexts for stage 5.
 - [ ] **ARCH-08** Version protocols, APIs, extension contracts and data schemas independently of package releases.
 - [ ] **ARCH-09** Specify component lifecycle and behavior when a dependency becomes unavailable.

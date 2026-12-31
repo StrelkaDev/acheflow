@@ -536,3 +536,112 @@ inaccessible resources.
 | A manager lacking publish adds it to an assigned role | Reject the whole edit even if the recipient currently uses a restricted device. |
 | Bob loses his last chat read grant while subscribed | Stop the feed and discard undelivered messages. A later retry must pass a fresh check. |
 | A linked node loses contact while holding a queued publish command | Withhold dispatch. If membership ended during the outage, discard the command even after rejoining. |
+
+## Common contribution registration
+
+Target contract for [Project architecture / ARCH-06](roadmap.md#1-architecture-and-contracts).
+Built-in descriptors and extension manifest declarations enter the same
+validation and lookup path. The examples below describe logical records.
+They are outside the current [v2 entry format](extension-contract.md#registering-workspace-entries).
+
+### Registration inputs
+
+The host supplies the owner binding, package or built-in release, declaring
+part, execution context and activation generation. A guest cannot choose
+these trusted values. Submit a batch of definitions and bindings for that
+owner. A definition has four required fields.
+
+| Field | Contract |
+| --- | --- |
+| `id` | Stable [qualified name](#identifier-namespaces-and-collisions) owned by the submitter. |
+| `kind` | Host-supported descriptor family. Selects validation and the permitted operations on this definition. |
+| `schema_version` | Positive, supported descriptor schema version for that family. |
+| `spec` | Kind-specific public data. Each reference carries an expected kind, either explicitly or through its field schema. |
+
+A display label or translation key is optional. Fall back to the qualified
+name. Keep secrets, live handles, user assignments and readiness out of
+definitions. The following table describes the minimum information a family
+must convey, allowing empty lists where no such requirement applies.
+
+| Family | Information |
+| --- | --- |
+| Project type | Data schema version, required and optional capabilities, settings and supported operations. |
+| Capability and implementation | Define the service contract once. Each implementation references it and identifies its own provider and requirements. |
+| Permission and role template | A permission declares one scope. A template lists same-scope permission references and creates no assignments. |
+| Setting | Owner scope, value schema, validation and default policy under [settings ownership](#settings-ownership-and-storage). |
+| View, tab or panel | Attachment context, compatible targets, entry permissions, required capabilities and client renderer binding. |
+| Operation or action | Target and scope, input and result schemas, required permissions and capabilities, execution binding. |
+| Public API | Independent service version and references to mediated operations. Exposing a method adds no authority. |
+
+Bindings associate an implementation with an owner-local handler or renderer
+in the correct part. Resolve them against host-known built-ins or the
+declaring guest's supported interface. Never accept arbitrary host function
+names. Adding an instance of a supported family requires only data and the
+owner's implementation. A new family requires explicit host support.
+
+### Publication and consumption
+
+1. Stage the complete batch privately. Validate supported schemas, ownership,
+   binding compatibility and collisions before resolving references so
+   declaration order is irrelevant. Resolve against the candidate snapshot,
+   including declared dependencies. Apply the [collision rules](#collision-handling)
+   to optional and required references. Reject invalid batches without
+   exposing partial changes. Return the failing ID, field and reason.
+2. Publish validated catalog metadata atomically with a registry revision.
+   Distinguish discoverable definitions from active bindings. Installation
+   alone cannot start publishing events, assign roles or authorize calls.
+   Only enabled live instances can publish effects.
+3. Consumers list by kind and context or resolve an exact ID and expected
+   kind in one snapshot. Return the revision, authorized public descriptors
+   and availability reasons. On revision change refresh dependent selections.
+   An unavailable definition can explain saved data without becoming callable.
+4. Dispatch by resolved identity and current binding generation. Reject
+   stale invocations and late effects after withdrawal or replacement.
+   Enforce [effective permissions](#effective-permissions-and-revocation)
+   at execution. A custom permission may gate the owner's operation but
+   cannot replace a core or platform check on a requested effect. Treat
+   v2 entry toggles as configuration only for this purpose.
+5. Withdraw only the departing owner's bindings and contributions. Recheck
+   dependents and preserve dormant data and assignments. Consumers must
+   never retain a callable endpoint from an earlier snapshot.
+
+### Example registration batches
+
+Each array represents one owner. These illustrative project types have
+no settings or operations of their own. The Live fragment assumes an
+existing core composition capability. The review package declares no
+media dependency.
+
+```json
+[
+  {"id":"acheflow:live","kind":"project_type","schema_version":1,
+   "spec":{"data_schema_version":1,"required":["acheflow:composition"],"optional":[],"settings":[],"operations":[]}}
+]
+```
+
+```json
+[
+  {"id":"review:board","kind":"project_type","schema_version":1,
+   "spec":{"data_schema_version":1,"required":[],"optional":[],"settings":[],"operations":[]}},
+  {"id":"review:inspect","kind":"permission","schema_version":1,
+   "spec":{"scope":"project"}}
+]
+```
+
+A separate package declares a required dependency on `review` and supplies
+a client renderer named `queue`. Its view references the existing project
+type and permission. It never writes to the other package's descriptor.
+
+```json
+[
+  {"id":"notes:queue","kind":"view","schema_version":1,
+   "spec":{"context":"project","targets":["review:board"],"permissions":["review:inspect"],"required":[],"renderer":"queue"}}
+]
+```
+
+Both types appear through the same project type query without adding a
+type or permission enum variant. The permission appears in the project
+role editor initially ungranted. A member needs that permission to enter
+the view. Removing `notes` leaves the board and permission intact. Removing
+`review` first makes the dependent view unavailable. Substituting
+`review:inspect` as a view target fails validation even though the ID exists.
