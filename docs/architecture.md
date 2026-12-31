@@ -645,3 +645,108 @@ role editor initially ungranted. A member needs that permission to enter
 the view. Removing `notes` leaves the board and permission intact. Removing
 `review` first makes the dependent view unavailable. Substituting
 `review:inspect` as a view target fails validation even though the ID exists.
+
+## Component dependencies and execution contexts
+
+Target model for [Project architecture / ARCH-07](roadmap.md#5-extension-dependencies).
+Stage 5 implements resolution. The [registration contract](#common-contribution-registration)
+describes which definitions exist. A dependency graph answers which
+implementations can run together for a particular request to activate them.
+
+### Nodes and contexts
+
+A component is an independently activatable built-in or package part,
+including a service or library with no view. A graph node identifies the
+owner, component, selected release, execution side, host and activation
+scope. Multiple contributions can share a node. One package's client and
+server parts occupy separate nodes even on one computer.
+
+| Context dimension | Resolution rule |
+| --- | --- |
+| Host and side | Use the selected server authority or the specific client registration. Local Studio retains both boundaries. Never substitute another side because its package is installed. |
+| Scope | A host-wide component can serve several projects if its contract allows sharing. A project instance requires the exact qualified ProjectId. A host-wide consumer cannot bind implicitly to one project's private provider. |
+| Personal binding | Include the user and device for personal execution. Keep accounts, secrets and consent on that device. Never borrow another user's instance. |
+| Route | Default to the same host and side. Crossing to a server or linked node requires an explicit supported service route and a verified target in the project context. Libraries execute on the consuming side. |
+
+Separate the stable provider selection from the live binding. At dispatch
+resolve the current host, instance, generation and operation from trusted
+discovery. Reject expired or superseded bindings. Host-mediated calls validate
+the declared interface, bound inputs and outputs, isolate guest memory and
+enforce [current authority](#effective-permissions-and-revocation) at the
+executor. A dependency neither delegates the provider's privileges nor
+makes private guest functions callable.
+
+### Dependency declarations
+
+Each edge points from consumer to provider. Declare the consuming component
+or feature, target, required or optional status, version constraints and
+execution context. A conflict excludes a combination in the stated context
+and creates no startup edge.
+
+| Target | Match |
+| --- | --- |
+| Named package part | Exact owner and part with a release satisfying the declared SemVer range. A different package cannot substitute. |
+| Capability | A registered implementation of the exact capability with a compatible contract. Several owners can implement it. |
+| Public service API | Exact exported interface with a compatible API version. Check any package constraint separately. |
+
+A provider advertises its implementation ID, supplied contracts and versions,
+execution contexts and own dependencies. A package version alone cannot
+prove API compatibility. Unknown versions cannot satisfy version bounds.
+A reference to catalog metadata alone creates no execution dependency.
+Declare the runtime edge when a consumer needs a live service.
+
+### Resolving a project
+
+1. Start from the requested components and project requirements. Expand
+   required dependencies transitively against one catalog snapshot.
+   Intersect constraints on each shared selection, including those from
+   already active projects sharing that instance. Different contexts may
+   resolve independently only where the host supports isolation.
+2. Filter by identity, execution context, route and all applicable versions.
+   Check conflicts in both directions. Consider alternative providers when
+   a candidate's own dependencies are unsatisfied. Reject cyclic activation
+   paths, including self-dependencies. A valid plan must satisfy the entire
+   required graph.
+3. Honor an explicit provider selection. Preserve a valid recorded selection
+   on reopen. For a new unbound requirement choose the sole viable provider.
+   If several remain, request a selection and show their differences.
+   Never silently replace a recorded provider. Resolve optional branches
+   after required ones. Drop a failing or ambiguous optional branch and
+   explain which feature is unavailable without changing required bindings.
+4. Save the selected provider IDs, exact releases, interface versions,
+   contexts and edges per project. Keep device-private selections in the
+   corresponding local partition. Revalidate on reopen and on catalog
+   changes. Never persist runtime generations as proof of availability.
+5. Preflight changes against affected projects before publication. Report
+   the dependency path, requested and available versions, context, reason
+   and affected consumers. Allow an incomplete installation to stay inactive.
+   Reject an incompatible update before disturbing the working graph.
+   Warn before disabling or removing a provider in use.
+6. Start providers before consumers and require readiness before dispatch.
+   Stop affected consumers before providers. Keep shared providers running
+   for remaining consumers. A compatible installed provider may still fail
+   readiness. Lifecycle transitions are specified separately in ARCH-09.
+
+### Worked provider selection
+
+In one project, a client review panel calls a server service through an
+explicit route. The service needs a local indexing capability. The ranges
+below use inclusive lower bounds and exclusive upper bounds.
+
+| Consumer | Target | Context | Constraint |
+| --- | --- | --- | --- |
+| Panel | Required review API | Project server | API ≥ 2.0.0 and < 3.0.0 |
+| Review service | Required index capability | Same server and project | Contract ≥ 1.0.0 and < 2.0.0 |
+| Review service | Optional spelling library | Same server and project | Package ≥ 4.0.0 and < 5.0.0 |
+
+A review service at package 5.0.0 exporting API 2.1.0 qualifies. Of two
+server indexes exporting 1.2.0 and 2.0.0, only the first qualifies. A client
+index at 1.3.0 cannot substitute. Start the first index, then the service,
+then the panel. Missing spelling support affects only spelling.
+
+If the first index now requires the review service, report the cycle
+through the service and index. A compatible independent index can satisfy
+a fresh selection. For a saved selection show that alternative for explicit
+rebinding. An update exporting only API 3.0.0 fails preflight for the
+existing panel. Even with the original graph ready, a user without the
+project permission cannot query the service.
