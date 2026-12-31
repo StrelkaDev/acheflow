@@ -256,6 +256,7 @@ impl Access {
                 )),
             )
             .route("/api/extensions/packages/install", post(packages::install))
+            .route("/api/extensions/packages/remove", post(packages::remove))
             .route("/api/extensions/packages/allow", post(packages::allow))
             .route(
                 "/api/access/personal-send/{workspace}/{provider}/{channel}",
@@ -681,7 +682,7 @@ async fn authorize(
             principal.any(&[P::ExtensionsUpload, P::ExtensionsInstall, P::ExtensionsRun])
         }
         (&Method::POST, "/api/extensions/packages/stage") => principal.allows(P::ExtensionsUpload),
-        (&Method::POST, "/api/extensions/packages/install") => {
+        (&Method::POST, "/api/extensions/packages/install" | "/api/extensions/packages/remove") => {
             principal.allows(P::ExtensionsInstall)
         }
         (&Method::POST, "/api/extensions/packages/allow") => principal.allows(P::ExtensionsRun),

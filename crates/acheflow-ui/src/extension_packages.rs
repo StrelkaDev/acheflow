@@ -71,6 +71,9 @@ pub(crate) fn Packages(server: bool) -> Element {
                     p{{tr("Capabilities: ")} {package.capabilities.join(", ")}}
                     p{{tr("Actions: ")} {package.supported_actions.join(", ")}}
                     p{{tr("Network access: ")} {package.services.join(", ")}}
+                    for (feature,requirement) in &package.dependencies.requires {
+                        p{class:"form-help","{feature} · "{requirement.target.to_string()} if requirement.optional {" (optional)"}}
+                    }
                     if package.requires_authorization {p{class:"form-help",{tr("This part declares account authorization. Installing it does not connect an account.")}}}
                     if package.replaces.is_some(){p{class:"form-help",{tr("This replaces an installed package and retires its running instance.")}}}
                     label{class:"toggle-field",input{r#type:"checkbox",checked:trusted(),onchange:move|event|trusted.set(event.checked())}span{if server{{tr("I trust this code and the declared access on this server.")}}else{{tr("I trust this code and the declared access on this device.")}}}}
@@ -85,6 +88,15 @@ pub(crate) fn Packages(server: bool) -> Element {
                 }
             }
             for package in installed(){div{class:"package-installed",strong{"{package.name}"}p{class:"form-help","{package.id} · "{package.version.as_deref().unwrap_or_else(|| tr("Unversioned"))}" · {package.digest}"}
+                for (feature,requirement) in &package.dependencies.requires {
+                    p{class:"form-help","{feature} · "{requirement.target.to_string()} if requirement.optional {" (optional)"}}
+                }
+                for (name,export) in &package.dependencies.exports {
+                    p{class:"form-help","{name} API {export.version}"}
+                }
+                for consumer in installed().iter().filter(|c|c.dependencies.requires.values().any(|r|r.target.package.as_ref()==Some(&package.id)||r.target.capability.as_ref().is_some_and(|k|package.dependencies.exports.contains_key(k)))) {
+                    p{class:"form-help",{tr("Potential dependent")} " · {consumer.id}"}
+                }
                 if package.execution_allowed {p{class:"form-help",{tr("Execution allowed; workspace controls and grants still apply.")}}}
                 else {PackageAction{id:format!("package-allow-{server}-{}",package.id),label:"Allow execution".to_owned(),disabled:busy()||!can_run,onclick:move|_|{
                     if busy(){return;}let target=owner_now(client);let package=package.clone();busy.set(true);error.set(String::new());

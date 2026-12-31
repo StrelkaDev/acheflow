@@ -197,3 +197,37 @@ fn lost_authority_after_validation_cannot_persist_a_staged_package() {
         0
     );
 }
+#[test]
+fn dependency_install_incomplete_then_preflight_update_and_removal() {
+    let temp = Temporary::new();
+    let store = Store::open(temp.0.clone(), ExecutionHost::Client).unwrap();
+    let install = |id: &str, version: &str, contract: serde_json::Value| {
+        let mut m = manifest();
+        m["id"] = json!(id);
+        m["version"] = json!(version);
+        m["parts"]["client"]["dependencies"] = contract;
+        let review = store.stage(&fixture(m), 0)?;
+        let prepared = store.prepare(&review.digest, review.replaces.as_deref())?;
+        store.commit(&prepared)?;
+        Ok::<_, String>(review.digest)
+    };
+    let consumer = install(
+        "consumer",
+        "1.0.0",
+        json!({"requires":{"lib":{"target":{"package":"library","release":"^2"}}}}),
+    )
+    .unwrap();
+    assert!(!store.execution_allowed("consumer"));
+    let library = install("library", "2.1.0", json!({})).unwrap();
+    assert!(install("library", "3.0.0", json!({})).is_err());
+    assert!(
+        store
+            .remove("library", &library)
+            .unwrap_err()
+            .contains("consumer")
+    );
+    store.remove("consumer", &consumer).unwrap();
+    store.remove("library", &library).unwrap();
+    assert!(store.installed().unwrap().is_empty());
+    assert!(temp.0.join("versions").join(library).exists());
+}

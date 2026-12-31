@@ -13,7 +13,7 @@ never implicitly transfers credentials.
 ## Target project contributions
 
 These design rules extend the [target architecture](architecture.md#project-contracts-in-practice).
-They introduce no new v2 manifest fields. Use [workspace entries](#registering-workspace-entries)
+See [runtime dependencies](#runtime-dependencies) for implemented part fields. Use [workspace entries](#registering-workspace-entries)
 for current packages.
 
 1. Declare each type, permission, service and view once under the
@@ -41,6 +41,75 @@ for current packages.
 See the [denied publish request](architecture.md#denied-live-request) and
 [missing index example](architecture.md#missing-review-dependency) for the
 resulting behavior.
+
+## Runtime dependencies
+
+Declare `dependencies` on each selected part, or at the root of a single-module
+manifest. A package that declares dependencies or exports needs a SemVer
+`version`. The client and server resolve their own catalogs independently.
+The following fragment belongs to a consumer with the `service_call` effect.
+
+```json
+{
+  "dependencies": {
+    "requires": {
+      "lookup": {
+        "target": {
+          "package": "example-index",
+          "release": ">=1.2.0, <2",
+          "capability": "example.lookup",
+          "api": "^3"
+        }
+      },
+      "preview": {
+        "optional": true,
+        "target": {"capability": "example.preview", "api": "^1"}
+      }
+    },
+    "conflicts": [{"package": "example-legacy", "release": "<2"}]
+  }
+}
+```
+
+Omit `package` to accept another implementation. Omit both `capability`
+and `api` for a named startup dependency without a callable interface.
+The host uses Rust SemVer requirements. An ambiguous required feature needs
+a selection. Set the package explicitly or supply the feature binding in
+the project's extension settings. A binding records `provider`, `release`,
+`capability`, `api` and `host`. Reopening checks exact versions. To change
+a recorded choice, review and replace that binding with the project settings.
+Optional failures leave the feature out of the guest's `dependencies` map.
+
+An example headless provider declares the following fields.
+
+```json
+{
+  "capabilities": ["service_reply"],
+  "dependencies": {
+    "exports": {
+      "example.lookup": {"version": "3.1.0", "callers": ["example-consumer"]}
+    }
+  }
+}
+```
+
+A consumer emits `{"type":"service_call","feature":"lookup","value":"key"}`.
+The host selects the interface from the binding, checks the caller list and
+invokes a fresh provider instance with a `service` input carrying `caller`,
+`capability`, `version` and `value`. Return one `service_reply` with a
+`value`. The consumer receives `service_result` with the feature and value.
+Each value is limited to 64 KiB of JSON. The service instance receives no
+account, settings, storage, network access or device permits. Only the reply
+effect is available. These calls are stateless and local to the execution host.
+
+Install packages before enabling them. Execution consent remains separate.
+Start required providers first when enabling individual parts. Applying a
+project orders enabled logic parts automatically. Stop dependents before
+replacing or removing their provider. The server accepts a reviewed digest
+at `POST /api/extensions/packages/remove` with installation permission.
+Removal unselects the installed version and preserves project settings and
+account data. Client libraries use the local enabled catalog and run within
+the lifetime of the consuming native provider.
 
 ## Ownership
 

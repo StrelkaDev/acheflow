@@ -51,11 +51,13 @@ pub(crate) async fn set_extension(
     if let Some(config) = config {
         configure_public_settings(host, id, config)?;
     }
-    extension_host::set_enabled_with_commit(host.clone(), owner, id, enabled, || {
+    crate::dependencies::impact(host, id, None)?;
+    extension_host::set_enabled_with_commit(host.clone(), owner, id, enabled, |links| {
         update_settings(host, owner, id, |settings| {
             if let Some(config) = config {
                 settings.config = config.clone();
             }
+            settings.dependencies.extend(links);
             settings.enabled = enabled;
         })
     })
@@ -106,7 +108,7 @@ pub(crate) fn validate_public_settings(
     }
     Ok(())
 }
-async fn reconcile(host: &Arc<ControlHost>) {
+pub(crate) async fn reconcile(host: &Arc<ControlHost>) {
     host.providers.reconcile(host).await;
     let workspace = host.runtime.workspace.read().unwrap().clone();
     let owner = workspace.as_ref().map(|w| w.id.as_str());
@@ -128,12 +130,37 @@ async fn reconcile(host: &Arc<ControlHost>) {
     let Some(workspace) = workspace else {
         return;
     };
-    for status in snapshot.extensions {
+    let mut statuses = snapshot.extensions;
+    let order = crate::dependencies::order(host, &workspace);
+    statuses.sort_by_key(|s| {
+        order
+            .iter()
+            .position(|k| k == &s.id)
+            .map(|i| i + 1)
+            .unwrap_or(0)
+    });
+    for status in statuses {
         let enabled = workspace
             .extensions
             .get(&status.id)
             .is_some_and(|e| e.enabled);
-        if enabled == (status.state != "stopped") {
+        if (enabled
+            && status.state == "running"
+            && host.guests.lock().await.get(&status.id).is_some_and(|r| {
+                r.current(host, &workspace.id, &status.id)
+                    && r.project == workspace.project_id
+                    && workspace.extensions.get(&status.id).is_some_and(|s| {
+                        s.dependencies.iter().all(|(feature, b)| {
+                            !workspace
+                                .extensions
+                                .get(&b.provider)
+                                .is_some_and(|p| p.enabled)
+                                || r.links.get(feature) == Some(b)
+                        })
+                    })
+            }))
+            || (!enabled && status.state == "stopped")
+        {
             continue;
         }
         if let Err(error) =
@@ -146,15 +173,17 @@ async fn reconcile(host: &Arc<ControlHost>) {
 
 pub async fn configure(
     State(host): State<Arc<ControlHost>>,
-    workspace: Json<Workspace>,
+    mut workspace: Json<Workspace>,
 ) -> live::ApiResult {
     let _command = host.command_lock.lock().await;
-    validate_public_settings(&host, &workspace).map_err(|error| {
-        (
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            Json(acheflow_media_api::live::ApiError { error }),
-        )
-    })?;
+    validate_public_settings(&host, &workspace)
+        .and_then(|_| crate::dependencies::pin(&host, &mut workspace))
+        .map_err(|error| {
+            (
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                Json(acheflow_media_api::live::ApiError { error }),
+            )
+        })?;
     let result = live::configure(State(host.runtime.clone()), workspace).await;
     if result.is_ok() {
         reconcile(&host).await;
@@ -163,15 +192,17 @@ pub async fn configure(
 }
 pub async fn start(
     State(host): State<Arc<ControlHost>>,
-    request: Json<StartRequest>,
+    mut request: Json<StartRequest>,
 ) -> live::ApiResult {
     let _command = host.command_lock.lock().await;
-    validate_public_settings(&host, &request.workspace).map_err(|error| {
-        (
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            Json(acheflow_media_api::live::ApiError { error }),
-        )
-    })?;
+    validate_public_settings(&host, &request.workspace)
+        .and_then(|_| crate::dependencies::pin(&host, &mut request.workspace))
+        .map_err(|error| {
+            (
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                Json(acheflow_media_api::live::ApiError { error }),
+            )
+        })?;
     let result = live::start(State(host.runtime.clone()), request).await;
     // A compositor failure can occur after applying the workspace. A policy
     // denial always precedes application and must not touch running providers.
@@ -493,6 +524,7 @@ mod client_setting_boundary_tests {
             "client-only".into(),
             acheflow_media_api::workspace::ExtensionSettings {
                 enabled: true,
+                dependencies: Default::default(),
                 config: std::collections::BTreeMap::from([(
                     "application".into(),
                     "local-only-app".into(),

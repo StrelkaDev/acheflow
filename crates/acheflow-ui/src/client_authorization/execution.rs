@@ -7,7 +7,7 @@ use acheflow_extension_api::client_execution::*;
 
 #[component]
 pub(crate) fn ClientExecutionPanel(id: String) -> Element {
-    let client = use_context::<crate::control_client::ControlClient>();
+    let mut client = use_context::<crate::control_client::ControlClient>();
     let sessions = use_context::<Signal<Sessions>>();
     let catalog = use_context::<Rc<ClientCatalog>>();
     let mut panel = use_signal(|| None::<ExtensionPanel>);
@@ -138,6 +138,28 @@ pub(crate) fn ClientExecutionPanel(id: String) -> Element {
                             identity,
                             owner.2.clone(),
                         )?;
+                        let plan = runtime
+                            .link_libraries(&catalog, &client.project.peek().client_extensions)?;
+                        if plan.edges.iter().any(|(key, edges)| {
+                            client
+                                .project
+                                .peek()
+                                .client_extensions
+                                .get(key)
+                                .is_none_or(|s| {
+                                    edges.iter().any(|(k, b)| s.dependencies.get(k) != Some(b))
+                                })
+                        }) {
+                            let mut project = client.project.write();
+                            for (key, bindings) in plan.edges {
+                                project
+                                    .client_extensions
+                                    .entry(key)
+                                    .or_default()
+                                    .dependencies
+                                    .extend(bindings);
+                            }
+                        }
                         let server = try_consume_context::<crate::server_access::AccessState>()
                             .and_then(|state| {
                                 state.session.peek().as_ref().map(|s| s.server_id.clone())

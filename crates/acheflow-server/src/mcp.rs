@@ -345,6 +345,7 @@ mod tests {
                 "fixture".into(),
                 acheflow_media_api::workspace::ExtensionSettings {
                     enabled: true,
+                    dependencies: Default::default(),
                     config: std::collections::BTreeMap::from([(
                         "private-setting".into(),
                         "fixture".into(),

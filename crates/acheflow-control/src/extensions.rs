@@ -182,6 +182,47 @@ impl Guest {
     }
 }
 
+/// Stateless service calls run in fresh memory with no host effects except
+/// a single reply. The caller must fence its own and the provider's generation.
+pub fn service(
+    module: &[u8],
+    provider: &GuestManifest,
+    caller: &str,
+    binding: &acheflow_extension_api::dependency::Binding,
+    value: &Value,
+) -> Result<Value, String> {
+    let capability = binding.capability.as_ref().ok_or("not a service binding")?;
+    let export = provider
+        .dependencies
+        .exports
+        .get(capability)
+        .ok_or("service unavailable")?;
+    provider.require_host(binding.host)?;
+    if provider.id != binding.provider
+        || provider.version.as_ref() != Some(&binding.release)
+        || binding.api.as_ref() != Some(&export.version)
+        || !export.callers.iter().any(|id| id == caller)
+        || !provider.capabilities.iter().any(|c| c == "service_reply")
+    {
+        return Err("service denied".into());
+    }
+    if value.to_string().len() > 65536 {
+        return Err("service input exceeds 64 KiB".into());
+    }
+    let mut guest =
+        Guest::load_entry_point(module, vec!["service_reply".into()], &provider.entry_point)?;
+    guest.host = Some(binding.host);
+    let replies=guest.call(serde_json::json!({"type":"service","api_version":acheflow_extension_api::API_VERSION,"extension_id":provider.id,"caller":caller,"capability":capability,"version":export.version,"value":value}))?;
+    let [reply] = replies.as_slice() else {
+        return Err("expected one service reply".into());
+    };
+    let result = reply.get("value").ok_or("missing service value")?;
+    if result.to_string().len() > 65536 {
+        return Err("service output exceeds 64 KiB".into());
+    }
+    Ok(result.clone())
+}
+
 fn append_effect(host: &mut Host, value: Value) -> Result<(), wasmi::Error> {
     let kind = value
         .get("type")

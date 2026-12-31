@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageReview {
+    #[serde(default, skip_serializing_if = "crate::dependency::Contract::empty")]
+    pub dependencies: crate::dependency::Contract,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub id: String,

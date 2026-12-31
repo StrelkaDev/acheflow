@@ -455,3 +455,4 @@ async fn shutdown_signal() {
         crate::desktop::log(format_args!("Failed to install Ctrl-C handler: {error}"));
     }
 }
+mod dependencies;

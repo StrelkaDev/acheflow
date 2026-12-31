@@ -798,6 +798,17 @@ enforce [current authority](#effective-permissions-and-revocation) at the
 executor. A dependency neither delegates the provider's privileges nor
 makes private guest functions callable.
 
+### Current execution boundary
+
+The [v2 dependency contract](extension-contract.md#runtime-dependencies)
+resolves one installed release per package on each host. Server logic uses
+the active project and live guest generations. Local native provider libraries
+use the client installation and project-local device settings. Project files
+carry exact feature bindings in extension settings. Older documents default
+to empty maps. No live instance identifier is a saved grant. The callable
+interface supports isolated stateless JSON requests on the same host.
+Cross-host service routing and shared stateful services are outside this ABI.
+
 ### Dependency declarations
 
 Each edge points from consumer to provider. Declare the consuming component

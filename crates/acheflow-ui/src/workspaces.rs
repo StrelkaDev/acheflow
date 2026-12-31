@@ -666,6 +666,7 @@ mod disk_tests {
             "local-provider".into(),
             crate::project::ExtensionSettings {
                 enabled: true,
+                dependencies: Default::default(),
                 config: std::collections::BTreeMap::from([(
                     "application".into(),
                     "local-native-app".into(),

@@ -96,6 +96,12 @@ pub(super) async fn install(
     if !available {
         return Err(Error(422, "The selected host catalog is full."));
     }
+    crate::dependencies::impact(&access.host, &id, Some(prepared.manifest())).map_err(|_| {
+        Error(
+            409,
+            "Dependency conflict. Stop affected extensions before replacing this package.",
+        )
+    })?;
     package_store(&access)?.commit(&prepared).map_err(|_| {
         Error(
             503,
@@ -130,6 +136,47 @@ pub(super) async fn install(
         id, review.digest, principal.0.device.id
     ));
     Ok(Json(review))
+}
+pub(super) async fn remove(
+    State(access): State<Arc<Access>>,
+    Extension(principal): Extension<Principal>,
+    Json(request): Json<InstallPackage>,
+) -> Result<Json<serde_json::Value>, Error> {
+    let _command = access.host.command_lock.lock().await;
+    current(&access, &principal, P::ExtensionsInstall)?;
+    let store = package_store(&access)?;
+    let id = store
+        .id_for_digest(&request.digest)
+        .ok_or(Error(409, "Installation changed."))?;
+    crate::dependencies::impact(&access.host, &id, None)
+        .map_err(|_| Error(409, "Disable dependent extensions before removal."))?;
+    if access.host.guests.lock().await.contains_key(&id)
+        || access
+            .host
+            .runtime
+            .workspace
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|w| {
+                w.server_integrations.get(&id).is_some_and(|s| s.enabled)
+                    || w.extensions.get(&id).is_some_and(|s| s.enabled)
+            })
+    {
+        return Err(Error(409, "Disable this extension before removal."));
+    }
+    store
+        .remove(&id, &request.digest)
+        .map_err(|_| Error(409, "Package still in use or installation changed."))?;
+    access.host.installed.write().unwrap().remove(&id);
+    access
+        .host
+        .provider_catalog
+        .write()
+        .unwrap()
+        .installed
+        .remove(&id);
+    Ok(Json(serde_json::json!({"removed":true})))
 }
 pub(super) async fn allow(
     State(access): State<Arc<Access>>,

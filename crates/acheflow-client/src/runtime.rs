@@ -33,6 +33,8 @@ pub struct Identity {
 /// No Debug/Serialize implementation: copying this state into server payloads is forbidden.
 type AccountSink = Box<dyn Fn(&Identity, &Secrets, &Value) -> Result<(), String> + Send + Sync>;
 pub struct ProviderRuntime {
+    links: acheflow_extension_api::dependency::Locks,
+    libraries: BTreeMap<String, crate::catalog::Installed>,
     manifest: GuestManifest,
     host: acheflow_extension_api::parts::ExecutionHost,
     guest: Guest,
@@ -98,6 +100,8 @@ impl ProviderRuntime {
         }
         let guest = Guest::load_part(module, &manifest)?;
         Ok(Self {
+            links: Default::default(),
+            libraries: Default::default(),
             manifest,
             host,
             guest,
@@ -222,8 +226,66 @@ impl ProviderRuntime {
                     .is_some_and(|c| c.iter().any(|c| c == "chat.send"))
         }))
     }
+    /// Resolve only explicitly enabled, consented installations from this device.
+    /// Library instances get no account state, network transport or device permits.
+    pub fn link_libraries(
+        &mut self,
+        catalog: &crate::catalog::ClientCatalog,
+        settings: &BTreeMap<String, acheflow_media_api::workspace::ExtensionSettings>,
+    ) -> Result<acheflow_extension_api::dependency::Plan, String> {
+        use acheflow_extension_api::dependency::Catalog;
+        self.links.clear();
+        self.libraries.clear();
+        let mut graph = Catalog {
+            host: self.host,
+            installed: catalog
+                .installed
+                .iter()
+                .map(|(k, v)| (k.clone(), &v.manifest))
+                .collect(),
+            active: settings
+                .iter()
+                .filter(|(_, s)| s.enabled)
+                .map(|(k, _)| k.clone())
+                .collect(),
+            locks: settings
+                .iter()
+                .map(|(k, s)| (k.clone(), s.dependencies.clone()))
+                .collect(),
+        };
+        graph.active.insert(self.manifest.id.clone());
+        graph
+            .installed
+            .insert(self.manifest.id.clone(), &self.manifest);
+        let plan = graph.resolve(&self.manifest.id)?;
+        let mut libraries = BTreeMap::new();
+        for key in &plan.order {
+            if key == &self.manifest.id {
+                continue;
+            }
+            let installed = &catalog.installed[key];
+            Guest::load_part(&installed.module, &installed.manifest)?;
+            libraries.insert(key.clone(), installed.clone());
+        }
+        self.libraries = libraries;
+        self.links = plan
+            .edges
+            .get(&self.manifest.id)
+            .cloned()
+            .unwrap_or_default();
+        Ok(plan)
+    }
     pub async fn turn(&mut self, input: Value, now: u64) -> Result<Vec<Value>, String> {
         self.checkpoint_account()?;
+        if self
+            .manifest
+            .dependencies
+            .requires
+            .iter()
+            .any(|(key, r)| !r.optional && !self.links.contains_key(key))
+        {
+            return Err("required library not linked".into());
+        }
         let turn_started = std::time::Instant::now();
         let mut pending = VecDeque::from([input]);
         let mut output = vec![];
@@ -250,8 +312,31 @@ impl ProviderRuntime {
             input["config"] = json!(self.config);
             input["storage"] = self.storage.clone();
             input["secrets"] = json!(self.secrets.keys().collect::<Vec<_>>());
+            if !self.links.is_empty() {
+                input["dependencies"] = json!(self.links);
+            }
             for effect in self.guest.call(input)? {
                 match effect["type"].as_str() {
+                    Some("service_call") => {
+                        let key = effect["feature"]
+                            .as_str()
+                            .ok_or("missing service feature")?;
+                        let binding = self.links.get(key).ok_or("undeclared service")?;
+                        let library = self
+                            .libraries
+                            .get(&binding.provider)
+                            .ok_or("library unavailable")?;
+                        let result = acheflow_control::extensions::service(
+                            &library.module,
+                            &library.manifest,
+                            &self.manifest.id,
+                            binding,
+                            &effect["value"],
+                        )?;
+                        pending.push_back(
+                            json!({"type":"service_result","feature":key,"value":result}),
+                        );
+                    }
                     Some("websocket" | "http_stream") if self.action_phase != 0 => {
                         return Err("Subscriptions are forbidden for personal actions.".into());
                     }

@@ -7,7 +7,7 @@ and update the owning guide before closing a task.
 
 ## Project architecture, access control and extension ecosystem
 
-This track covers 69 open tasks. A server advertises what it can run. A
+This track covers 53 open tasks. A server advertises what it can run. A
 project type defines the work and its requirements. Users have memberships
 and permissions. Devices can narrow access. Clients build views from those
 constraints and the active extensions.
@@ -138,30 +138,32 @@ NET-01 remains open for diagnosis of the original native crash.
 
 ### 5. Extension dependencies
 
-- [ ] **DEP-01** Declare dependencies in extension manifests.
-- [ ] **DEP-02** Resolve compatible SemVer ranges and enforce minimum versions.
-- [ ] **DEP-03** Distinguish required and optional dependencies on specific extensions.
-- [ ] **DEP-04** Resolve capability requirements through compatible providers.
-- [ ] **DEP-05** Declare conflicts and prevent incompatible activation.
-- [ ] **DEP-06** Resolve dependencies in the correct client, server and project contexts.
-- [ ] **DEP-07** Build the dependency graph including transitive requirements.
-- [ ] **DEP-08** Detect cycles and incompatible constraints and report the dependency path.
-- [ ] **DEP-09** Start providers before consumers and stop consumers before providers.
-- [ ] **DEP-10** Check install, activation, update, disable and removal effects before applying changes.
-- [ ] **DEP-11** Record the selected dependency versions per project and verify them on reopen.
-- [ ] **DEP-12** Version public extension service APIs independently of package versions.
-- [ ] **DEP-13** Mediate WASM calls and data exchange through the host with authorization and isolation.
-- [ ] **DEP-14** Support service and library extensions with no UI.
-- [ ] **DEP-15** Show required versions, installed versions, missing providers and affected dependents.
-- [ ] **DEP-16** Exercise dependency lifecycle with real WASM providers and consumers.
+- [x] **DEP-01** Declare dependencies in extension manifests.
+- [x] **DEP-02** Resolve compatible SemVer ranges and enforce minimum versions.
+- [x] **DEP-03** Distinguish required and optional dependencies on specific extensions.
+- [x] **DEP-04** Resolve capability requirements through compatible providers.
+- [x] **DEP-05** Declare conflicts and prevent incompatible activation.
+- [x] **DEP-06** Resolve dependencies in the correct client, server and project contexts.
+- [x] **DEP-07** Build the dependency graph including transitive requirements.
+- [x] **DEP-08** Detect cycles and incompatible constraints and report the dependency path.
+- [x] **DEP-09** Start providers before consumers and stop consumers before providers.
+- [x] **DEP-10** Check install, activation, update, disable and removal effects before applying changes.
+- [x] **DEP-11** Record the selected dependency versions per project and verify them on reopen.
+- [x] **DEP-12** Version public extension service APIs independently of package versions.
+- [x] **DEP-13** Mediate WASM calls and data exchange through the host with authorization and isolation.
+- [x] **DEP-14** Support service and library extensions with no UI.
+- [x] **DEP-15** Show required versions, installed versions, missing providers and affected dependents.
+- [x] **DEP-16** Exercise dependency lifecycle with real WASM providers and consumers.
 
-**Exit criteria.** Install a package with missing requirements and block
-activation until the minimum compatible versions are active in scope.
-Verify optional feature loss in isolation, alternate capability providers,
-a multi-hop chain, conflicts and cycles. Reject incompatible updates before
-they break working projects. Warn before disabling or removing a provider
-and verify orderly shutdown, cancellation and recovery. Confirm dependency
-resolution never grants permissions.
+**Verification.** The [runtime dependency contract](extension-contract.md#runtime-dependencies)
+covers project logic and native client libraries. Resolver tests exercise
+version constraints, alternate providers, optional branches, conflicts,
+transitive paths and cycles. ZIP tests install an incomplete package and
+reject incompatible replacement and removal. Real WASM tests exchange data
+through an isolated host call, deny another caller, verify unchanged device
+rights and exercise provider loss, shutdown, stale instances and reopen.
+The [execution boundary](architecture.md#current-execution-boundary) describes
+the supported same-host scope.
 
 ### 6. Extensible projects and permissions
 

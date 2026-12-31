@@ -148,6 +148,7 @@ pub(crate) async fn install_saved_project(
         ));
     }
     crate::workspace_extensions::validate_public_settings(&host, &request.workspace)
+        .and_then(|_| crate::dependencies::pin(&host, &mut request.workspace))
         .map_err(error)?;
     request.workspace.edit_revision = request.expected_revision;
     let _control = host.runtime.control.lock().await;

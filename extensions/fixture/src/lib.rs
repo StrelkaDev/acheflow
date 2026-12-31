@@ -9,6 +9,21 @@ pub struct Fixture {
 impl Fixture {
     pub fn handle(&mut self, input: Value) -> Vec<Value> {
         let origin = input["extension_id"].as_str().unwrap_or("fixture");
+        match input["type"].as_str() {
+            Some("service") => {
+                return vec![
+                    json!({"type":"service_reply","value":{"echo":input["value"],"provider":origin}}),
+                ];
+            }
+            Some("service_result") => {
+                return vec![json!({"type":"storage","value":input["value"]})];
+            }
+            Some("start") if input["dependencies"]["echo"].is_object() => {
+                return vec![json!({"type":"service_call","feature":"echo","value":"hello"})];
+            }
+            Some("start") if input["extension_id"] == "library" => return vec![],
+            _ => {}
+        }
         let now = input["now_ms"].as_u64().unwrap_or(0);
         if input["config"]["visual_source_fixture"] == "true" {
             if input["type"] == "entry" {

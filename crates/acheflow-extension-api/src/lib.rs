@@ -214,5 +214,6 @@ mod panel_layout_tests {
     }
 }
 
+pub mod dependency;
 #[cfg(test)]
 mod parts_tests;

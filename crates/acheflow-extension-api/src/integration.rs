@@ -51,6 +51,8 @@ pub enum ExecutionSide {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuestManifest {
+    #[serde(default, skip_serializing_if = "crate::dependency::Contract::empty")]
+    pub dependencies: crate::dependency::Contract,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub id: String,
@@ -220,6 +222,7 @@ impl GuestManifest {
         if !crate::parts::valid_entry_point(&self.entry_point) {
             return Err("invalid WASM entry point".into());
         }
+        self.dependencies.validate(self)?;
         self.validate_entries()?;
         crate::discovery::validate_part(self)?;
         crate::parts::validate_actions(self.supported_actions.as_deref())?;
@@ -285,6 +288,8 @@ impl GuestManifest {
                 && !matches!(
                     capability.as_str(),
                     "chat"
+                        | "service_call"
+                        | "service_reply"
                         | "audience"
                         | "delete"
                         | "delivery"

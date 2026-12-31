@@ -28,6 +28,8 @@ pub struct ExtensionParts {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionPart {
+    #[serde(default, skip_serializing_if = "crate::dependency::Contract::empty")]
+    pub dependencies: crate::dependency::Contract,
     pub kind: PartKind,
     pub module: String,
     #[serde(default = "default_entry_point")]
@@ -150,6 +152,7 @@ pub(crate) fn validate_package(package: &GuestManifest) -> Result<(), String> {
         ("supported_actions", package.supported_actions.is_some()),
         ("capabilities", !package.capabilities.is_empty()),
         ("services", !package.services.is_empty()),
+        ("dependencies", !package.dependencies.empty()),
         ("secret_fields", !package.secret_fields.is_empty()),
         ("subscriptions", !package.subscriptions.is_empty()),
         ("settings", !package.settings.is_empty()),

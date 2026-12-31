@@ -55,7 +55,16 @@ pub struct ControlHost {
     pub runtime: RuntimeState,
     pub client_execution: Mutex<acheflow_control::client_execution::ExecutionRegistry>,
     pub services: Arc<Mutex<Services>>,
-    pub extension_storage: Mutex<std::collections::BTreeMap<(String, String), Value>>,
+    pub extension_storage: Mutex<
+        std::collections::BTreeMap<
+            (
+                String,
+                acheflow_media_api::server_workspace::ProjectId,
+                String,
+            ),
+            Value,
+        >,
+    >,
     pub extension_owner: Mutex<Option<String>>,
     pub(crate) command_lock: AsyncMutex<()>,
     pub installed:
@@ -272,27 +281,6 @@ impl ControlHost {
                 initialized: true,
                 owner: owner.clone(),
                 project_id: project_id.clone(),
-                extensions: self
-                    .installed
-                    .read()
-                    .unwrap()
-                    .values()
-                    .map(|e| ExtensionStatus {
-                        version: e.manifest.version.clone(),
-                        id: e.manifest.id.clone(),
-                        name: e.manifest.name.clone(),
-                        state: "stopped".into(),
-                        capabilities: e.manifest.capabilities.clone(),
-                        settings: e
-                            .manifest
-                            .settings
-                            .iter()
-                            .filter(|s| !s.secret)
-                            .cloned()
-                            .collect(),
-                        ..Default::default()
-                    })
-                    .collect(),
                 ..Default::default()
             };
             if let Some(workspace) = workspace.as_ref()
@@ -303,6 +291,31 @@ impl ControlHost {
                     &workspace.project_id,
                     &mut state.interaction,
                 );
+            }
+        }
+        // A package can be installed after the first snapshot of this project.
+        {
+            let installed = self.installed.read().unwrap();
+            state.extensions.retain(|s| installed.contains_key(&s.id));
+            for e in installed.values() {
+                if state.extensions.iter().any(|s| s.id == e.manifest.id) {
+                    continue;
+                }
+                state.extensions.push(ExtensionStatus {
+                    version: e.manifest.version.clone(),
+                    id: e.manifest.id.clone(),
+                    name: e.manifest.name.clone(),
+                    state: "stopped".into(),
+                    capabilities: e.manifest.capabilities.clone(),
+                    settings: e
+                        .manifest
+                        .settings
+                        .iter()
+                        .filter(|s| !s.secret)
+                        .cloned()
+                        .collect(),
+                    ..Default::default()
+                });
             }
         }
         let executors =

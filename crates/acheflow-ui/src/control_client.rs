@@ -377,6 +377,9 @@ fn merge_remote_extensions(
         let remote = next.extension_settings.get(id).cloned().unwrap_or_default();
         let local = workspace.extensions.entry(id.clone()).or_default();
         // Merge individual fields so an enable/disable response preserves a local client ID draft.
+        if remote.dependencies != base.dependencies {
+            local.dependencies.clone_from(&remote.dependencies);
+        }
         if remote.enabled != base.enabled {
             local.enabled = remote.enabled;
         }

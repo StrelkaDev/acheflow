@@ -46,6 +46,7 @@ fn fixture() -> (Directory, Arc<Access>, Router, String) {
             "fixture".into(),
             acheflow_media_api::workspace::ExtensionSettings {
                 enabled: true,
+                dependencies: Default::default(),
                 config: std::collections::BTreeMap::from([(
                     "private-config".into(),
                     "fixture-value".into(),

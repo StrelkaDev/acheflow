@@ -121,3 +121,75 @@ async fn socket_wait_can_be_cancelled_without_losing_the_next_notification() {
     );
     sender.await.unwrap();
 }
+
+#[tokio::test]
+async fn client_dependency_library_is_local_explicit_and_unprivileged() {
+    use crate::catalog::{ClientCatalog, Installed};
+    use acheflow_extension_api::parts::ExecutionHost;
+    use acheflow_media_api::workspace::ExtensionSettings;
+    let mut catalog = ClientCatalog::default();
+    let module = include_bytes!("../../acheflow-server/tests/fixtures/domain.wasm");
+    for (id, caps, contract) in [
+        (
+            "consumer",
+            json!(["service_call", "storage"]),
+            json!({"requires":{"echo":{"target":{"capability":"echo","api":"^2"}}}}),
+        ),
+        (
+            "library",
+            json!(["service_reply"]),
+            json!({"exports":{"echo":{"version":"2.1.0","callers":["consumer"]}}}),
+        ),
+    ] {
+        let manifest:GuestManifest=serde_json::from_value(json!({"id":id,"name":id,"version":"1.0.0","api_version":2,"module":"fixture.wasm","execution_side":"client","capabilities":caps,"dependencies":contract})).unwrap();
+        catalog.installed.insert(
+            id.into(),
+            Installed {
+                manifest: manifest
+                    .select_part(ExecutionHost::Client)
+                    .unwrap()
+                    .unwrap(),
+                module: module.to_vec(),
+                browser_auth: None,
+            },
+        );
+    }
+    let mut client = ProviderRuntime::new(
+        catalog.installed["consumer"].manifest.clone(),
+        module,
+        Identity {
+            workspace_id: "local".into(),
+            client_id: "device".into(),
+            generation: 1,
+            connection: Connection {
+                channel_label: None,
+                player_url: None,
+                stream_id: None,
+                id: "client".into(),
+                provider: "consumer".into(),
+                account_id: "account".into(),
+                channel_id: "channel".into(),
+                capabilities: Default::default(),
+            },
+        },
+        Default::default(),
+    )
+    .unwrap();
+    assert!(
+        client
+            .link_libraries(&catalog, &Default::default())
+            .is_err()
+    );
+    let settings = BTreeMap::from([(
+        "library".into(),
+        ExtensionSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    )]);
+    let plan = client.link_libraries(&catalog, &settings).unwrap();
+    assert_eq!(plan.order, ["library", "consumer"]);
+    client.turn(json!({"type":"start"}), 0).await.unwrap();
+    assert_eq!(client.storage, json!({"echo":"hello","provider":"library"}));
+    assert!(client.identity.connection.capabilities.is_empty());
+}

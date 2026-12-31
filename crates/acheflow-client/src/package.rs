@@ -213,6 +213,7 @@ pub fn inspect(bytes: &[u8], host: ExecutionHost) -> Result<Prepared, String> {
         serde_json::to_vec(&disk_package).map_err(|_| "Could not encode selected package.")?,
     );
     let review = PackageReview {
+        dependencies: manifest.dependencies.clone(),
         version: manifest.version.clone(),
         id: manifest.id.clone(),
         name: manifest.name.clone(),
@@ -377,7 +378,81 @@ impl Store {
         prepared.review.replaces = current.map(str::to_owned);
         Ok(prepared)
     }
+    /// Check every installed consumer, including dormant projects. Installation
+    /// itself remains possible when an unrelated requirement is missing.
+    pub fn check_change(&self, id: &str, next: Option<&GuestManifest>) -> Result<(), String> {
+        use acheflow_extension_api::dependency::Catalog;
+        let packages = self.installed()?;
+        let mut graph = Catalog {
+            host: self.host,
+            installed: packages
+                .iter()
+                .map(|p| (p.manifest.id.clone(), &p.manifest))
+                .collect(),
+            active: packages.iter().map(|p| p.manifest.id.clone()).collect(),
+            locks: Default::default(),
+        };
+        if !graph.installed.contains_key(id) {
+            return Ok(());
+        }
+        let mut affected = Vec::new();
+        for root in &graph.active {
+            if let Ok(plan) = graph.resolve(root)
+                && plan.order.iter().any(|key| key == id)
+            {
+                if root != id && next.is_none() {
+                    return Err(format!(
+                        "Cannot remove {id}: used by {root} via {:?}",
+                        plan.order
+                    ));
+                }
+                affected.push((root.clone(), plan));
+            }
+        }
+        if let Some(new) = next {
+            graph.installed.insert(id.into(), new);
+            for (root, old) in affected {
+                let plan = graph.resolve(&root)?;
+                for (consumer, edges) in old.edges {
+                    for (feature, binding) in edges {
+                        if binding.provider == id
+                            && plan
+                                .edges
+                                .get(&consumer)
+                                .and_then(|e| e.get(&feature))
+                                .is_none_or(|b| b.provider != id)
+                        {
+                            return Err(format!(
+                                "Update would disconnect {consumer}.{feature} from {id}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Unselect the reviewed digest only. Keep artifacts and all user data.
+    pub fn remove(&self, id: &str, expected: &str) -> Result<(), String> {
+        self.check_change(id, None)?;
+        let mut state = self.state.lock().unwrap();
+        if state.active.get(id).is_none_or(|p| p.digest != expected) {
+            return Err("Installed package changed".into());
+        }
+        let mut active = state.active.clone();
+        active.remove(id);
+        let next = State { version: 1, active };
+        atomic_write(
+            &self.root.join("active.json"),
+            &serde_json::to_vec(&next).map_err(|_| "Cannot encode package index")?,
+        )?;
+        *state = next;
+        Ok(())
+    }
     pub fn commit(&self, prepared: &Prepared) -> Result<(), String> {
+        if prepared.review.replaces.is_some() {
+            self.check_change(&prepared.review.id, Some(&prepared.manifest))?;
+        }
         let mut state = self.state.lock().unwrap();
         if state
             .active
@@ -511,6 +586,7 @@ impl Store {
                 None
             };
             let review = PackageReview {
+                dependencies: manifest.dependencies.clone(),
                 version: manifest.version.clone(),
                 id: id.clone(),
                 name: manifest.name.clone(),

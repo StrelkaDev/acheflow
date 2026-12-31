@@ -299,6 +299,8 @@ impl Scene {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionSettings {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub dependencies: acheflow_extension_api::dependency::Locks,
     #[serde(default)]
     pub enabled: bool,
     /// Public extension-defined settings. Integration credentials stay on clients.
@@ -309,6 +311,7 @@ impl<'de> Deserialize<'de> for ExtensionSettings {
         #[derive(Deserialize, Default)]
         #[serde(default, deny_unknown_fields)]
         struct Saved {
+            dependencies: acheflow_extension_api::dependency::Locks,
             enabled: bool,
             config: std::collections::BTreeMap<String, String>,
             client_id: String,
@@ -321,6 +324,7 @@ impl<'de> Deserialize<'de> for ExtensionSettings {
                 .or_insert(saved.client_id);
         }
         Ok(Self {
+            dependencies: saved.dependencies,
             enabled: saved.enabled,
             config: saved.config,
         })
@@ -724,6 +728,13 @@ impl Workspace {
                         || !id
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        || settings.dependencies.len() > 32
+                        || settings.dependencies.iter().any(|(key, b)| {
+                            key.len() > 128
+                                || b.provider.len() > 128
+                                || b.release.len() > 128
+                                || b.api.iter().chain(&b.capability).any(|s| s.len() > 128)
+                        })
                         || settings.config.len() > 32
                         || settings.config.iter().any(|(key, value)| {
                             !acheflow_extension_api::integration::valid_id(key, 64)
@@ -1554,6 +1565,7 @@ mod client_extension_tests {
             "alpha".into(),
             ExtensionSettings {
                 enabled: true,
+                dependencies: Default::default(),
                 config: std::collections::BTreeMap::from([(
                     "application".into(),
                     "local-app".into(),

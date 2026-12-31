@@ -229,6 +229,7 @@ fn ServerAuthorization(
         }
         let entry = crate::project::ExtensionSettings {
             enabled: true,
+            dependencies: Default::default(),
             config: manifest.settings_config(
                 &saved
                     .and_then(|s| s.0.peek().get(&read_key).cloned())

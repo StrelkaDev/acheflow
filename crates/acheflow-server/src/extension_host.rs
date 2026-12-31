@@ -10,6 +10,9 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub struct Running {
+    pub(crate) project: acheflow_media_api::server_workspace::ProjectId,
+    pub(crate) links: acheflow_extension_api::dependency::Locks,
+    ready: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) version: Option<String>,
     descriptors: Vec<acheflow_extension_api::discovery::Descriptor>,
     cancel: CancellationToken,
@@ -19,6 +22,12 @@ pub struct Running {
     forward: tokio::sync::mpsc::Sender<Value>,
 }
 impl Running {
+    pub(crate) fn current(&self, host: &ControlHost, owner: &str, id: &str) -> bool {
+        self.owner == owner
+            && !self.cancel.is_cancelled()
+            && !self.join.is_finished()
+            && host.extension_is_live(owner, id, &self.instance)
+    }
     pub(crate) fn advertisement(
         &self,
         host: &ControlHost,
@@ -77,7 +86,7 @@ pub async fn set_enabled(
     id: &str,
     enabled: bool,
 ) -> Result<(), String> {
-    set_enabled_with_commit(host, owner, id, enabled, || Ok(())).await
+    set_enabled_with_commit(host, owner, id, enabled, |_| Ok(())).await
 }
 
 pub(crate) async fn set_enabled_with_commit(
@@ -85,7 +94,7 @@ pub(crate) async fn set_enabled_with_commit(
     owner: &str,
     id: &str,
     enabled: bool,
-    commit: impl FnOnce() -> Result<(), String> + Send,
+    commit: impl FnOnce(acheflow_extension_api::dependency::Locks) -> Result<(), String> + Send,
 ) -> Result<(), String> {
     let extension = host.extension(id).ok_or("not_found: extension")?;
     if enabled && !host.package_execution_allowed(id) {
@@ -98,17 +107,78 @@ pub(crate) async fn set_enabled_with_commit(
     }
     manifest.validate()?;
     let mut running = host.guests.lock().await;
+    let mut links = acheflow_extension_api::dependency::Locks::new();
+    let mut warning = None;
+    let mut project = Default::default();
+    if enabled {
+        let w = host.runtime.workspace.read().unwrap();
+        let workspace = w
+            .as_ref()
+            .filter(|w| w.id == owner)
+            .ok_or("workspace changed")?;
+        project = workspace.project_id.clone();
+        let mut plan = crate::dependencies::activation(&host, workspace, id, |key| {
+            running.get(key).is_some_and(|r| {
+                r.owner == owner
+                    && r.project == project
+                    && host.services.lock().unwrap().instances.get(key) == Some(&r.instance)
+                    && !r.join.is_finished()
+                    && !r.cancel.is_cancelled()
+                    && r.ready.load(std::sync::atomic::Ordering::Acquire)
+            })
+        })?;
+        links = plan.edges.remove(id).unwrap_or_default();
+        if !plan.degraded.is_empty() {
+            warning = Some(format!(
+                "Optional features unavailable: {:?}",
+                plan.degraded
+            ));
+        }
+    }
     let guest = enabled
         .then(|| Guest::load_part(&extension.module, &manifest))
         .transpose()?;
     // Keep the old guest and its instance fence until the new settings are durable.
-    commit()?;
+    commit(links.clone())?;
+    // Withdraw the closure in reverse topological order, including optional
+    // consumers which will be rebound by reconciliation.
+    let mut affected = vec![id.to_owned()];
+    while let Some(next) = running
+        .iter()
+        .find(|(key, r)| {
+            !affected.contains(key) && r.links.values().any(|b| affected.contains(&b.provider))
+        })
+        .map(|(key, _)| key.clone())
+    {
+        affected.push(next);
+    }
+    while affected.len() > 1 {
+        let index = affected
+            .iter()
+            .position(|key| {
+                key != id
+                    && !affected.iter().any(|k| {
+                        running
+                            .get(k)
+                            .is_some_and(|r| r.links.values().any(|b| &b.provider == key))
+                    })
+            })
+            .ok_or("cycle in running guests")?;
+        let key = affected.remove(index);
+        if let Some(old) = running.remove(&key) {
+            host.disconnect_extension(&old.owner, &key);
+            old.cancel.cancel();
+            let _ = old.join.await;
+            failed(&host, &old.owner, &key, format!("Dependency {id} stopped"));
+        }
+    }
     host.disconnect_extension(owner, id);
     if let Some(old) = running.remove(id) {
         old.cancel.cancel();
         let _ = old.join.await;
     }
     let status = ExtensionStatus {
+        error: warning,
         entries: manifest.entries.clone(),
         version: manifest.version.clone(),
         id: id.into(),
@@ -145,8 +215,21 @@ pub(crate) async fn set_enabled_with_commit(
     let instance_id = instance.clone();
     let owner_id = owner.clone();
     let (forward, inbox) = tokio::sync::mpsc::channel(32);
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (started, initialized) = tokio::sync::oneshot::channel();
+    let generations = links
+        .values()
+        .map(|b| (b.provider.clone(), running[&b.provider].instance.clone()))
+        .collect();
+    let context = Dependencies {
+        generations,
+        project: project.clone(),
+        started: Some(started),
+        links: links.clone(),
+        ready: ready.clone(),
+    };
     let join = tokio::spawn(async move {
-        let result = tokio::select! {_=task_cancel.cancelled()=>return,result=run(&task_host,&owner,&id,&instance,guest,&manifest,inbox)=>result};
+        let result = tokio::select! {_=task_cancel.cancelled()=>return,result=run(&task_host,&owner,&id,&instance,guest,&manifest,inbox,context)=>result};
         if let Err(error) = result
             && task_host.extension_is_live(&owner, &id, &instance)
         {
@@ -157,6 +240,9 @@ pub(crate) async fn set_enabled_with_commit(
     running.insert(
         installed_id,
         Running {
+            project,
+            links,
+            ready,
             version,
             descriptors,
             cancel,
@@ -166,6 +252,21 @@ pub(crate) async fn set_enabled_with_commit(
             forward,
         },
     );
+    drop(running);
+    if !extension.manifest.dependencies.empty()
+        || extension.manifest.version.is_some()
+            && host.installed.read().unwrap().values().any(|e| {
+                e.manifest
+                    .dependencies
+                    .requires
+                    .values()
+                    .any(|r| r.target.package.as_ref() == Some(&extension.manifest.id))
+            })
+    {
+        initialized
+            .await
+            .map_err(|_| "dependency initialization failed")?;
+    }
     Ok(())
 }
 async fn invoke(guest: &Arc<Mutex<Guest>>, input: Value) -> Result<Vec<Value>, String> {
@@ -179,6 +280,14 @@ async fn invoke(guest: &Arc<Mutex<Guest>>, input: Value) -> Result<Vec<Value>, S
     .await
     .map_err(|_| "extension worker failed".to_owned())?
 }
+struct Dependencies {
+    project: acheflow_media_api::server_workspace::ProjectId,
+    generations: std::collections::BTreeMap<String, String>,
+    started: Option<tokio::sync::oneshot::Sender<()>>,
+    links: acheflow_extension_api::dependency::Locks,
+    ready: Arc<std::sync::atomic::AtomicBool>,
+}
+#[allow(clippy::too_many_arguments)]
 async fn run(
     host: &Arc<ControlHost>,
     owner: &str,
@@ -187,11 +296,33 @@ async fn run(
     guest: Arc<Mutex<Guest>>,
     manifest: &acheflow_control::extensions::GuestManifest,
     mut forward: tokio::sync::mpsc::Receiver<Value>,
+    mut context: Dependencies,
 ) -> Result<(), String> {
     let mut events = host.events.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let key = (owner.to_owned(), id.to_owned());
+    let key = (owner.to_owned(), context.project.clone(), id.to_owned());
+    let check = |links: &mut acheflow_extension_api::dependency::Locks| -> Result<(), String> {
+        if host
+            .runtime
+            .workspace
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|w| w.project_id != context.project)
+        {
+            return Err("project changed".into());
+        }
+        links.retain(|_, b| {
+            host.extension_is_live(owner, &b.provider, &context.generations[&b.provider])
+        });
+        for (feature, r) in &manifest.dependencies.requires {
+            if !r.optional && !links.contains_key(feature) {
+                return Err(format!("required dependency lost: {feature}"));
+            }
+        }
+        Ok(())
+    };
     let mut storage = host
         .extension_storage
         .lock()
@@ -199,11 +330,13 @@ async fn run(
         .get(&key)
         .cloned()
         .unwrap_or(Value::Null);
+    let mut calls = 0usize;
     let mut pending = std::collections::VecDeque::from([json!({"type":"start"})]);
     loop {
         if !host.extension_is_live(owner, id, instance) {
             return Ok(());
         }
+        check(&mut context.links)?;
         if pending.len() > 512 {
             return Err("extension event queue exceeded".into());
         }
@@ -263,13 +396,60 @@ async fn run(
                 None
             };
             let depth = input["depth"].as_u64().unwrap_or(0).min(255) as u8;
-            for effect in invoke(&guest, input).await? {
+            if !context.links.is_empty() {
+                input["dependencies"] = json!(context.links);
+            }
+            let effects = invoke(&guest, input).await?;
+            context
+                .ready
+                .store(true, std::sync::atomic::Ordering::Release);
+            if let Some(tx) = context.started.take() {
+                let _ = tx.send(());
+            }
+            for effect in effects {
                 if !host.extension_is_live(owner, id, instance) {
                     return Ok(());
                 }
+                check(&mut context.links)?;
                 match effect["type"].as_str() {
                     Some("http" | "websocket") => {
                         return Err("server extensions cannot perform provider I/O".into());
+                    }
+                    Some("service_call") => {
+                        calls += 1;
+                        if calls > 32 {
+                            return Err("service request limit".into());
+                        }
+                        let feature = effect["feature"]
+                            .as_str()
+                            .ok_or("missing service feature")?;
+                        let binding = context.links.get(feature).ok_or("undeclared service")?;
+                        let provider = host
+                            .extension(&binding.provider)
+                            .ok_or("provider removed")?;
+                        let token = &context.generations[&binding.provider];
+                        let live = || {
+                            host.extension_is_live(owner, id, instance)
+                                && host.extension_is_live(owner, &binding.provider, token)
+                                && host.package_execution_allowed(id)
+                                && host.package_execution_allowed(&binding.provider)
+                        };
+                        if !live() {
+                            return Err("service unavailable".into());
+                        }
+                        let reply = acheflow_control::extensions::service(
+                            &provider.module,
+                            &provider.manifest,
+                            id,
+                            binding,
+                            &effect["value"],
+                        )?;
+                        if !live() {
+                            return Err("service retired".into());
+                        }
+                        pending.push_back(
+                            json!({"type":"service_result","feature":feature,"value":reply}),
+                        );
                     }
                     Some("storage") => {
                         if serde_json::to_vec(&effect["value"])
@@ -334,6 +514,7 @@ async fn run(
             }
             continue;
         }
+        calls = 0;
         tokio::select! {
             input=forward.recv()=>match input {Some(input)=>pending.push_back(input),None=>return Ok(())},
             _=tick.tick()=>pending.push_back(json!({"type":"tick"})),
