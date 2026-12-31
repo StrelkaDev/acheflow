@@ -454,7 +454,7 @@ impl Role {
             ]
             .into_iter()
             .collect(),
-            Self::Administrator => P::ALL.into_iter().collect(),
+            Self::Administrator => P::BOOTSTRAP.into_iter().collect(),
         }
     }
 }
@@ -550,7 +550,12 @@ fn PermissionEditor(
                 span {{tr(permission.label())}}
             }
         }
-    }}}}}
+    }}}
+    for permission in available.iter().copied().filter(|p|!P::ALL.contains(p)){
+        ActionButton {class:"access-permission",pressed:Some(grants.read().contains(&permission)),disabled:busy,onclick:move |_|{let mut values=grants.write();if !values.remove(&permission){values.insert(permission);}},
+        span {class:"access-check",if grants.read().contains(&permission){"✓"}} {permission.id().to_owned()}}
+    }
+    }}
 }
 
 #[component]

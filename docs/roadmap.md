@@ -7,7 +7,7 @@ and update the owning guide before closing a task.
 
 ## Project architecture, access control and extension ecosystem
 
-This track covers 101 open tasks. A server advertises what it can run. A
+This track covers 96 open tasks. A server advertises what it can run. A
 project type defines the work and its requirements. Users have memberships
 and permissions. Devices can narrow access. Clients build views from those
 constraints and the active extensions.
@@ -71,16 +71,18 @@ variants. Trace a denied request and a missing dependency through the contracts.
 - [x] **ACL-03** Store primary grants on users.
 - [x] **ACL-04** Allow device restrictions to narrow user access.
 - [x] **ACL-05** Update invitations, pairing and device revocation.
-- [ ] **ACL-06** Build an extensible permission registry with new grants off by default.
-- [ ] **ACL-07** Separate server and project permission scopes.
-- [ ] **ACL-08** Support role creation, editing and removal with editable role templates.
-- [ ] **ACL-09** Combine grants from multiple roles within the same scope.
-- [ ] **ACL-10** Support individual grants and explicit denials, with denial taking precedence.
+- [x] **ACL-06** Build an [extensible permission registry](server-access.md#manage-users-and-device-limits) with new grants off by default.
+- [x] **ACL-07** Separate server and project permission scopes.
+- [x] **ACL-08** Support role creation, editing and removal with editable role templates.
+- [x] **ACL-09** Combine grants from multiple roles within the same scope.
+- [x] **ACL-10** Support individual grants and explicit denials, with denial taking precedence.
 - [ ] **ACL-11** Support independent memberships and roles across projects.
 - [ ] **ACL-12** Centralize server authorization for commands, reads and subscriptions.
 - [ ] **ACL-13** Apply changes to active sessions immediately, including ongoing access.
 - [ ] **ACL-14** Audit permission changes and administrative actions.
 - [ ] **ACL-15** Protect server ownership and prevent delegation beyond the actor's authority.
+
+The current Registry has a server assignment and one optional Studio project assignment per user. ACL-11 will key the latter by project membership. See [roles, templates and denials](server-access.md#manage-users-and-device-limits).
 
 Suggested server templates include Owner, Administrator, Server Operator and
 Member. Project templates include Project Owner, Director, Audio Engineer,

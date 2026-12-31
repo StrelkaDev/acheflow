@@ -94,6 +94,15 @@ impl MonitorGrant {
 }
 
 impl Access {
+    /// Called by the trusted host with the installed package identity.
+    pub fn register_permissions(
+        &self,
+        definitions: Vec<crate::PermissionDefinition>,
+    ) -> Result<(), String> {
+        self.registry
+            .register_permissions(definitions)
+            .map_err(|e| e.1.to_string())
+    }
     pub fn server_id(&self) -> String {
         self.registry.server_id()
     }
@@ -160,6 +169,7 @@ impl Access {
             .route("/api/access/profile", put(profile))
             .route("/api/access/devices", get(devices))
             .route("/api/access/devices/{id}", delete(revoke).put(set_limits))
+            .route("/api/access/roles", post(change_role))
             .route("/api/access/users", get(directory).post(create_user))
             .route(
                 "/api/access/users/{id}",
@@ -671,7 +681,11 @@ async fn authorize(
         (&Method::GET, "/api/access/session" | "/api/access/my-devices")
         | (&Method::POST, "/api/access/logout" | "/api/access/link-invitations")
         | (&Method::PUT, "/api/access/profile") => true,
-        (_, path) if path.starts_with("/api/access/users/") || path == "/api/access/users" => {
+        (_, path)
+            if path.starts_with("/api/access/users/")
+                || path == "/api/access/users"
+                || path == "/api/access/roles" =>
+        {
             principal.allows(P::AccessManage)
         }
         (&Method::PUT, path) if path.starts_with("/api/access/devices/") => {
@@ -924,6 +938,16 @@ async fn directory(
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<AccessDirectory>, Error> {
     access.registry.directory(&principal.0, now()).map(Json)
+}
+async fn change_role(
+    State(access): State<Arc<Access>>,
+    Extension(principal): Extension<Principal>,
+    Json(data): Json<acheflow_media_api::access::RoleChange>,
+) -> Result<Json<String>, Error> {
+    access
+        .registry
+        .change_role(&principal.0, data, now())
+        .map(Json)
 }
 async fn create_user(
     State(access): State<Arc<Access>>,

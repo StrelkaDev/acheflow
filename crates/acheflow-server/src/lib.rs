@@ -70,11 +70,12 @@ pub fn run_from(
     #[cfg(target_os = "macos")]
     {
         if args.infrastructure_only {
-            return run_parsed(args, request, Shutdown::new());
+            return run_parsed(args, request, Shutdown::new(), Vec::new());
         }
         std::thread::scope(|scope| {
             let backend = scope.spawn(move || {
-                run_parsed(args, request, Shutdown::new()).map_err(|error| error.to_string())
+                run_parsed(args, request, Shutdown::new(), Vec::new())
+                    .map_err(|error| error.to_string())
             });
             // AVFoundation delivers hardware changes through the main run loop, even
             // when discovery and capture are called from background threads.
@@ -84,7 +85,7 @@ pub fn run_from(
         })
     }
     #[cfg(not(target_os = "macos"))]
-    run_parsed(args, request, Shutdown::new())
+    run_parsed(args, request, Shutdown::new(), Vec::new())
 }
 
 /// Runs the headless backend while an embedding application owns the OS event loop.
@@ -94,24 +95,47 @@ pub fn run_with_shutdown(
     shutdown: Shutdown,
 ) -> Result<(), Box<dyn Error>> {
     let args = settings::Args::parse_from(args);
-    run_parsed(args, request, shutdown)
+    run_parsed(args, request, shutdown, Vec::new())
+}
+
+/// Trusted embedding hosts supply the installed package identity separately
+/// from the permission ID. Registration never grants a permission.
+pub type PermissionDefinition = (
+    String,
+    acheflow_media_api::access::Permission,
+    acheflow_media_api::access::Scope,
+);
+pub fn run_with_permissions(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    request: Option<acheflow_launcher::Request>,
+    shutdown: Shutdown,
+    definitions: Vec<PermissionDefinition>,
+) -> Result<(), Box<dyn Error>> {
+    run_parsed(
+        settings::Args::parse_from(args),
+        request,
+        shutdown,
+        definitions,
+    )
 }
 
 fn run_parsed(
     args: settings::Args,
     request: Option<acheflow_launcher::Request>,
     shutdown: Shutdown,
+    definitions: Vec<PermissionDefinition>,
 ) -> Result<(), Box<dyn Error>> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(serve(args, request, shutdown))
+        .block_on(serve(args, request, shutdown, definitions))
 }
 
 async fn serve(
     args: settings::Args,
     request: Option<acheflow_launcher::Request>,
     shutdown: Shutdown,
+    definitions: Vec<PermissionDefinition>,
 ) -> Result<(), Box<dyn Error>> {
     use acheflow_media_api::server::{ClientMode, ClientModes};
     let client_modes: ClientModes = match std::env::var("ACHEFLOW_CLIENT_MODES") {
@@ -177,6 +201,7 @@ async fn serve(
         let host = control::ControlHost::infrastructure();
         let runtime_shutdown = host.runtime.shutdown.clone();
         let access = access::Access::open(access_path, host.clone())?;
+        access.register_permissions(definitions)?;
         let app = discovery(std::net::SocketAddr::new(http_address.ip(), 0))
             .merge(server_workspace::routes(host))
             .merge(
@@ -232,6 +257,7 @@ async fn serve(
         .set(settings.egress_limit.clone());
     let control_host = control::ControlHost::new(runtime.clone());
     let access = access::Access::open(access_path, control_host.clone())?;
+    access.register_permissions(definitions)?;
     control_host.providers.set_server(&access.server_id())?;
     runtime.attach_store(workspace_store::Store::open(
         workspace_path,

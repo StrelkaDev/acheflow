@@ -10,10 +10,10 @@ impl Disk {
                 !hexadecimal(id, 32) || !valid_name(&u.name) || self.retired.contains(id)
             })
             || self.retired.iter().any(|id| !hexadecimal(id, 32))
-            || self
-                .users
-                .get(&self.owner_user)
-                .is_none_or(|u| u.grants != Permission::ALL.into_iter().collect())
+            || self.users.get(&self.owner_user).is_none_or(|u| {
+                !u.server.grants.contains(&Permission::AccessManage)
+                    || u.server.denials.contains(&Permission::AccessManage)
+            })
             || self
                 .devices
                 .iter()
@@ -44,13 +44,15 @@ impl Disk {
         if id == self.owner_user
             || id == actor.user.id
             || !actor.device.permissions.contains(&Permission::AccessManage)
-            || !target.grants.is_subset(&actor.device.permissions)
+            || !self
+                .resolve(target, true)?
+                .is_subset(&actor.device.permissions)
         {
             return Err(forbidden());
         }
         Ok(target)
     }
-    fn cancel_codes(&mut self, id: &str) {
+    pub(super) fn cancel_codes(&mut self, id: &str) {
         self.invitations.retain(|i| {
             i.target_user.as_deref() != Some(id)
                 && !(id == self.owner_user && i.issuer == "owner")
@@ -62,7 +64,7 @@ impl Disk {
     }
 }
 impl Registry {
-    fn administer<T>(
+    pub(super) fn administer<T>(
         &self,
         actor: &Session,
         now: u64,
@@ -79,9 +81,12 @@ impl Registry {
     pub fn directory(&self, actor: &Session, now: u64) -> Result<AccessDirectory> {
         let inner = self.inner.lock().map_err(|_| unavailable())?;
         let disk = &inner.disk;
-        disk.administrator(actor, now)?;
+        let actor = disk.administrator(actor, now)?;
         Ok(AccessDirectory {
+            actor_permissions: actor.device.permissions,
             users: disk.users.clone(),
+            permissions: disk.permissions.clone(),
+            roles: disk.roles.clone(),
             owner_user: disk.owner_user.clone(),
             devices: disk
                 .devices
@@ -107,11 +112,14 @@ impl Registry {
                 return Err(Error(400, "Enter a name of at most 80 bytes."));
             }
             access.name = access.name.trim().into();
-            if !access.grants.is_subset(&actor.device.permissions) {
+            if !disk
+                .resolve(&access, true)?
+                .is_subset(&actor.device.permissions)
+            {
                 return Err(forbidden());
             }
             if let Some(id) = id {
-                if disk.manage_user(actor, &id)?.grants != access.grants {
+                if disk.manage_user(actor, &id)? != &access {
                     disk.cancel_codes(&id)
                 }
                 disk.users.insert(id.clone(), access);
@@ -147,12 +155,12 @@ impl Registry {
                 .ok_or(Error(404, "Unknown device."))?
                 .device;
             if id == "owner"
-                || !disk.users[&device.user_id]
-                    .grants
+                || !disk.resolve(&disk.users[&device.user_id],true)?
                     .is_subset(&actor.device.permissions)
             {
                 return Err(forbidden());
             }
+            if limits.exclusions.iter().any(|p|disk.permissions.scope(p).is_none()) || matches!(&limits.ceiling,Ceiling::Only(set) if set.iter().any(|p|disk.permissions.scope(p).is_none())){return Err(Error(400,"Unknown permission."));}
             disk.devices
                 .iter_mut()
                 .find(|d| d.device.id == id)

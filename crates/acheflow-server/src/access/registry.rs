@@ -1,8 +1,10 @@
 mod browser_login;
 mod personal;
 pub(super) mod project_events;
+mod roles;
 pub(super) mod server_membership;
 mod users;
+use acheflow_media_api::access::{AccessRole, PermissionRegistry};
 use acheflow_media_api::access::{Device, Invitation, PairResponse, Permission, Session, User};
 pub(super) use personal::StoredPersonalAccount;
 use serde::{Deserialize, Serialize};
@@ -15,7 +17,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
-const STORE_VERSION: u32 = 6;
+const STORE_VERSION: u32 = 7;
 const SESSION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const INVITE_MS: u64 = 10 * 60 * 1000;
 const ATTEMPT_MS: u64 = 15 * 60 * 1000;
@@ -91,6 +93,10 @@ struct StoredInvite {
 #[serde(deny_unknown_fields)]
 struct Disk {
     version: u32,
+    #[serde(skip)]
+    permissions: PermissionRegistry,
+    catalog: PermissionRegistry,
+    roles: BTreeMap<String, AccessRole>,
     users: BTreeMap<String, UserAccess>,
     retired: BTreeSet<String>,
     #[serde(default)]
@@ -118,7 +124,7 @@ impl Disk {
                 user_id: self.owner_user.clone(),
                 id: "owner".into(),
                 name: "Local server owner".into(),
-                permissions: Permission::ALL.into_iter().collect(),
+                permissions: self.effective(&self.owner_user).ok()?,
                 expires_at_ms: u64::MAX,
             }
         } else {
@@ -132,7 +138,7 @@ impl Disk {
                 user_id: d.user_id.clone(),
                 name: d.name.clone(),
                 expires_at_ms: d.expires_at_ms,
-                permissions: d.limits.effective(&self.users.get(&d.user_id)?.grants),
+                permissions: d.limits.effective(&self.effective(&d.user_id).ok()?),
             }
         };
         Some(Session {
@@ -276,6 +282,7 @@ impl Registry {
                     }
                 }
                 disk.validate_users()?;
+                disk.validate_roles()?;
                 disk.validate_personal()?;
                 disk.server_membership.validate(&disk.server_id)?;
                 disk.server_membership.confirm_directory_seal(&path)?;
@@ -303,12 +310,13 @@ impl Registry {
                 let owner_user = random(16)?;
                 let disk = Disk {
                     version: STORE_VERSION,
+                    permissions: Default::default(),
+                    catalog: Default::default(),
+                    roles: roles::templates(),
                     users: BTreeMap::from([(
                         owner_user.clone(),
-                        UserAccess {
-                            name: "Server owner".into(),
-                            grants: Permission::ALL.into_iter().collect(),
-                        },
+                        PermissionRegistry::default()
+                            .split("Server owner".into(), Permission::BOOTSTRAP.into()),
                     )]),
                     retired: Default::default(),
                     owner_user,
@@ -425,7 +433,8 @@ impl Registry {
             inner.disk.administrator(actor, now)?
         };
         let permissions = if let Some(id) = &target {
-            inner.disk.manage_user(&actor, id)?.grants.clone()
+            inner.disk.manage_user(&actor, id)?;
+            inner.disk.effective(id)?
         } else {
             permissions
         };
@@ -520,22 +529,25 @@ impl Registry {
             match invite.target_user {
                 Some(id) if id == issuer.user.id => (id, Ceiling::Only(invite.permissions)),
                 Some(id) => {
-                    if next.manage_user(&issuer, &id)?.grants != invite.permissions {
+                    next.manage_user(&issuer, &id)?;
+                    if next.effective(&id)? != invite.permissions {
                         return Err(forbidden());
                     }
                     (id, Ceiling::Unrestricted)
                 }
                 None => {
                     next.administrator(&issuer, now)?;
-                    let id = next.add_user(UserAccess {
-                        name: invite
-                            .participant_name
-                            .as_deref()
-                            .unwrap_or(name)
-                            .trim()
-                            .into(),
-                        grants: invite.permissions,
-                    })?;
+                    let id = next.add_user(
+                        next.permissions.split(
+                            invite
+                                .participant_name
+                                .as_deref()
+                                .unwrap_or(name)
+                                .trim()
+                                .into(),
+                            invite.permissions,
+                        ),
+                    )?;
                     (id, Ceiling::Unrestricted)
                 }
             }

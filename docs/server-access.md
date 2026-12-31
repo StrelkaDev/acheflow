@@ -9,7 +9,7 @@ configuration and capability policy removed; scene/source details also require
 studio or scene-control rights.
 
 The server separates users and devices. Personal provider credentials stay on
-each originating device; sending requires both current Acheflow `chat_send` and
+each originating device; sending requires both current Acheflow `acheflow:chat_send` and
 platform permission. Shared chat reading grants neither sending nor
 moderation. The server collector has its own independently authorized service
 account. See [extension ownership](extensions.md#connect-chat-and-send).
@@ -148,8 +148,10 @@ your user with the issuing device’s current permissions. Use it only on your o
 devices: linked devices share an Acheflow identity. Platform accounts remain device-local,
 and linking never combines device permissions.
 
-To add someone else, open **Network → Participants** and use **Invite a participant**, choose a role and select
+To add someone else, open **Network → Participants** and use **Invite a participant**, choose a preset and select
 **Create invitation**. This always creates a separate user, even if names match.
+Quick invitation presets copy individual grants into their respective scopes.
+For ongoing role assignments, create a user under **Server users** first.
 Viewer and Scene operator open Live. Chat and Moderator open Moderation.
 Relay operator opens Relay. Operator and Administrator include all three modes.
 Under **Customize permissions**, select **Client modes** and the individual
@@ -163,7 +165,7 @@ available mode the client selects it automatically. If none are available,
 Network and Settings remain accessible. Mode grants control navigation.
 Server APIs still check each action independently.
 
-The server requires access store version 6. An older or incompatible file
+The server requires access store version 7. An older or incompatible file
 blocks startup and remains untouched. Keep the existing directory private.
 Start the local server with a fresh configuration in an empty directory,
 bootstrap the owner, recreate settings and projects, then invite users and
@@ -632,6 +634,26 @@ the directory. Use the user ID to distinguish identical names. Under
 Give the code only to that user. Anyone redeeming it joins their account
 and inherits future grants. The participant enters a separate device name.
 
+Open **Roles and templates** and choose the server or project section.
+Create a role with a name and explicit grants, or open a template, enter a
+role name and choose **Create role from saved template**. Save any changes
+to template permissions before copying. Editing a template leaves existing
+roles unchanged. Editing a role changes access for all assignees. Confirming
+removal clears its assignments. A role name never conveys ownership.
+
+Under **Manage**, select any number of roles in each section. **Server
+permissions** cover administration, package installation and upload, team
+chat and client modes. **Studio project access** enables a separate set of
+roles and permissions for the current Studio project. Turning it off and
+saving clears that assignment. Independent per-project memberships are
+tracked under ACL-11. Select the appropriate server mode as well as the
+project actions a participant needs.
+
+**Individual grants** add to the union of assigned roles. **Explicit denials**
+block the selected actions from every source in that scope. Removing one
+role leaves other sources intact. Removing a denial restores only rights
+still granted and allowed on that device.
+
 Open a device by name and ID to restrict it. **Use an allowlist** limits
 access to selected permissions. An empty list blocks every grant.
 **Remove allowlist** restores inheritance. **Device exclusions** always win.
@@ -655,7 +677,7 @@ The store limits retained users to 1,024 and active devices to 128.
 | View studio | Counters, image previews, public scenes and visual documents |
 | View interactive | Polls, rules, donations and interactive state |
 | Read chat / Send chat | Independent merged-chat read and typed send rights |
-| Delete chat messages / Timeout chat users | Independent `chat_delete` and `user_timeout` grants for [personal moderation](extensions.md#moderate-chat). Both require Read chat. |
+| Delete chat messages / Timeout chat users | Independent `acheflow:chat_delete` and `acheflow:user_timeout` grants for [personal moderation](extensions.md#moderate-chat). Both require Read chat. |
 | Send chat as the server | Send through a shared integration, or claim and report delegated sends from a Studio executor that can run extensions |
 | Control scenes | Existing spatial-scene commands |
 | Start / stop media | Stop/restart outputs and refresh encoder capabilities |
@@ -705,12 +727,13 @@ Access responses are non-cacheable. Unknown API routes are denied by default.
 | `POST /api/access/link-invitations` | Create `{permissions: [...]}` for the caller’s own user; grants must be a nonempty subset of the issuing device |
 | `GET /api/access/my-devices` | List the caller’s active linked devices without tokens |
 | `POST /api/access/invitations` | Administrator: invite a new participant with `{permissions: [...]}`; return the code once |
-| `GET /api/access/users` | Read owner ID, users keyed by ID and active device/limits pairs |
-| `POST /api/access/users` | Create a user with `{name, grants: [...]}` and return the user ID |
-| `PUT /api/access/users/{id}` | Replace name and grants together |
+| `GET /api/access/users` | Read owner ID, actor permissions, active definitions, roles, users and active device/limits pairs |
+| `POST /api/access/users` | Create a user with `{name, server, project}` and return the user ID |
+| `PUT /api/access/users/{id}` | Replace name and both assignments together |
+| `POST /api/access/roles` | Save, copy or remove a role or template and return its ID |
 | `DELETE /api/access/users/{id}` | Remove a user and revoke all their devices |
 | `POST /api/access/users/{id}/invitations` | Issue a one-use code for an existing user |
-| `PUT /api/access/devices/{id}` | Set `{"ceiling":{"only":["chat_read"]},"exclusions":[]}` or use `"unrestricted"` as the ceiling |
+| `PUT /api/access/devices/{id}` | Set `{"ceiling":{"only":["acheflow:chat_read"]},"exclusions":[]}` or use `"unrestricted"` as the ceiling |
 | `GET /api/access/devices` | List paired devices and grants without tokens |
 | `DELETE /api/access/devices/{id}` | Revoke a device and its outstanding invitations |
 | `GET /api/access/personal-accounts/{workspace}` | List only the authenticated user’s personal account metadata |
@@ -732,9 +755,25 @@ Access responses are non-cacheable. Unknown API routes are denied by default.
 
 Native pairing adds `X-Acheflow-Client: native` to receive its new token in the
 response body. This controls delivery format, not authority. Permission identifiers
-are shared API snake-case values, for example `studio_view`, `chat_read` and
-`access_manage`. Invalid/revoked sessions return 401, denied grants 403 and rate
+use the shared API namespace, for example `acheflow:studio_view`, `acheflow:chat_read` and
+`acheflow:access_manage`. Invalid/revoked sessions return 401, denied grants 403 and rate
 limits 429.
+
+Both assignments use `{"roles":[],"grants":[],"denials":[]}`. Set
+`project` to `null` for server-only access. A role request uses
+`{"action":"save","id":null,"role":{"scope":"project","name":"Reader","template":false,"grants":["acheflow:chat_read"]}}`.
+Use the returned ID to update that role. Copy with
+`{"action":"copy","template":"<template-id>","name":"Reader"}` or remove
+with `{"action":"remove","id":"<role-id>"}`.
+
+An embedding host can pass package, permission ID and scope to
+`acheflow_server::run_with_permissions`. The built-in server needs no
+external registry. Manifest discovery is tracked under EXT-04. Registration
+grants nothing. Only the local owner credential can initialize or revoke
+a custom owner grant through **Owner grant** or
+`{"action":"owner_permission","permission":"review:inspect","grant":true}`
+on the roles endpoint. Paired devices cannot bootstrap grants. Missing
+definitions stay dormant until registered again under the same ID and scope.
 
 The separate loopback MCP listener retains its explicitly configured operator,
 reader and workspace-pinned executor credentials. Device tokens do not become MCP

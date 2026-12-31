@@ -1,4 +1,19 @@
 use super::*;
+use acheflow_media_api::access::{AccessRole, Assignment, PermissionRegistry, RoleChange, Scope};
+use std::collections::BTreeMap;
+mod roles;
+use roles::RolePanel;
+type Roles = BTreeMap<String, AccessRole>;
+fn manageable(user: &UserAccess, roles: &Roles, available: &BTreeSet<P>) -> bool {
+    std::iter::once(&user.server).chain(&user.project).all(|a| {
+        a.grants.is_subset(available)
+            && a.denials.is_subset(available)
+            && a.roles
+                .iter()
+                .all(|id| roles.get(id).is_some_and(|r| r.grants.is_subset(available)))
+    })
+}
+
 use acheflow_media_api::access::{AccessDirectory, Ceiling, DeviceLimits, Invitation, UserAccess};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -13,6 +28,7 @@ pub(super) fn Directory(url: String, actor: Session) -> Element {
     let mut error = use_signal(String::new);
     let mut show = use_signal(|| false);
     let mut code = use_signal(String::new);
+    let mut revision = use_signal(|| 0_u64);
     let mut selection = use_signal(|| None::<String>);
     let submit = use_callback(move |Change(method, path, body): Change| {
         if *busy.peek() {
@@ -35,6 +51,7 @@ pub(super) fn Directory(url: String, actor: Session) -> Element {
                     code.set(decode::<Invitation>(response).await?.code);
                 } else {
                     decode::<Value>(response).await?;
+                    revision += 1;
                     selection.set(None);
                     directory.restart();
                 }
@@ -56,17 +73,17 @@ pub(super) fn Directory(url: String, actor: Session) -> Element {
             return rsx! {div {class:"access-error",{crate::localization::tr_text(message)} ActionButton {onclick:move |_|directory.restart(),{tr("Refresh")}}}};
         }
     };
-    let available = &actor.device.permissions;
+    let available = &data.actor_permissions;
     let selected = selection();
     rsx! {section {class:"access-card access-participants-card",
        div {class:"access-card-heading",h3 {{tr("Server users")}}
-           ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{selection.set(None);code.set(String::new());directory.restart();},{tr("Refresh")}}
+           ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{selection.set(None);code.set(String::new());revision+=1;directory.restart();},{tr("Refresh")}}
        }
        if !error.read().is_empty(){div {class:"access-error",role:"alert",{crate::localization::tr_text(error())}}}
        if let Some(id)=selected {
            ActionButton {class:"access-text-button",disabled:busy(),onclick:move |_|{selection.set(None);error.set(String::new());code.set(String::new())},{tr("Back")}}
-           if id.is_empty() || data.users.get(&id).is_some_and(|u|u.grants.is_subset(available) && id!=actor.user.id && id!=data.owner_user){
-               UserEditor {key:"user-{id}",id:id.clone(),initial:data.users.get(&id).cloned(),available:available.clone(),busy:busy(),submit}
+           if id.is_empty() || data.users.get(&id).is_some_and(|u|manageable(u,&data.roles,available) && id!=actor.user.id && id!=data.owner_user){
+               UserEditor {registry:data.permissions.clone(),roles:data.roles.clone(),key:"user-{id}",id:id.clone(),initial:data.users.get(&id).cloned(),available:available.clone(),busy:busy(),submit}
            }
            if !code.read().is_empty(){
                label {class:"field",span {{tr("One-time invitation code")}} input {r#type:if show(){"text"}else{"password"},readonly:true,value:code()}}
@@ -74,14 +91,15 @@ pub(super) fn Directory(url: String, actor: Session) -> Element {
                p {{tr("One use. Expires 10 minutes after creation.")}}
            }
            for (device,limits) in data.devices.iter().filter(|(d,_)|d.user_id==id){
-               LimitsEditor {key:"limits-{device.id}",device:device.clone(),initial:limits.clone(),busy:busy(),submit}
+               LimitsEditor {registry:data.permissions.clone(),key:"limits-{device.id}",device:device.clone(),initial:limits.clone(),busy:busy(),submit}
            }
        } else {
+           RolePanel {key:"roles-{revision}",registry:data.permissions.clone(),roles:data.roles.clone(),available:available.clone(),bootstrap:actor.device.id=="owner",busy:busy(),submit}
            ActionButton {class:"primary",disabled:busy(),onclick:move |_|selection.set(Some(String::new())),{tr("Create user")}}
            for (id,user) in &data.users {
                {let key=id.clone();let count=data.devices.iter().filter(|(d,_)|&d.user_id==id).count();
                rsx!{div {class:"access-device-row",div {class:"access-device-copy",strong {"{user.name}"} p {"{id}"} p {{trf("{0} devices", &[&count])}}}
-               ActionButton {class:"access-text-button",disabled:busy() || !user.grants.is_subset(available),onclick:move |_|selection.set(Some(key.clone())),{tr("Manage")}}
+               ActionButton {class:"access-text-button",disabled:busy() || !manageable(user,&data.roles,available),onclick:move |_|selection.set(Some(key.clone())),{tr("Manage")}}
                }}}
            }
        }
@@ -96,30 +114,36 @@ async fn get_directory(url: String) -> Result<AccessDirectory, String> {
 fn UserEditor(
     id: String,
     initial: Option<UserAccess>,
+    registry: PermissionRegistry,
+    roles: Roles,
     available: BTreeSet<P>,
     busy: bool,
     submit: Callback<Change>,
 ) -> Element {
     let mut name = use_signal(|| initial.as_ref().map(|u| u.name.clone()).unwrap_or_default());
-    let grants = use_signal(|| {
-        initial
-            .as_ref()
-            .map(|u| u.grants.clone())
-            .unwrap_or_default()
-    });
+    let server = use_assignment(initial.as_ref().map(|u| &u.server));
+    let project = use_assignment(initial.as_ref().and_then(|u| u.project.as_ref()));
+    let mut member = use_signal(|| initial.as_ref().is_none_or(|u| u.project.is_some()));
+    let draft = move || UserAccess {
+        name: name(),
+        server: server.value(),
+        project: member().then(|| project.value()),
+    };
     let mut confirm = use_signal(|| false);
     let path = format!("users/{id}");
     let invitation = format!("{path}/invitations");
     let update = path.clone();
     rsx! {
     label {class:"field",span {{tr("Participant name")}} input {value:name(),disabled:busy,maxlength:80,oninput:move|e|name.set(e.value())}}
-    PermissionEditor {grants,available,busy}
+    AssignmentEditor {scope:Scope::Server,fields:server,registry:registry.clone(),available:available.clone(),roles:roles.clone(),busy}
+    ActionButton {class:"access-permission",pressed:Some(member()),disabled:busy,onclick:move |_|member.set(!member()),if member(){"✓ "}{tr("Studio project access")}}
+    if member(){AssignmentEditor {scope:Scope::Project,fields:project,registry,available,roles,busy}}
     ActionButton {class:"primary",disabled:busy||!valid_participant_name(name.read().trim()),onclick:move |_|{
        let (method,path)=if id.is_empty(){(Method::POST,"users".into())}else{(Method::PUT,update.clone())};
-       submit.call(Change(method,path,json!(UserAccess{name:name(),grants:grants()})));
+       submit.call(Change(method,path,json!(draft())));
     },{tr("Save")}}
     if let Some(current)=initial{
-       ActionButton {class:"access-text-button",disabled:busy || name()!=current.name || grants()!=current.grants,onclick:move |_|submit.call(Change(Method::POST,invitation.clone(),json!({}))),{tr("Invite device to this user")}}
+       ActionButton {class:"access-text-button",disabled:busy || draft()!=current,onclick:move |_|submit.call(Change(Method::POST,invitation.clone(),json!({}))),{tr("Invite device to this user")}}
        if confirm(){
            ActionButton {class:"access-revoke",disabled:busy,onclick:move |_|submit.call(Change(Method::DELETE,path.clone(),json!({}))),{tr("Confirm removal and revoke all devices")}}
        }else{
@@ -133,9 +157,15 @@ fn UserEditor(
 fn LimitsEditor(
     device: Device,
     initial: DeviceLimits,
+    registry: PermissionRegistry,
     busy: bool,
     submit: Callback<Change>,
 ) -> Element {
+    let all = registry
+        .in_scope(Scope::Server)
+        .union(&registry.in_scope(Scope::Project))
+        .copied()
+        .collect::<BTreeSet<_>>();
     let mut open = use_signal(|| false);
     let mut inherit = use_signal(|| matches!(initial.ceiling, Ceiling::Unrestricted));
     let allowed = use_signal(|| match &initial.ceiling {
@@ -147,9 +177,9 @@ fn LimitsEditor(
     ActionButton {class:"access-custom-toggle",expanded:Some(open()),onclick:move |_|open.set(!open()),"{device.name} · {device.id}"}
     if open(){
     ActionButton {class:"access-text-button",disabled:busy,onclick:move |_|inherit.set(!inherit()),if inherit(){{tr("Use an allowlist")}}else{{tr("Remove allowlist")}}}
-    if !inherit(){h4 {{tr("Device allowlist")}}PermissionEditor {grants:allowed,available:P::ALL.into_iter().collect::<BTreeSet<_>>(),busy}}
+    if !inherit(){h4 {{tr("Device allowlist")}}PermissionEditor {grants:allowed,available:all.clone(),busy}}
     h4 {{tr("Device exclusions")}}
-    PermissionEditor {grants:excluded,available:P::ALL.into_iter().collect::<BTreeSet<_>>(),busy}
+    PermissionEditor {grants:excluded,available:all.clone(),busy}
     ActionButton {class:"primary",disabled:busy,onclick:move |_|{
        let ceiling=if inherit(){Ceiling::Unrestricted}else{Ceiling::Only(allowed())};
        submit.call(Change(Method::PUT,format!("devices/{}",device.id),json!(DeviceLimits{ceiling,exclusions:excluded()})));
@@ -158,57 +188,146 @@ fn LimitsEditor(
     }}
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[tokio::test]
-async fn removal_requires_a_second_activation_before_sending_delete() {
-    use blitz_dom::Document;
-    use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
-    use dioxus_native::DioxusDocument;
-    use std::{cell::Cell, rc::Rc};
-    fn panel() -> Element {
-        let sent = use_context::<Rc<Cell<usize>>>();
-        let submit = use_callback(move |Change(method, path, _): Change| {
-            assert_eq!(method, Method::DELETE);
-            assert_eq!(path, "users/fixture");
-            sent.set(sent.get() + 1);
-        });
-        rsx! {UserEditor{id:"fixture".to_owned(),initial:Some(UserAccess{name:"Alice".into(),grants:Default::default()}),available:BTreeSet::new(),busy:false,submit}}
+#[derive(Clone, Copy, PartialEq)]
+struct Fields {
+    grants: Signal<BTreeSet<P>>,
+    denials: Signal<BTreeSet<P>>,
+    roles: Signal<BTreeSet<String>>,
+}
+fn use_assignment(initial: Option<&Assignment>) -> Fields {
+    Fields {
+        grants: use_signal(|| initial.map(|a| a.grants.clone()).unwrap_or_default()),
+        denials: use_signal(|| initial.map(|a| a.denials.clone()).unwrap_or_default()),
+        roles: use_signal(|| initial.map(|a| a.roles.clone()).unwrap_or_default()),
     }
-    let sent = Rc::new(Cell::new(0usize));
-    let mut doc = DioxusDocument::new(
-        VirtualDom::new(panel).with_root_context(sent.clone()),
-        blitz_dom::DocumentConfig {
-            font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
-                "../../assets/DejaVuSans.woff2"
-            ))),
-            ..Default::default()
-        },
-    );
-    doc.initial_build();
-    for expected in [0, 1] {
-        doc.inner.borrow_mut().resolve(0.);
-        let id = doc
-            .inner
-            .borrow()
-            .query_selector(".access-revoke")
-            .unwrap()
-            .unwrap();
-        doc.inner.borrow_mut().set_focus_to(id);
-        doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
-            key: Key::Character(" ".into()),
-            code: Code::Space,
-            modifiers: Modifiers::empty(),
-            location: Location::Standard,
-            is_auto_repeating: false,
-            is_composing: false,
-            state: KeyState::Pressed,
-            text: None,
-        }));
-        for _ in 0..40 {
-            if !doc.poll(None) {
-                break;
-            }
+}
+impl Fields {
+    fn value(self) -> Assignment {
+        Assignment {
+            grants: (self.grants)(),
+            denials: (self.denials)(),
+            roles: (self.roles)(),
         }
-        assert_eq!(sent.get(), expected);
+    }
+}
+fn scope_label(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Server => tr("Server permissions"),
+        Scope::Project => tr("Project permissions"),
+    }
+}
+#[component]
+fn AssignmentEditor(
+    scope: Scope,
+    fields: Fields,
+    registry: PermissionRegistry,
+    available: BTreeSet<P>,
+    roles: Roles,
+    busy: bool,
+) -> Element {
+    let choices = registry
+        .in_scope(scope)
+        .intersection(&available)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut selected = fields.roles;
+    let mut direct = use_signal(|| !fields.grants.peek().is_empty());
+    let mut denied = use_signal(|| !fields.denials.peek().is_empty());
+    rsx! {div{class:"access-custom",
+    h4{{scope_label(scope)}}
+    for (id,role) in roles.into_iter().filter(|(_,r)|!r.template&&r.scope==scope&&r.grants.is_subset(&available)){
+    {let checked=selected.read().contains(&id);
+    rsx!{ActionButton{class:"access-permission",pressed:Some(checked),disabled:busy,onclick:move |_|{let mut set=selected.write();if !set.remove(&id){set.insert(id.clone());}},span{class:"access-check",if checked{"✓"}}"{role.name}"}}}
+    }
+    ActionButton{class:"access-custom-toggle",expanded:Some(direct()),onclick:move |_|direct.set(!direct()),{tr("Individual grants")}" · {fields.grants.read().len()}"}
+    if direct(){PermissionEditor{grants:fields.grants,available:choices.clone(),busy}}
+    ActionButton{class:"access-custom-toggle",expanded:Some(denied()),onclick:move |_|denied.set(!denied()),{tr("Explicit denials")}" · {fields.denials.read().len()}"}
+    if denied(){p{{tr("Denials override all roles and individual grants.")}}PermissionEditor{grants:fields.denials,available:choices,busy}}
+    }}
+}
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+    #[tokio::test]
+    async fn removal_requires_a_second_activation_before_sending_delete() {
+        fn panel() -> Element {
+            let sent = use_context::<Rc<Cell<usize>>>();
+            let submit = use_callback(move |Change(method, path, _): Change| {
+                assert_eq!(method, Method::DELETE);
+                assert_eq!(path, "users/fixture");
+                sent.set(sent.get() + 1);
+            });
+            rsx! {UserEditor{roles:Roles::new(),registry:PermissionRegistry::default(),id:"fixture".to_owned(),initial:Some(PermissionRegistry::default().split("Alice".into(),Default::default())),available:BTreeSet::new(),busy:false,submit}}
+        }
+        activate(panel, &[(".access-revoke", 0), (".access-revoke", 1)]);
+    }
+
+    #[tokio::test]
+    async fn role_editor_copies_saved_template_with_its_own_identity() {
+        fn panel() -> Element {
+            let sent = use_context::<Rc<Cell<usize>>>();
+            let submit = use_callback(move |Change(method, path, body): Change| {
+                assert_eq!(method, Method::POST);
+                assert_eq!(path, "roles");
+                assert_eq!(
+                    body,
+                    json!({"action":"copy","template":"fixture","name":"Reader"})
+                );
+                sent.set(sent.get() + 1);
+            });
+            let role = AccessRole {
+                name: "Reader".into(),
+                template: true,
+                scope: Scope::Project,
+                grants: [P::ChatRead].into(),
+            };
+            rsx! {roles::RoleEditor{id:Some("fixture".to_owned()),role,registry:PermissionRegistry::default(),available:[P::ChatRead].into_iter().collect::<BTreeSet<_>>(),busy:false,submit}}
+        }
+        activate(panel, &[(".access-text-button", 1)]);
+    }
+
+    fn activate(panel: fn() -> Element, steps: &[(&str, usize)]) {
+        use blitz_dom::Document;
+        use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
+        use dioxus_native::DioxusDocument;
+
+        let sent = Rc::new(Cell::new(0usize));
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(panel).with_root_context(sent.clone()),
+            blitz_dom::DocumentConfig {
+                font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
+                    "../../assets/DejaVuSans.woff2"
+                ))),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        for &(selector, expected) in steps {
+            doc.inner.borrow_mut().resolve(0.);
+            let id = doc
+                .inner
+                .borrow()
+                .query_selector(selector)
+                .unwrap()
+                .unwrap();
+            doc.inner.borrow_mut().set_focus_to(id);
+            doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+                key: Key::Character(" ".into()),
+                code: Code::Space,
+                modifiers: Modifiers::empty(),
+                location: Location::Standard,
+                is_auto_repeating: false,
+                is_composing: false,
+                state: KeyState::Pressed,
+                text: None,
+            }));
+            for _ in 0..40 {
+                if !doc.poll(None) {
+                    break;
+                }
+            }
+            assert_eq!(sent.get(), expected);
+        }
     }
 }

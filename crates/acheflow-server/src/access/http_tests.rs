@@ -5397,7 +5397,7 @@ async fn browser_cookie_is_host_scoped_http_only_secure_and_csrf_checks_ignore_f
             "POST",
             "/api/access/invitations",
             Some(&owner),
-            serde_json::json!({"permissions":["studio_view"]}),
+            serde_json::json!({"permissions":["acheflow:studio_view"]}),
             None,
         )
         .await,
@@ -6076,7 +6076,7 @@ async fn personal_profile_and_link_routes_are_available_without_access_manage() 
             "POST",
             "/api/access/invitations",
             Some(token),
-            serde_json::json!({"permissions":["studio_view"]}),
+            serde_json::json!({"permissions":["acheflow:studio_view"]}),
             None
         )
         .await
@@ -6089,7 +6089,7 @@ async fn personal_profile_and_link_routes_are_available_without_access_manage() 
             "POST",
             "/api/access/link-invitations",
             Some(token),
-            serde_json::json!({"permissions":["access_manage"]}),
+            serde_json::json!({"permissions":["acheflow:access_manage"]}),
             None
         )
         .await
@@ -6103,7 +6103,7 @@ async fn personal_profile_and_link_routes_are_available_without_access_manage() 
             "POST",
             "/api/access/link-invitations",
             Some(token),
-            serde_json::json!({"permissions":["studio_view"], "user_id":"someone-else"}),
+            serde_json::json!({"permissions":["acheflow:studio_view"], "user_id":"someone-else"}),
             None
         )
         .await
@@ -6115,7 +6115,7 @@ async fn personal_profile_and_link_routes_are_available_without_access_manage() 
         "POST",
         "/api/access/link-invitations",
         Some(token),
-        serde_json::json!({"permissions":["studio_view"]}),
+        serde_json::json!({"permissions":["acheflow:studio_view"]}),
         None,
     )
     .await;
@@ -6323,7 +6323,11 @@ async fn infrastructure_only_serves_the_directory_without_studio_execution() {
     };
     tokio::time::timeout(Duration::from_secs(15), async {
         tokio::join!(
-            async { crate::serve(args, None, shutdown.clone()).await.unwrap() },
+            async {
+                crate::serve(args, None, shutdown.clone(), Vec::new())
+                    .await
+                    .unwrap()
+            },
             check
         );
     })
@@ -6398,7 +6402,7 @@ async fn user_administration_and_empty_device_ceiling_are_enforced_over_http() {
         "POST",
         users,
         admin,
-        json!({"name":"Alex","grants":["chat_read"]}),
+        json!({"name":"Alex","server":{"grants":[],"roles":[],"denials":[]},"project":{"grants":["acheflow:chat_read"],"roles":[],"denials":[]}}),
         None,
     )
     .await;
@@ -6460,7 +6464,7 @@ async fn user_administration_and_empty_device_ceiling_are_enforced_over_http() {
             "PUT",
             &path,
             admin,
-            json!({"name":"Updated","grants":["studio_view"]}),
+            json!({"name":"Updated","server":{"grants":[],"roles":[],"denials":[]},"project":{"grants":["acheflow:studio_view"],"roles":[],"denials":[]}}),
             None
         )
         .await
@@ -6483,4 +6487,40 @@ async fn user_administration_and_empty_device_ceiling_are_enforced_over_http() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn role_grants_and_user_denials_are_checked_on_direct_http_requests() {
+    use serde_json::json;
+    let (_dir, _access, app, owner) = fixture();
+    let admin = Some(owner.as_str());
+    let pair = paired(&app, &owner, &[P::ChatRead]).await;
+    let token = pair.token.as_deref();
+    let roles = "/api/access/roles";
+    let copy = json!({"action":"copy","template":"viewer","name":"Read only"});
+    assert_eq!(
+        call(&app, "POST", roles, token, copy.clone(), None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let role = value(call(&app, "POST", roles, admin, copy, None).await).await;
+    assert!(role.is_string());
+    let path = format!("/api/access/users/{}", pair.session.user.id);
+    let mut user = json!({"name":"Member","server":{"roles":[],"grants":[],"denials":[]},"project":{"roles":[role],"grants":[P::ChatRead],"denials":[P::ChatRead,P::StudioView,P::InteractiveView]}});
+    for expected in [StatusCode::FORBIDDEN, StatusCode::OK] {
+        assert_eq!(
+            call(&app, "PUT", &path, admin, user.clone(), None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&app, "GET", "/api/control/state", token, json!(null), None)
+                .await
+                .status(),
+            expected
+        );
+        user["project"]["denials"] = json!([]);
+    }
 }

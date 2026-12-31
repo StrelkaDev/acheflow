@@ -781,7 +781,7 @@ fn incompatible_access_stores_are_left_intact() {
     drop(registry);
     let mut disk: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
-    for version in 1..=5 {
+    for version in 1..=6 {
         disk["version"] = version.into();
         let bytes = serde_json::to_vec(&disk).unwrap();
         std::fs::write(dir.path(), &bytes).unwrap();
@@ -792,12 +792,10 @@ fn incompatible_access_stores_are_left_intact() {
 
 #[test]
 fn user_grants_and_per_registration_limits_survive_restart_and_removal() {
-    use acheflow_media_api::access::{Ceiling, DeviceLimits, UserAccess};
+    use acheflow_media_api::access::{Ceiling, DeviceLimits, PermissionRegistry};
     let (dir, registry, owner) = setup();
-    let mut user = UserAccess {
-        name: " Alice ".into(),
-        grants: permissions(&[P::ChatRead, P::ChatSend]),
-    };
+    let mut user = PermissionRegistry::default()
+        .split(" Alice ".into(), permissions(&[P::ChatRead, P::ChatSend]));
     let id = registry.save_user(&owner, None, user.clone(), NOW).unwrap();
     assert_eq!(
         registry.directory(&owner, NOW).unwrap().users[&id].name,
@@ -829,7 +827,7 @@ fn user_grants_and_per_registration_limits_survive_restart_and_removal() {
         .limits(&owner, &b.session.device.id, limits.clone(), NOW)
         .unwrap();
     let pending = registry.user_invite(&owner, id.clone(), NOW).unwrap();
-    user.grants.insert(P::LiveMode);
+    user.server.grants.insert(P::LiveMode);
     user.name = "New name".into();
     registry
         .save_user(&owner, Some(id.clone()), user.clone(), NOW)
@@ -838,7 +836,10 @@ fn user_grants_and_per_registration_limits_survive_restart_and_removal() {
     drop(registry);
     let registry = Registry::open(dir.path()).unwrap();
     let current = |token: &Option<String>| registry.authenticate(token.as_ref().unwrap(), NOW);
-    assert_eq!(current(&a.token).unwrap().device.permissions, user.grants);
+    assert_eq!(
+        current(&a.token).unwrap().device.permissions,
+        permissions(&[P::ChatRead, P::ChatSend, P::LiveMode])
+    );
     assert_eq!(
         current(&b.token).unwrap().device.permissions,
         permissions(&[P::ChatRead])
@@ -868,7 +869,7 @@ fn user_grants_and_per_registration_limits_survive_restart_and_removal() {
 
 #[test]
 fn restricted_manager_cannot_restore_own_rights_or_manage_more_powerful_users() {
-    use acheflow_media_api::access::{Ceiling, DeviceLimits, UserAccess};
+    use acheflow_media_api::access::{Ceiling, DeviceLimits, PermissionRegistry};
     let (_dir, registry, owner) = setup();
     let rights = permissions(&[P::AccessManage, P::StudioView]);
     let code = registry.invite(&owner, rights.clone(), NOW).unwrap().code;
@@ -876,10 +877,8 @@ fn restricted_manager_cannot_restore_own_rights_or_manage_more_powerful_users() 
         .pair(&code, "Manager", "peer", NOW)
         .unwrap()
         .session;
-    let target = UserAccess {
-        name: "Viewer".into(),
-        grants: permissions(&[P::StudioView]),
-    };
+    let target =
+        PermissionRegistry::default().split("Viewer".into(), permissions(&[P::StudioView]));
     let user = registry
         .save_user(&manager, None, target.clone(), NOW)
         .unwrap();
@@ -902,10 +901,7 @@ fn restricted_manager_cannot_restore_own_rights_or_manage_more_powerful_users() 
             .save_user(
                 &manager,
                 Some(user.clone()),
-                UserAccess {
-                    name: "Other".into(),
-                    grants: Default::default()
-                },
+                PermissionRegistry::default().split("Other".into(), Default::default()),
                 NOW
             )
             .is_err()
@@ -919,5 +915,159 @@ fn restricted_manager_cannot_restore_own_rights_or_manage_more_powerful_users() 
         registry
             .pair(&pending.code, "Expired", "peer", NOW)
             .is_err()
+    );
+}
+
+#[test]
+fn registered_permissions_require_explicit_grants_and_matching_scope_after_restart() {
+    use acheflow_media_api::access::{PermissionRegistry, RoleChange, Scope};
+    let (dir, registry, owner) = setup();
+    for bad in ["foo", "foo:", "a:b:c", "A:b", "foo:.test", "a:b ", "a.b:c"] {
+        assert!(P::parse(bad).is_none());
+    }
+    let custom = P::parse("review:inspect").unwrap();
+    let definition = ("review".into(), custom, Scope::Project);
+    assert!(
+        registry
+            .register_permissions(vec![("other".into(), custom, Scope::Project)])
+            .is_err()
+    );
+    assert!(
+        registry
+            .register_permissions(vec![definition.clone(), definition.clone()])
+            .is_err()
+    );
+    registry
+        .register_permissions(vec![definition.clone()])
+        .unwrap();
+    let update = RoleChange::OwnerPermission {
+        permission: custom,
+        grant: true,
+    };
+    assert!(
+        !registry
+            .current(&owner, NOW)
+            .unwrap()
+            .device
+            .permissions
+            .contains(&custom)
+    );
+    let mut user = PermissionRegistry::default().split("Reader".into(), Default::default());
+    user.project.as_mut().unwrap().grants.insert(custom);
+    assert!(registry.save_user(&owner, None, user.clone(), NOW).is_err());
+    registry.change_role(&owner, update.clone(), NOW).unwrap();
+    let mut wrong = user.clone();
+    wrong.server.grants.insert(custom);
+    assert!(registry.save_user(&owner, None, wrong, NOW).is_err());
+    let id = registry.save_user(&owner, None, user, NOW).unwrap();
+    let code = registry.user_invite(&owner, id, NOW).unwrap().code;
+    let reader = registry.pair(&code, "Tablet", "peer", NOW).unwrap().session;
+    assert_eq!(reader.device.permissions, permissions(&[custom]));
+    assert!(registry.change_role(&reader, update, NOW).is_err());
+    drop(registry);
+    let registry = Registry::open(dir.path()).unwrap();
+    assert!(
+        registry
+            .current(&reader, NOW)
+            .unwrap()
+            .device
+            .permissions
+            .is_empty()
+    );
+    assert!(
+        registry
+            .register_permissions(vec![("review".into(), custom, Scope::Server)])
+            .is_err()
+    );
+    registry.register_permissions(vec![definition]).unwrap();
+    assert_eq!(registry.current(&reader, NOW).unwrap(), reader);
+}
+
+#[test]
+fn scoped_roles_are_live_template_copies_and_denials_precede_device_limits() {
+    use acheflow_media_api::access::{
+        AccessRole, Ceiling, DeviceLimits, PermissionRegistry, RoleChange, Scope,
+    };
+    let (dir, registry, owner) = setup();
+    let change = |op| registry.change_role(&owner, op, NOW).unwrap();
+    let first = change(RoleChange::Copy {
+        template: "viewer".into(),
+        name: "Reader".into(),
+    });
+    let role = AccessRole {
+        name: "Chat".into(),
+        scope: Scope::Project,
+        template: false,
+        grants: permissions(&[P::ChatRead, P::ChatSend]),
+    };
+    let second = change(RoleChange::Save {
+        id: None,
+        role: role.clone(),
+    });
+    change(RoleChange::Save {
+        id: Some("viewer".into()),
+        role: AccessRole {
+            template: true,
+            grants: Default::default(),
+            ..role.clone()
+        },
+    });
+    let mut user = PermissionRegistry::default()
+        .split("Member".into(), permissions(&[P::ChatSend, P::LiveMode]));
+    for invalid in ["viewer", &first, "missing"] {
+        user.server.roles = [invalid.to_owned()].into();
+        assert!(registry.save_user(&owner, None, user.clone(), NOW).is_err());
+    }
+    user.server.roles.clear();
+    let project = user.project.as_mut().unwrap();
+    project.roles = [first.clone(), second.clone()].into();
+    project.denials.insert(P::ChatSend);
+    let id = registry.save_user(&owner, None, user.clone(), NOW).unwrap();
+    let pair = |name| {
+        let code = registry.user_invite(&owner, id.clone(), NOW).unwrap().code;
+        registry.pair(&code, name, name, NOW).unwrap().session
+    };
+    let a = pair("Laptop");
+    let b = pair("Phone");
+    registry
+        .limits(
+            &owner,
+            &b.device.id,
+            DeviceLimits {
+                ceiling: Ceiling::Only(permissions(&[P::ChatSend, P::ChatRead])),
+                exclusions: permissions(&[P::ChatRead]),
+            },
+            NOW,
+        )
+        .unwrap();
+    let rights = |session| registry.current(session, NOW).unwrap().device.permissions;
+    assert_eq!(
+        rights(&a),
+        permissions(&[P::LiveMode, P::StudioView, P::InteractiveView, P::ChatRead])
+    );
+    assert!(rights(&b).is_empty());
+    let pending = registry.user_invite(&owner, id.clone(), NOW).unwrap();
+    change(RoleChange::Remove { id: first.clone() });
+    assert!(registry.pair(&pending.code, "Other", "peer", NOW).is_err());
+    assert_eq!(rights(&a), permissions(&[P::LiveMode, P::ChatRead]));
+    user.project.as_mut().unwrap().roles.remove(&first);
+    user.project.as_mut().unwrap().denials.clear();
+    registry
+        .save_user(&owner, Some(id.clone()), user, NOW)
+        .unwrap();
+    assert_eq!(rights(&b), permissions(&[P::ChatSend]));
+    change(RoleChange::Save {
+        id: Some(second),
+        role: AccessRole {
+            grants: Default::default(),
+            ..role
+        },
+    });
+    assert_eq!(rights(&a), permissions(&[P::LiveMode, P::ChatSend]));
+    drop(registry);
+    let registry = Registry::open(dir.path()).unwrap();
+    assert_eq!(
+        registry.current(&a, NOW).unwrap().device.permissions,
+        permissions(&[P::LiveMode, P::ChatSend])
     );
 }

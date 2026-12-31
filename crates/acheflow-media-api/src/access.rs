@@ -2,35 +2,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Permission {
-    StudioView,
-    InteractiveView,
-    ChatRead,
-    ChatSend,
-    ChatDelete,
-    UserTimeout,
-    ScenesManage,
-    MediaManage,
-    WorkspaceManage,
-    InteractiveManage,
-    ExtensionsConfigure,
-    ExtensionsRun,
-    ExtensionsUpload,
-    ExtensionsInstall,
-    AccessManage,
-    RelayManage,
-    AudioMonitor,
-    ServerConfigure,
-    ServerLogsRead,
-    ServerChatSend,
-    TeamChatRead,
-    TeamChatSend,
-    LiveMode,
-    RelayMode,
-    ModerationMode,
-}
+mod permissions;
+pub use permissions::*;
+
 impl Permission {
     pub const AUDIO_MONITORING: [Self; 2] = [Self::StudioView, Self::AudioMonitor];
     pub const EXTENSION_PANEL_ACTION: [Self; 5] = [
@@ -54,7 +28,8 @@ impl Permission {
     ];
 
     pub const MODES: [Self; 3] = [Self::LiveMode, Self::RelayMode, Self::ModerationMode];
-    pub const ALL: [Self; 25] = [
+    /// Fixed initial grants. Runtime registrations never extend this set.
+    pub const BOOTSTRAP: [Self; 25] = [
         Self::StudioView,
         Self::InteractiveView,
         Self::ChatRead,
@@ -81,6 +56,8 @@ impl Permission {
         Self::RelayMode,
         Self::ModerationMode,
     ];
+    /// Built-in keys used by the static client presets and labels.
+    pub const ALL: [Self; 25] = Self::BOOTSTRAP;
     pub fn label(self) -> &'static str {
         match self {
             Self::LiveMode => "Live mode",
@@ -108,6 +85,7 @@ impl Permission {
             Self::ServerChatSend => "Send chat as the server",
             Self::TeamChatRead => "Read team chat",
             Self::TeamChatSend => "Send team chat",
+            _ => "Custom permission",
         }
     }
 }
@@ -190,7 +168,9 @@ pub struct ProfileRequest {
 #[serde(deny_unknown_fields)]
 pub struct UserAccess {
     pub name: String,
-    pub grants: BTreeSet<Permission>,
+    pub server: Assignment,
+    /// The current Studio project only. Absence means no project access.
+    pub project: Option<Assignment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +201,9 @@ impl DeviceLimits {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessDirectory {
+    pub actor_permissions: BTreeSet<Permission>,
+    pub permissions: PermissionRegistry,
+    pub roles: std::collections::BTreeMap<String, AccessRole>,
     pub owner_user: String,
     pub users: std::collections::BTreeMap<String, UserAccess>,
     pub devices: Vec<(Device, DeviceLimits)>,
