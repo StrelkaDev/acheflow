@@ -2,6 +2,7 @@ mod audit;
 mod browser_login;
 mod personal;
 pub(super) mod project_events;
+mod projects;
 mod roles;
 pub(super) mod server_membership;
 mod users;
@@ -20,7 +21,7 @@ use subtle::ConstantTimeEq;
 
 use acheflow_media_api::{access::AccessAudit, server_workspace::ProjectId};
 const STORE_LIMIT: u64 = 2 * 1024 * 1024;
-const STORE_VERSION: u32 = 8;
+const STORE_VERSION: u32 = 9;
 const SESSION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const INVITE_MS: u64 = 10 * 60 * 1000;
 const ATTEMPT_MS: u64 = 15 * 60 * 1000;
@@ -96,6 +97,8 @@ struct StoredInvite {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Disk {
+    projects: BTreeMap<ProjectId, projects::Stored>,
+    deleted_projects: BTreeSet<ProjectId>,
     #[serde(skip)]
     host: std::sync::Weak<crate::control::ControlHost>,
     audit: Vec<AccessAudit>,
@@ -343,6 +346,7 @@ impl Registry {
                     }
                 }
                 disk.validate_users()?;
+                disk.validate_projects()?;
                 disk.validate_roles()?;
                 disk.validate_personal()?;
                 disk.server_membership.validate(&disk.server_id)?;
@@ -370,6 +374,8 @@ impl Registry {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let owner_user = random(16)?;
                 let disk = Disk {
+                    projects: Default::default(),
+                    deleted_projects: Default::default(),
                     version: STORE_VERSION,
                     host: Default::default(),
                     audit: vec![],

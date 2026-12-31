@@ -1166,3 +1166,157 @@ fn shared_role_cannot_delegate_an_active_grant_to_another_project_and_audit_is_a
     assert_eq!(reopened.audit, before);
     assert_eq!(reopened.roles[&id].grants, permissions(&[P::StudioView]));
 }
+
+#[test]
+fn typed_projects_survive_restart_component_loss_device_limits_and_deletion() {
+    use acheflow_media_api::{
+        access::{Assignment, Ceiling, DeviceLimits, UserAccess},
+        projects::{ProjectAction::*, ProjectTypes},
+        server::{LIVE, MODERATION, RELAY},
+    };
+    use serde_json::json;
+    let (dir, r, owner) = setup();
+    let types = ProjectTypes::default();
+    let services = crate::services::ServicesState::default().report();
+    let run = |a| r.projects(&owner, NOW, a, &types, &services).unwrap();
+    let create = |id: &str| {
+        run(Create {
+            name: id.into(),
+            type_id: id.into(),
+            owner: None,
+        })
+        .projects
+        .remove(0)
+        .project_id
+    };
+    let live = create(LIVE);
+    let relay = create(RELAY);
+    let open = |id| Open { project_id: id };
+    let mut w = run(open(live.clone())).workspace.unwrap();
+    w.horizontal.fps = 60;
+    w.project.settings = json!({"preview":true});
+    run(Save {
+        workspace: Box::new(w),
+    });
+    let mut w = run(open(relay.clone())).workspace.unwrap();
+    w.project.settings = json!({"input":"srt"});
+    w.project.data = json!({"outputs":[{"destination":"rtmp://example.test/live"}]});
+    run(Save {
+        workspace: Box::new(w.clone()),
+    });
+    assert!(
+        r.projects(
+            &owner,
+            NOW,
+            Save {
+                workspace: Box::new(w)
+            },
+            &types,
+            &services
+        )
+        .is_err()
+    );
+    let member = r
+        .save_user(
+            &owner,
+            None,
+            UserAccess {
+                name: "Viewer".into(),
+                server: Default::default(),
+                projects: [(
+                    live.clone(),
+                    Assignment {
+                        grants: [P::StudioView].into(),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            },
+            NOW,
+        )
+        .unwrap();
+    let code = r.user_invite(&owner, member, NOW).unwrap();
+    let viewer = r.pair(&code.code, "Tablet", "local", NOW).unwrap().session;
+    let copy = run(Copy {
+        project_id: live.clone(),
+        name: "Backup".into(),
+    })
+    .projects
+    .remove(0);
+    assert_ne!(copy.project_id, live);
+    assert_eq!(
+        run(open(copy.project_id.clone()))
+            .workspace
+            .unwrap()
+            .horizontal
+            .fps,
+        60
+    );
+    drop(r);
+    let r = Registry::open(dir.path()).unwrap();
+    let run = |a| r.projects(&owner, NOW, a, &types, &services).unwrap();
+    assert_eq!(
+        r.projects(&viewer, NOW, List, &types, &services)
+            .unwrap()
+            .projects
+            .len(),
+        1
+    );
+    assert!(
+        r.projects(&viewer, NOW, open(relay.clone()), &types, &services)
+            .is_err()
+    );
+    let view = r
+        .projects(&viewer, NOW, open(live.clone()), &types, &services)
+        .unwrap();
+    assert!(!view.projects[0].moderation);
+    assert_eq!(view.workspace.unwrap().project.settings, json!({}));
+    r.limits(
+        &owner,
+        &viewer.device.id,
+        DeviceLimits {
+            ceiling: Ceiling::Only(Default::default()),
+            exclusions: Default::default(),
+        },
+        NOW,
+    )
+    .unwrap();
+    assert!(
+        r.projects(&viewer, NOW, open(live.clone()), &types, &services)
+            .is_err()
+    );
+    let reduced = services
+        .iter()
+        .filter(|s| s.id != RELAY && s.id != MODERATION)
+        .cloned()
+        .collect::<Vec<_>>();
+    let blocked = r
+        .projects(&owner, NOW, open(relay.clone()), &types, &reduced)
+        .unwrap();
+    assert!(
+        blocked.workspace.is_none() && blocked.projects[0].availability.blockers[0].contains(RELAY)
+    );
+    let available = r
+        .projects(&owner, NOW, open(live.clone()), &types, &reduced)
+        .unwrap();
+    assert!(available.workspace.is_some() && !available.projects[0].moderation);
+    let restored = run(open(relay)).workspace.unwrap();
+    assert_eq!(restored.project.settings, json!({"input":"srt"}));
+    assert_eq!(
+        restored.project.data["outputs"][0]["destination"],
+        "rtmp://example.test/live"
+    );
+    run(Delete {
+        project_id: copy.project_id.clone(),
+        revision: copy.revision,
+    });
+    assert!(
+        r.projects(&owner, NOW, open(copy.project_id), &types, &services)
+            .is_err()
+    );
+    assert_eq!(
+        run(open(live)).workspace.unwrap().project.settings,
+        json!({"preview":true})
+    );
+    assert_eq!(run(List).projects.len(), 2);
+}

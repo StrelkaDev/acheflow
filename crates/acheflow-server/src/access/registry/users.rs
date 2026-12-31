@@ -72,6 +72,7 @@ impl Registry {
         let actor = inner.disk.administrator(actor, now)?;
         let mut next = inner.disk.clone();
         let result = edit(&mut next, &actor)?;
+        next.validate_projects()?;
         next.audit_changes(&inner.disk, &actor, now);
         persist(&self.path, &next)?;
         let previous = std::mem::replace(&mut inner.disk, next);

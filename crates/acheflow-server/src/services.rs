@@ -21,32 +21,20 @@ pub trait Implementation: Send + Sync {
 }
 #[derive(Clone)]
 pub struct Registry {
+    pub projects: acheflow_media_api::projects::ProjectTypes,
     definitions: BTreeMap<String, Services>,
     providers: BTreeMap<String, Arc<dyn Implementation>>,
 }
 impl Default for Registry {
     fn default() -> Self {
         Self {
+            projects: Default::default(),
             definitions: builtins(),
             providers: Default::default(),
         }
     }
 }
-fn valid(id: &str) -> bool {
-    let Some((owner, key)) = id.split_once(':') else {
-        return false;
-    };
-    [(owner, false), (key, true)]
-        .into_iter()
-        .all(|(value, dots)| {
-            (1..=64).contains(&value.len())
-                && value.bytes().enumerate().all(|(i, b)| {
-                    b.is_ascii_lowercase()
-                        || b.is_ascii_digit()
-                        || i > 0 && (matches!(b, b'_' | b'-') || dots && b == b'.')
-                })
-        })
-}
+use acheflow_media_api::projects::qualified as valid;
 impl Registry {
     pub fn register(
         &mut self,
@@ -151,6 +139,9 @@ impl Default for ServicesState {
     }
 }
 impl ServicesState {
+    pub fn project_types(&self) -> acheflow_media_api::projects::ProjectTypes {
+        self.inner.read().unwrap().registry.projects.clone()
+    }
     pub fn infrastructure(&self) {
         self.inner.write().unwrap().selected = preset("Moderation Server");
     }

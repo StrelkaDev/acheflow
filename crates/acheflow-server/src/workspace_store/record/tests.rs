@@ -41,7 +41,7 @@ fn fixture(id: &str) -> Workspace {
 }
 
 #[test]
-fn v2_round_trip_keeps_bindings_and_project_identity_after_rename() {
+fn v3_round_trip_keeps_bindings_and_project_identity_after_rename() {
     let root = Directory::new();
     let store = Store::open(root.path(), SERVER).unwrap();
     let mut workspace = fixture("first");
@@ -50,12 +50,14 @@ fn v2_round_trip_keeps_bindings_and_project_identity_after_rename() {
         || serde_json::from_slice::<serde_json::Value>(&fs::read(root.path()).unwrap()).unwrap();
     let json = read();
     let active = &json["state"]["active"];
-    assert_eq!(json["version"], 2);
+    assert_eq!(json["version"], 3);
     assert_eq!(active["workspace"]["id"], "first");
     assert_eq!(active["project"]["workspace_id"], "first");
 
     assert_eq!(active["project"]["id"], workspace.project_id.as_str());
     assert_eq!(active["project"]["revision"], 7);
+    assert_eq!(active["project"]["definition"]["type_id"], "acheflow:live");
+    assert_eq!(active["project"]["definition"]["data_schema_version"], 1);
     assert_eq!(active["project"]["scenes"].as_array().unwrap().len(), 1);
     assert!(active["workspace"].get("scenes").is_none());
     assert!(active["project"].get("channel_permissions").is_none());
@@ -106,7 +108,7 @@ fn incompatible_store_reports_version_and_is_never_overwritten() {
         store.load().unwrap_err(),
         store.save(8, None, None).unwrap_err(),
     ] {
-        assert!(error.contains("v1") && error.contains("v2"));
+        assert!(error.contains("v1") && error.contains("v3"));
     }
     assert_eq!(fs::read(root.path()).unwrap(), original);
 }
@@ -119,7 +121,8 @@ fn invalid_project_binding_and_revision_are_rejected_on_disk() {
     let json: serde_json::Value = serde_json::from_slice(&fs::read(root.path()).unwrap()).unwrap();
 
     for (field, value) in [
-        ("/version", serde_json::json!(3)),
+        ("/version", serde_json::json!(VERSION + 1)),
+        ("/version", serde_json::json!(2)),
         ("/server_id", serde_json::json!("another")),
         ("/state/active/workspace/id", serde_json::json!("second")),
         (

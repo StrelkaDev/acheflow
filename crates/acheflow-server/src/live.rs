@@ -348,6 +348,25 @@ impl Runtime {
             workspace.edit_revision = revision;
             workspace.server_url.clear();
         }
+        if let Some(w) = &next {
+            let status = self
+                .services
+                .project_types()
+                .check(&w.project, &self.services.report());
+            if !status.blockers.is_empty() {
+                return Err(status.blockers.join(", "));
+            }
+            if let Some(old) = current.as_ref().filter(|v| v.same_project(w))
+                && (old.project.type_id != w.project.type_id
+                    || old.project.data_schema_version != w.project.data_schema_version
+                    || old.project.settings_schema_version != w.project.settings_schema_version)
+            {
+                return Err("Project type or schema changed".into());
+            }
+        }
+        if let Some(access) = self.access() {
+            access.checkpoint(current.as_ref(), next.as_ref())?;
+        }
         if let Some(store) = &saved.1 {
             store.save(revision, next.as_ref(), current.as_ref())?;
         }

@@ -41,6 +41,15 @@ impl Catalog {
         self.rename_project(name);
     }
 
+    fn copy_project(&mut self, name: String) {
+        let mut w = self.current().clone();
+        w.project_id = acheflow_media_api::server_workspace::ProjectId::new();
+        w.edit_revision = 0;
+        w.executor_rules = Default::default();
+        self.add(w);
+        self.rename_project(name);
+    }
+
     fn rename_project(&mut self, name: String) {
         if let Some(record) = self.workspaces.iter_mut().find(|r| r.id == self.active) {
             record.project_name = name;
@@ -81,6 +90,7 @@ impl Catalog {
 #[derive(Clone, Copy, PartialEq)]
 enum Edit {
     New,
+    Copy,
     Rename,
     RemoveProject,
     RemoveWorkspace,
@@ -93,6 +103,7 @@ pub(super) fn Projects(
     mut open: Signal<bool>,
 ) -> Element {
     let mut edit = use_signal(|| None::<Edit>);
+    let mut kind = use_signal(|| acheflow_media_api::server::LIVE.to_owned());
     let mut name = use_signal(String::new);
     let mut target =
         use_context::<Signal<Option<acheflow_media_api::project_events::ModerationWorkspace>>>();
@@ -111,9 +122,10 @@ pub(super) fn Projects(
         .collect::<Vec<_>>();
     let multiple = entries.len() > 1;
     let valid = !name.read().trim().is_empty()
-        && !entries
-            .iter()
-            .any(|(id, t)| (*id != active || edit() == Some(Edit::New)) && t == name.read().trim());
+        && !entries.iter().any(|(id, t)| {
+            (*id != active || matches!(edit(), Some(Edit::New | Edit::Copy)))
+                && t == name.read().trim()
+        });
     let apply = move |_| {
         if locked || catalog.peek().active != active {
             return;
@@ -123,8 +135,18 @@ pub(super) fn Projects(
         next.update(project.peek().clone());
         let label = name.peek().trim().to_owned();
         match action {
-            Edit::New | Edit::Rename if !valid => return,
-            Edit::New => next.create_project(label),
+            Edit::New | Edit::Copy | Edit::Rename if !valid => return,
+            Edit::New => {
+                let types = acheflow_media_api::projects::ProjectTypes::default();
+                let Some(d) = types.descriptors().find(|d| d.id == kind()) else {
+                    return;
+                };
+                next.create_project(label);
+                let mut w = next.current().clone();
+                w.project = d.defaults.clone();
+                next.update(w);
+            }
+            Edit::Copy => next.copy_project(label),
             Edit::Rename => next.rename_project(label),
             Edit::RemoveWorkspace | Edit::RemoveProject => {
                 next.remove_local(action == Edit::RemoveWorkspace)
@@ -153,7 +175,13 @@ pub(super) fn Projects(
                 }
             }
             if let Some(action)=edit() {
-                if matches!(action,Edit::New|Edit::Rename) {
+                if matches!(action,Edit::New|Edit::Copy|Edit::Rename) {
+                    if action==Edit::New {
+                        div {class:"project-tabs",
+                        for id in acheflow_media_api::projects::ProjectTypes::default().descriptors().map(|d|d.id.clone()).collect::<Vec<_>>() {
+                            button {class:if kind()==id {"selected"}else{""},onclick:move |_|kind.set(id.clone()),"{id}"}
+                        }}
+                    }
                     label {class:"field",span {{tr("Project name")}}
                         input {value:name(),maxlength:100,oninput:move |event|name.set(event.value())}
                     }
@@ -167,14 +195,15 @@ pub(super) fn Projects(
                     }}
                 }
                 div {class:"project-tabs",
-                    button {class:if matches!(action,Edit::New|Edit::Rename) {"primary"}else{"access-revoke"},
-                        disabled:locked || (matches!(action,Edit::New|Edit::Rename) && !valid),
-                        onclick:apply,{tr(match action {Edit::New=>"Create project",Edit::Rename=>"Save",_=>"Confirm deletion"})}}
+                    button {class:if matches!(action,Edit::New|Edit::Copy|Edit::Rename) {"primary"}else{"access-revoke"},
+                        disabled:locked || (matches!(action,Edit::New|Edit::Copy|Edit::Rename) && !valid),
+                        onclick:apply,{tr(match action {Edit::New=>"Create project",Edit::Copy=>"Copy project",Edit::Rename=>"Save",_=>"Confirm deletion"})}}
                     button {onclick:move |_|edit.set(None),{tr("Cancel")}}
                 }
             } else {
                 div {class:"project-tabs",
                     button {class:"primary new-project",disabled:locked,onclick:move |_|{name.set(String::new());edit.set(Some(Edit::New));},{tr("+ New project")}}
+                    button {disabled:locked,onclick:move |_|{name.set(String::new());edit.set(Some(Edit::Copy));},{tr("Copy project")}}
                     button {disabled:locked,onclick:move |_|{name.set(title.clone());edit.set(Some(Edit::Rename));},{tr("Rename project")}}
                     button {class:"access-revoke",disabled:locked,onclick:move |_|edit.set(Some(Edit::RemoveProject)),{tr("Delete project")}}
                     button {class:"access-revoke remove-local",disabled:locked,onclick:move |_|edit.set(Some(Edit::RemoveWorkspace)),{tr("Delete local workspace")}}

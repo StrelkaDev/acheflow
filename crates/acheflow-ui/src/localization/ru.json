@@ -1812,6 +1812,8 @@
   "Projects in {0}": "Проекты · {0}",
   "+ New project": "+ Новый проект",
   "Create project": "Создать проект",
+  "Save route preset in project": "Сохранить настройки маршрута в проекте",
+  "Copy project": "Копировать проект",
   "Project name": "Название проекта",
   "Rename project": "Переименовать проект",
   "Delete project": "Удалить проект",

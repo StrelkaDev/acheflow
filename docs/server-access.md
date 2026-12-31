@@ -165,7 +165,7 @@ available mode the client selects it automatically. If none are available,
 Network and Settings remain accessible. Mode grants control navigation.
 Server APIs still check each action independently.
 
-The server requires access store version 8. An older or incompatible file
+The server requires access store version 9 and active workspace store version 3. An older or incompatible file
 blocks startup and remains untouched. Keep the existing directory private.
 Start the local server with a fresh configuration in an empty directory,
 bootstrap the owner, recreate settings and projects, then invite users and

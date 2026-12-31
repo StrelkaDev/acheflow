@@ -330,6 +330,8 @@ impl<'de> Deserialize<'de> for ExtensionSettings {
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
     #[serde(default)]
+    pub project: crate::projects::ProjectData,
+    #[serde(default)]
     pub edit_revision: u64,
     pub id: String,
     pub project_id: crate::server_workspace::ProjectId,
@@ -417,6 +419,7 @@ impl Default for Workspace {
             edit_revision: 0,
             id: new_token(),
             project_id: crate::server_workspace::ProjectId::new(),
+            project: Default::default(),
             version: 1,
             name: "My workspace".into(),
             server_url: String::new(),

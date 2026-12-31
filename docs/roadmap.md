@@ -7,7 +7,7 @@ and update the owning guide before closing a task.
 
 ## Project architecture, access control and extension ecosystem
 
-This track covers 96 open tasks. A server advertises what it can run. A
+This track covers 69 open tasks. A server advertises what it can run. A
 project type defines the work and its requirements. Users have memberships
 and permissions. Devices can narrow access. Clients build views from those
 constraints and the active extensions.
@@ -82,7 +82,7 @@ variants. Trace a denied request and a missing dependency through the contracts.
 - [x] **ACL-14** Audit permission changes and administrative actions.
 - [x] **ACL-15** Protect server ownership and prevent delegation beyond the actor's authority.
 
-The Registry resolves [memberships and device limits](server-access.md#manage-users-and-device-limits) per project. PRJ-12 covers integration with the future project lifecycle.
+The Registry resolves [memberships and device limits](server-access.md#manage-users-and-device-limits) for each project operation.
 
 Suggested server templates include Owner, Administrator, Server Operator and
 Member. Project templates include Project Owner, Director, Audio Engineer,
@@ -116,24 +116,25 @@ without adding a profile. Profiles only preselect settings.
 
 ### 4. Project types
 
-- [ ] **PRJ-01** Build a dynamic project type registry.
-- [ ] **PRJ-02** Persist the type ID and data schema version on each project.
-- [ ] **PRJ-03** Publish the type descriptor contract shared by built-ins and extensions.
-- [ ] **PRJ-04** Declare mandatory and optional project requirements using CAP-01.
-- [ ] **PRJ-05** Support type-specific settings and data schemas.
-- [ ] **PRJ-06** Isolate persisted data for each project.
-- [ ] **PRJ-07** Implement Live through the common contract.
-- [ ] **PRJ-08** Implement Relay through the common contract.
-- [ ] **PRJ-09** Update project creation, opening, copying and deletion.
-- [ ] **PRJ-10** Check project requirements against the selected server.
-- [ ] **PRJ-11** Report unavailable components and preserve affected project data.
-- [ ] **PRJ-12** Apply ACL-11 memberships, roles and permissions to project operations.
+- [x] **PRJ-01** Build a dynamic project type registry.
+- [x] **PRJ-02** Persist the type ID and data schema version on each project.
+- [x] **PRJ-03** Publish the type descriptor contract shared by built-ins and extensions.
+- [x] **PRJ-04** Declare mandatory and optional project requirements using CAP-01.
+- [x] **PRJ-05** Support type-specific settings and data schemas.
+- [x] **PRJ-06** Isolate persisted data for each project.
+- [x] **PRJ-07** Implement Live through the common contract.
+- [x] **PRJ-08** Implement Relay through the common contract.
+- [x] **PRJ-09** Update project creation, opening, copying and deletion.
+- [x] **PRJ-10** Check project requirements against the selected server.
+- [x] **PRJ-11** Report unavailable components and preserve affected project data.
+- [x] **PRJ-12** Apply ACL-11 memberships, roles and permissions to project operations.
 
-**Exit criteria.** Create Live and Relay projects on one server and verify
-independent data, settings and membership after reopening. Check copying
-and deletion for isolation. Remove a required component and restore it
-without losing data. Exercise the empty draft round trip from NET-01.
-Moderation is a permission-dependent view of a project.
+**Verification.** [Project registry and storage](architecture.md#project-registry-and-storage)
+covers both types and the authenticated API. Regression tests reopen Live
+and Relay on one authority, check independent settings, data, membership,
+device limits, copying and deletion, and restore missing requirements.
+The connected dashboard test switches to an empty draft and back twice.
+NET-01 remains open for diagnosis of the original native crash.
 
 ### 5. Extension dependencies
 

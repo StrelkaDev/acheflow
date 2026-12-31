@@ -125,6 +125,46 @@ Adding a provider must not require editing production server/shared UI code.
 Product direction and unfinished capabilities are tracked in one
 [roadmap](roadmap.md), rather than implementation-session transcripts.
 
+## Project registry and storage
+
+The host registers project types through `services::Registry.projects`.
+The shared Rust contract lives in [projects.rs](../crates/acheflow-media-api/src/projects.rs).
+Registration takes the trusted package namespace, a versioned descriptor
+and a validator. Descriptors declare required and optional CAP IDs, supported
+operations and default settings and data with independent schema versions.
+Registration rejects duplicate IDs, foreign namespaces and overlapping
+requirements. Manifest loading belongs to EXT-01.
+
+The authenticated `POST /api/projects` endpoint accepts a tagged
+`ProjectAction`. Opening a document leaves the running media configuration
+alone. Use the existing workspace import flow to apply it.
+
+| Action | Behavior |
+| --- | --- |
+| `list` | Return installed descriptors and readable projects with current blockers and optional losses. |
+| `create` | Supply a name and type ID. The creator needs server configuration and workspace management rights. Selecting another existing owner also requires access management. |
+| `open` | Recheck membership, roles and device limits for the target ID. Viewers receive a redacted projection. A blocked project returns diagnostics without its payload. |
+| `save` | Replace an inactive editable document at its current revision. Preserve its identity and type. Active edits use the workspace API. |
+| `copy` | Create an independent ID and owner assignment. Leave executor grants, server integrations, channel permissions and other members behind. |
+| `delete` | Require an explicit owner request, management rights and matching inactive revision. Retire the ID and remove its assignments and invitations. |
+
+The private access store commits catalog documents and owner assignments
+together within its 2 MiB limit. One media configuration can be active at
+a time. The active store supplies the latest revision until the server saves
+a snapshot back to the catalog before switching. Local Studio drafts stay
+on the device. Creating, copying or deleting a local draft leaves server
+records unchanged. Use **New project** to select Live or Relay. Live keeps
+scenes and output profiles in the workspace. In Relay, **Save route preset
+in project** records the first input protocol and destinations, including any
+credentials in destination URLs. Protect project files accordingly. Publisher
+keys and passphrases stay out of the preset.
+
+Live requires `acheflow:live` and Relay requires `acheflow:relay`. Both can
+offer Moderation when its service is ready and the device has the view and
+chat permissions. Restoring a missing service or compatible type makes the
+next open eligible without rewriting the document. For incompatible server
+files follow the [fresh setup procedure](server-access.md).
+
 ## Project contracts in practice
 
 The following sections define the target architecture. The preceding sections

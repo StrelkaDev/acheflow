@@ -9,7 +9,7 @@ use acheflow_media_api::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +55,7 @@ struct WorkspaceRecord {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectRecord {
+    definition: acheflow_media_api::projects::ProjectData,
     workspace_id: WorkspaceId,
     id: ProjectId,
     revision: u64,
@@ -147,6 +148,7 @@ impl Configuration {
             },
             project: ProjectRecord {
                 id: w.project_id,
+                definition: w.project,
                 workspace_id: id,
                 revision: w.edit_revision,
                 executor_rules: w.executor_rules,
@@ -174,6 +176,7 @@ impl Configuration {
             edit_revision: project.revision,
             id: self.workspace.id.as_str().into(),
             project_id: project.id,
+            project: project.definition,
             name: self.workspace.name,
             server_url: String::new(),
             client_callback_proxy_url: String::new(),

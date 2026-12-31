@@ -143,7 +143,10 @@ impl Disk {
         let user = self.users.get(id).ok_or_else(forbidden)?;
         let mut result = self.resolve(user, Some(project), false)?;
         // The server bootstrap retains built-in Studio recovery operations.
-        if id == self.owner_user {
+        if id == self.owner_user
+            && !self.projects.contains_key(project)
+            && !self.deleted_projects.contains(project)
+        {
             result.extend(Permission::BOOTSTRAP);
         }
         Ok(result)

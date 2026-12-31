@@ -186,6 +186,7 @@ impl Access {
     }
     pub fn routes(self: &Arc<Self>) -> Router {
         let network = Router::new()
+            .route("/api/projects", post(projects))
             .merge(browser_login::routes())
             .route("/api/access/pair", post(pair))
             .route("/api/access/session", get(session))
@@ -666,6 +667,7 @@ async fn authorize(
         None
     };
     let allowed = match (request.method(), path.as_str()) {
+        (&Method::POST, "/api/projects") => true,
         (&Method::GET, "/api/extensions/server-providers") => {
             principal.allows(P::ExtensionsConfigure)
         }
@@ -1212,3 +1214,32 @@ mod http_tests;
 pub(crate) mod http_tests_moderation;
 #[cfg(test)]
 mod tests;
+
+impl Access {
+    pub(crate) fn checkpoint(
+        &self,
+        old: Option<&acheflow_media_api::workspace::Workspace>,
+        new: Option<&acheflow_media_api::workspace::Workspace>,
+    ) -> Result<(), String> {
+        self.registry
+            .checkpoint(old, new)
+            .map_err(|e| e.1.to_string())
+    }
+}
+async fn projects(
+    axum::extract::State(access): axum::extract::State<Arc<Access>>,
+    axum::Extension(principal): axum::Extension<Principal>,
+    axum::Json(action): axum::Json<acheflow_media_api::projects::ProjectAction>,
+) -> Result<axum::Json<acheflow_media_api::projects::ProjectResult>, Error> {
+    let services = &access.host.runtime.services;
+    access
+        .registry
+        .projects(
+            &principal.0,
+            now(),
+            action,
+            &services.project_types(),
+            &services.report(),
+        )
+        .map(axum::Json)
+}

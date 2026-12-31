@@ -192,11 +192,13 @@ pub(crate) async fn install_saved_project(
     Ok(Json(view(&host, &principal)))
 }
 
-fn display(
+pub(crate) fn display(
     mut workspace: acheflow_media_api::workspace::Workspace,
     principal: &Principal,
 ) -> acheflow_media_api::workspace::Workspace {
     use acheflow_media_api::access::Permission as P;
+    workspace.project.settings = serde_json::json!({});
+    workspace.project.data = serde_json::json!({});
     workspace.server_url.clear();
     workspace.client_extensions.clear();
     workspace.extensions.clear();

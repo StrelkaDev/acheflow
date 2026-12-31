@@ -6767,3 +6767,33 @@ async fn memberships_follow_project_identity_and_never_union_across_devices() {
     );
     runtime.close().await;
 }
+
+#[tokio::test]
+async fn project_api_checks_selected_services_and_preserves_active_edits() {
+    use serde_json::json;
+    let (_dir, access, app, owner) = fixture();
+    let request = |body| call(&app, "POST", "/api/projects", Some(&owner), body, None);
+    let created =
+        value(request(json!({"action":"create","name":"Show","type_id":"acheflow:live"})).await)
+            .await;
+    let id = &created["projects"][0]["project_id"];
+    assert!(id.is_string(), "{created}");
+    let open = json!({"action":"open","project_id":id});
+    let response = value(request(open.clone()).await).await;
+    let mut w: acheflow_media_api::workspace::Workspace =
+        serde_json::from_value(response["workspace"].clone()).unwrap();
+    w.edit_revision = access.host.runtime.saved_state().0;
+    w.horizontal.fps = 60;
+    access.host.runtime.install(w, false).await.unwrap();
+    let next = acheflow_media_api::workspace::Workspace {
+        edit_revision: access.host.runtime.saved_state().0,
+        ..Default::default()
+    };
+    access.host.runtime.install(next, false).await.unwrap();
+    let response = value(request(open.clone()).await).await;
+    assert_eq!(response["workspace"]["horizontal"]["fps"], 60);
+    access.host.runtime.services.infrastructure();
+    let response = value(request(open).await).await;
+    assert!(response["workspace"].is_null());
+    assert!(response["projects"][0]["availability"]["blockers"][0].is_string());
+}

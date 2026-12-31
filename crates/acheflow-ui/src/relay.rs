@@ -181,7 +181,7 @@ fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
     let identity = server_access::identity();
     let allowed = server_access::allows(Permission::RelayManage);
     let server = endpoint();
-    let key = format!("{server:?}:{identity:?}");
+    let key = format!("{server:?}:{identity:?}:{}", project.read().project_id);
     rsx! {
         div {class:"page-heading",div {
             h1 {{tr("Relay")}}
@@ -195,7 +195,7 @@ fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
             Ok(endpoint) => rsx! {
                 div {key:"{key}",
                     if visible && crate::live_client::status_visible() { crate::live::ServerLoadPanel {} }
-                    RelayControls {endpoint,visible}
+                    RelayControls {endpoint,visible,project}
                 }
             },
             Err(message) => rsx! { p {role:"alert",{tr_text(&message)}} },
@@ -206,7 +206,7 @@ fn RelaySettings(project: Signal<Workspace>, visible: bool) -> Element {
 type RelayCapabilities = Resource<Option<Result<MediaCapabilities, String>>>;
 
 #[component]
-fn RelayControls(endpoint: String, visible: bool) -> Element {
+fn RelayControls(endpoint: String, visible: bool, project: Option<Signal<Workspace>>) -> Element {
     let live = try_consume_context::<crate::live_client::LiveClient>();
     let mut drafts = use_signal(|| vec![0u32]);
     let mut next_draft = use_signal(|| 1u32);
@@ -319,7 +319,7 @@ fn RelayControls(endpoint: String, visible: bool) -> Element {
             }
         }
         for id in drafts() {
-            RouteEditor {key:"{id}",id,capabilities,bind,running_rates:running_rates.clone(),limit,
+            RouteEditor {key:"{id}",project,id,capabilities,bind,running_rates:running_rates.clone(),limit,
                 active_inputs:routes.into_iter().flatten().map(|route|(route.input,route.port)).collect::<Vec<_>>(),
                 busy:busy(),start_blocked,removable:drafts.read().len()>1,
                 onstart:move|body|submit.call((Method::POST,String::new(),Some(body))),
@@ -419,6 +419,7 @@ impl OutputDraft {
 
 #[component]
 fn RouteEditor(
+    project: Option<Signal<Workspace>>,
     id: u32,
     capabilities: RelayCapabilities,
     bind: Option<std::net::IpAddr>,
@@ -431,14 +432,45 @@ fn RouteEditor(
     onstart: EventHandler<StartRelay>,
     onremove: EventHandler<()>,
 ) -> Element {
-    let mut input = use_signal(|| RelayInput::Rtmp);
+    let preset = project.filter(|p| {
+        let w = p.read();
+        id == 0
+            && w.project.type_id == acheflow_media_api::server::RELAY
+            && w.project.data_schema_version == 1
+            && w.project.settings_schema_version == 1
+    });
+    let mut input = use_signal(|| {
+        preset
+            .and_then(|p| serde_json::from_value(p.peek().project.settings["input"].clone()).ok())
+            .unwrap_or(RelayInput::Rtmp)
+    });
     let mut port = use_signal(|| (1936 + id % 1000).to_string());
     let mut stream_key = use_signal(crate::project::new_token);
     let mut show_url = use_signal(|| false);
     let mut passphrase = use_signal(String::new);
     let mut expected_bitrate = use_signal(String::new);
-    let mut outputs = use_signal(|| vec![OutputDraft::new(0)]);
-    let mut next_output = use_signal(|| 1u32);
+    let mut outputs = use_signal(|| {
+        let saved = preset
+            .and_then(|p| {
+                serde_json::from_value::<Vec<RelayOutput>>(p.peek().project.data["outputs"].clone())
+                    .ok()
+            })
+            .unwrap_or_default();
+        if saved.is_empty() {
+            return vec![OutputDraft::new(0)];
+        }
+        saved
+            .into_iter()
+            .enumerate()
+            .map(|(i, o)| OutputDraft {
+                id: i as u32,
+                destination: Signal::new(o.destination),
+                enabled: Signal::new(o.transcode.is_some()),
+                transcode: Signal::new(o.transcode.unwrap_or_default()),
+            })
+            .collect()
+    });
+    let mut next_output = use_signal(|| outputs.peek().len() as u32);
     let available = capabilities.read();
     let caps = available
         .as_ref()
@@ -537,6 +569,13 @@ fn RouteEditor(
                     }
                 }
                 div {class:"padded row",
+                    if let Some(mut target)=preset {
+                        ActionButton {disabled:busy||!valid_outputs,onclick:move |_|{
+                            let mut w=target.write();
+                            w.project.settings=serde_json::json!({"input":input()});
+                            w.project.data=serde_json::json!({"outputs":outputs.peek().iter().map(OutputDraft::request).collect::<Vec<_>>()});
+                        },{tr("Save route preset in project")}}
+                    }
                     ActionButton {class:"primary",disabled:start_blocked||!valid_source||!valid_outputs,onclick:move |_|{
                         if let Some(port)=port_number {
                             onstart.call(StartRelay {
