@@ -437,3 +437,102 @@ original owner without executing it or exposing it to a replacement.
 | Studio reopens offline with its local authority | Local server, project, user and client records retain distinct keys. A disconnected remote draft stays local until explicitly applied. |
 | Copy or export a project to another server | Transfer only portable project data, schema and dependency references. Allocate fresh destination identities and owner membership on creation. Rebind accounts, hardware and secrets before use. |
 | A project is removed or membership ends | Stop access through scoped preferences and caches. Preserve unrelated projects, accounts and device settings. Never erase incompatible local data automatically. |
+
+## Effective permissions and revocation
+
+Target contract for [Project architecture / ARCH-05](roadmap.md#1-architecture-and-contracts).
+The current server checks a device permission set. The target server derives
+access for the authenticated [user and device](#project-identities-and-ownership)
+on each operation. Apply the same decision to local and remote clients,
+extensions, direct APIs, reads, commands and subscriptions.
+
+### Scope and precedence
+
+Resolve the operation and its requirements on the executing server. Reject
+unknown operations, missing definitions, invalid sessions, disabled users
+and revoked or mismatched devices before granting access. Use the current
+[permission definition](#identifier-namespaces-and-collisions) to select
+exactly one assignment source per requirement.
+
+| Scope | Assignment source | Boundary |
+| --- | --- | --- |
+| Server | User on the target server | Applies only to that server. Server administration confers no project membership. |
+| Project | Active membership of that user in the target project | Applies only to this membership. Require it for all project work, even when an operation also requires server rights. |
+
+A role is an editable set of explicit permission grants in one scope.
+Assignments reference the current role. Creating a role from a template
+copies its contents once. Changing the template leaves existing roles alone.
+New permissions start ungranted, including for administrators. Bootstrap
+assigns explicit initial grants. Ownership remains a separate condition for
+protected operations and supplies no automatic bypass.
+
+For each exact scope and target compute the following sets from one
+consistent authorization snapshot.
+
+```text
+granted   = union(all assigned role grants) ∪ individual grants
+eligible  = (granted ∩ active permissions) − individual denials
+effective = (eligible ∩ device ceiling) − device exclusions
+```
+
+An explicitly unrestricted device ceiling admits all active permissions
+in that scope. An empty allowlist admits none. Missing or unreadable policy
+fails closed. Never combine ceilings from different devices. Denials win
+over every source of grants, independent of assignment order. Removing a
+grant leaves other sources intact. Removing a denial exposes only remaining
+eligible grants. Unavailable definitions keep dormant assignments subject
+to the original identity and compatibility checks.
+
+Require **every** declared permission in its own effective set. Evaluate
+each affected project independently for multi-target operations. Reject
+the entire operation if any required check fails. For example, publishing
+may require server use of an output service and project publishing rights.
+Permission to configure that service cannot satisfy either requirement.
+Also enforce [operation requirements](#resolving-a-request), including
+service readiness, channel grants, platform rights and device consent where
+applicable. A successful UI query carries no authority for a later request.
+
+### Changing authority
+
+Require the applicable management permission. Validate the proposed change
+against the actor's current effective rights in the same scope before
+committing it. Never let a change authorize itself. Check all rights conveyed
+by an assignment, including those temporarily masked by a recipient's device
+limits or denials. Check role edits across all assignees, removal of denials,
+relaxed device limits and pending invitations for newly enabled rights.
+Reject delegation beyond the actor's authority. Recheck the issuer when an
+invitation is redeemed. Preserve the ownership and transfer invariants.
+
+Commit a policy change with a new authorization revision and an audit record
+of actor, device, target, scope, change and outcome. Record rejected
+administrative attempts without advancing policy. Keep credentials and
+payloads out of audit records. Return a safe denial reason without revealing
+inaccessible resources.
+
+### Revocation during use
+
+- Invalidate affected cached decisions at commit. Re-evaluate active sessions,
+  subscriptions and running work immediately. Stop unauthorized delivery and
+  cancel affected ongoing work without waiting for a reconnect. Keep unrelated
+  access live. Device revocation terminates that registration's sessions.
+  Ending membership invalidates its project access on every device.
+- Order authorization against revocation at the point of effect. Recheck
+  queued commands, retries and buffered deliveries before dispatch. If the
+  revision changed, resolve current rights again. Discard pending work tied
+  to a retired session or membership. Revocation cannot retract data already
+  delivered or undo an external effect already dispatched.
+- A linked executor must establish current authority before acting. Stop
+  dependent work if a partition prevents verification. On reconnect obtain
+  current policy before resuming. Reject stale updates and never resurrect
+  a retired binding. Independent local authority remains usable offline.
+
+### Decision examples
+
+| Change or request | Expected outcome |
+| --- | --- |
+| Alice has two roles granting chat read in Live and only Viewer in Relay | Removing one Live role keeps chat read through the other. Relay rights do not change. |
+| Alice also has a direct Live publish grant and an explicit publish denial | A direct publish call fails even on an unrestricted device. Removing the denial still requires all server and external checks. |
+| Bob can publish in Live from a laptop. His phone allows only viewing | The phone cannot borrow laptop access. An unrestricted phone would still need Bob's own grants. |
+| A manager lacking publish adds it to an assigned role | Reject the whole edit even if the recipient currently uses a restricted device. |
+| Bob loses his last chat read grant while subscribed | Stop the feed and discard undelivered messages. A later retry must pass a fresh check. |
+| A linked node loses contact while holding a queued publish command | Withhold dispatch. If membership ended during the outage, discard the command even after rejoining. |
