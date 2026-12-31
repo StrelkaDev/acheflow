@@ -5,6 +5,253 @@ behavior and [release notes](release-notes.md) for shipped changes. Keep task ID
 when reporting results. Run the affected [development checks](development.md#standard-checks)
 and update the owning guide before closing a task.
 
+## Project architecture, access control and extension ecosystem
+
+This track covers 116 open tasks. A server advertises what it can run. A
+project type defines the work and its requirements. Users have memberships
+and permissions. Devices can narrow access. Clients build views from those
+constraints and the active extensions.
+
+**Delivery order** (P0 foundations, P1 integration and qualification)
+
+| Stage | Priority | Tasks | Requires completed stages |
+| --- | --- | ---: | --- |
+| [1. Architecture](#1-architecture-and-contracts) | P0 | 10 | None |
+| [2. Access](#2-users-roles-and-permissions) | P0 | 15 | 1 |
+| [3. Server](#3-server-capabilities) | P0 | 10 | 1 |
+| [4. Projects](#4-project-types) | P0 | 12 | 2 and 3 |
+| [5. Dependencies](#5-extension-dependencies) | P0 | 16 | 4 |
+| [6. Extensions](#6-extensible-projects-and-permissions) | P0 | 15 | 5 |
+| [7. Client](#7-dynamic-client-views) | P1 | 14 | 6 |
+| [8. Distribution](#8-distributed-operation-and-security) | P1 | 12 | 7 |
+| [9. Qualification](#9-final-qualification-and-documentation) | P1 | 12 | 8 |
+
+Stages 2 and 3 can proceed independently. Within a stage, define contracts
+before their consumers and verify each change through its normal entry point.
+Keep the stage runnable on clean data, update built-in extensions and guides
+alongside contract changes, and meet all exit criteria before advancing.
+Preserve local operation throughout. Enforce access on the server even when
+the client hides an action.
+
+**Clean start.** Breaking changes are allowed. Replace obsolete code as each
+replacement lands. Support only the new data and protocol formats. Skip data
+migration, compatibility adapters and legacy rollback. Document how to
+recreate settings, users, devices and projects manually. Detect incompatible
+data and explain how to start fresh without silently deleting or overwriting
+files. Version new contracts and schemas for future changes.
+
+**Scope.** Defer a marketplace, automatic downloads and updates, cloud
+accounts, migration tools, production Podcast, Radio, Recording and editor
+projects, and unrelated media features. Use small test extensions to prove
+the contracts. Refer to tasks with the track and ID in cross-project reports
+(e.g. “Project architecture / DIST-06”) to distinguish historical IDs.
+
+### 1. Architecture and contracts
+
+- [ ] **ARCH-01** Define Server, User, Device, Project and Membership identities, ownership and relationships.
+- [ ] **ARCH-02** Separate server capabilities, project types, permissions and client views.
+- [ ] **ARCH-03** Define namespaces and collision rules for built-in and third-party identifiers.
+- [ ] **ARCH-04** Assign settings to server, project, user or local device storage.
+- [ ] **ARCH-05** Specify effective permissions, scope, precedence and revocation.
+- [ ] **ARCH-06** Define a common registration contract for built-in and extension contributions.
+- [ ] **ARCH-07** Model component dependencies, providers and execution contexts for stage 5.
+- [ ] **ARCH-08** Version protocols, APIs, extension contracts and data schemas independently of package releases.
+- [ ] **ARCH-09** Specify component lifecycle and behavior when a dependency becomes unavailable.
+- [ ] **ARCH-10** Record decisions in the architecture guides and [extension contract](extension-contract.md).
+
+**Exit criteria.** Review the entity relationships, storage boundaries and
+compatibility rules against a built-in project and a third-party project.
+Show how a new type and permission can be registered without adding enum
+variants. Trace a denied request and a missing dependency through the contracts.
+
+### 2. Users, roles and permissions
+
+- [ ] **ACL-01** Implement server user creation, management and removal.
+- [ ] **ACL-02** Associate multiple independently named devices with one user.
+- [ ] **ACL-03** Store primary grants on users.
+- [ ] **ACL-04** Allow device restrictions to narrow user access.
+- [ ] **ACL-05** Update invitations, pairing and device revocation.
+- [ ] **ACL-06** Build an extensible permission registry with new grants off by default.
+- [ ] **ACL-07** Separate server and project permission scopes.
+- [ ] **ACL-08** Support role creation, editing and removal with editable role templates.
+- [ ] **ACL-09** Combine grants from multiple roles within the same scope.
+- [ ] **ACL-10** Support individual grants and explicit denials, with denial taking precedence.
+- [ ] **ACL-11** Support independent memberships and roles across projects.
+- [ ] **ACL-12** Centralize server authorization for commands, reads and subscriptions.
+- [ ] **ACL-13** Apply changes to active sessions immediately, including ongoing access.
+- [ ] **ACL-14** Audit permission changes and administrative actions.
+- [ ] **ACL-15** Protect server ownership and prevent delegation beyond the actor's authority.
+
+Suggested server templates include Owner, Administrator, Server Operator and
+Member. Project templates include Project Owner, Director, Audio Engineer,
+Moderator, Editor and Viewer.
+
+**Exit criteria.** Test two users across two projects, including one user
+with different roles and two differently restricted devices. Verify that
+direct API requests cannot bypass a denial, grants stay within their scope
+and revocation stops access without reconnecting or restarting the server.
+Reuse the equipment and account scenarios in SHARED-08 and SHARED-11.
+
+### 3. Server capabilities
+
+- [ ] **CAP-01** Build a dynamic server capability registry.
+- [ ] **CAP-02** Separate Live, Relay and Moderation into independently configurable services.
+- [ ] **CAP-03** Declare dependencies between capabilities and validate configurations.
+- [ ] **CAP-04** Manage service startup and shutdown with active project checks.
+- [ ] **CAP-05** Expose availability states and diagnostic reasons.
+- [ ] **CAP-06** Advertise actual runtime capabilities through the server API.
+- [ ] **CAP-07** Configure capabilities on local and remote servers.
+- [ ] **CAP-08** Provide editable Full Studio, Relay Server, Moderation Server and Custom profiles.
+- [ ] **CAP-09** Expose the registration interface for extension capabilities used by EXT-06.
+- [ ] **CAP-10** Remove fixed server mode policy and configuration.
+
+**Exit criteria.** Start a moderation server without the media engine.
+Compare advertised services with running components. Exercise dependency
+failures and disabling a service in use. Register a capability without
+changing the profile list. Profiles only preselect settings.
+
+### 4. Project types
+
+- [ ] **PRJ-01** Build a dynamic project type registry.
+- [ ] **PRJ-02** Persist the type ID and data schema version on each project.
+- [ ] **PRJ-03** Publish the type descriptor contract shared by built-ins and extensions.
+- [ ] **PRJ-04** Declare mandatory and optional project requirements using CAP-01.
+- [ ] **PRJ-05** Support type-specific settings and data schemas.
+- [ ] **PRJ-06** Isolate persisted data for each project.
+- [ ] **PRJ-07** Implement Live through the common contract.
+- [ ] **PRJ-08** Implement Relay through the common contract.
+- [ ] **PRJ-09** Update project creation, opening, copying and deletion.
+- [ ] **PRJ-10** Check project requirements against the selected server.
+- [ ] **PRJ-11** Report unavailable components and preserve affected project data.
+- [ ] **PRJ-12** Apply ACL-11 memberships, roles and permissions to project operations.
+
+**Exit criteria.** Create Live and Relay projects on one server and verify
+independent data, settings and membership after reopening. Check copying
+and deletion for isolation. Remove a required component and restore it
+without losing data. Exercise the empty draft round trip from NET-01.
+Moderation is a permission-dependent view of a project.
+
+### 5. Extension dependencies
+
+- [ ] **DEP-01** Declare dependencies in extension manifests.
+- [ ] **DEP-02** Resolve compatible SemVer ranges and enforce minimum versions.
+- [ ] **DEP-03** Distinguish required and optional dependencies on specific extensions.
+- [ ] **DEP-04** Resolve capability requirements through compatible providers.
+- [ ] **DEP-05** Declare conflicts and prevent incompatible activation.
+- [ ] **DEP-06** Resolve dependencies in the correct client, server and project contexts.
+- [ ] **DEP-07** Build the dependency graph including transitive requirements.
+- [ ] **DEP-08** Detect cycles and incompatible constraints and report the dependency path.
+- [ ] **DEP-09** Start providers before consumers and stop consumers before providers.
+- [ ] **DEP-10** Check install, activation, update, disable and removal effects before applying changes.
+- [ ] **DEP-11** Record the selected dependency versions per project and verify them on reopen.
+- [ ] **DEP-12** Version public extension service APIs independently of package versions.
+- [ ] **DEP-13** Mediate WASM calls and data exchange through the host with authorization and isolation.
+- [ ] **DEP-14** Support service and library extensions with no UI.
+- [ ] **DEP-15** Show required versions, installed versions, missing providers and affected dependents.
+- [ ] **DEP-16** Exercise dependency lifecycle with real WASM providers and consumers.
+
+**Exit criteria.** Install a package with missing requirements and block
+activation until the minimum compatible versions are active in scope.
+Verify optional feature loss in isolation, alternate capability providers,
+a multi-hop chain, conflicts and cycles. Reject incompatible updates before
+they break working projects. Warn before disabling or removing a provider
+and verify orderly shutdown, cancellation and recovery. Confirm dependency
+resolution never grants permissions.
+
+### 6. Extensible projects and permissions
+
+- [ ] **EXT-01** Register project types from extension manifests through PRJ-03.
+- [ ] **EXT-02** Support multiple types from one extension.
+- [ ] **EXT-03** Allow extensions to augment built-in or third-party project types using DEP-03 and DEP-04.
+- [ ] **EXT-04** Connect manifest permission entries to ACL-06 for server and project scopes, independently of type registration.
+- [ ] **EXT-05** Register role templates without automatically assigning them.
+- [ ] **EXT-06** Register server capabilities through CAP-09.
+- [ ] **EXT-07** Expose custom project settings and data schemas.
+- [ ] **EXT-08** Register views, tabs, panels and actions for consumption by stage 7.
+- [ ] **EXT-09** Expose an API for querying the current user's effective permissions.
+- [ ] **EXT-10** Isolate extension identifiers and stored data by owner and scope.
+- [ ] **EXT-11** Bind contributions to the dependency graph and resolved versions.
+- [ ] **EXT-12** Register and withdraw contributions on install, activation, update, disable and removal.
+- [ ] **EXT-13** Preserve project data and dormant grant records when an extension is unavailable.
+- [ ] **EXT-14** Update the SDK, developer guides and built-in extensions together.
+- [ ] **EXT-15** Build independent WASM test extensions for registration, composition and lifecycle tests.
+
+**Exit criteria.** Install a project provider and a separate extension that
+augments it. Verify type discovery, settings, role editor entries and view
+descriptors through shared interfaces without provider-specific host changes.
+Check that custom permissions cannot authorize core or platform operations.
+Disable and restore a provider without losing data or leaving active grants
+or publishers behind. Reuse [workspace entries](extension-contract.md#registering-workspace-entries)
+and LOGIC-09/LOGIC-10 cancellation tests.
+
+### 7. Dynamic client views
+
+- [ ] **UI-01** Create a dynamic view registry.
+- [ ] **UI-02** Compute available functions from project type, server capabilities, user grants, device limits and active extensions.
+- [ ] **UI-03** Update startup and project selection for local work and connected servers.
+- [ ] **UI-04** Offer available project types during creation and display requirements.
+- [ ] **UI-05** Implement the Live studio as a view.
+- [ ] **UI-06** Implement Relay as a view.
+- [ ] **UI-07** Implement Moderation as a permission-dependent view.
+- [ ] **UI-08** Allow switching between authorized views.
+- [ ] **UI-09** Remember the preferred view per user, project and device and revalidate it on open.
+- [ ] **UI-10** Render third-party contributions registered through EXT-08.
+- [ ] **UI-11** Refresh the UI on permission changes and close revoked views and subscriptions.
+- [ ] **UI-12** Provide user, role, membership and permission management.
+- [ ] **UI-13** Explain unavailable functions and missing requirements.
+- [ ] **UI-14** Remove mandatory ClientMode selection and obsolete client mode routing.
+
+**Exit criteria.** On native and WASM clients, open only authorized projects
+and select an allowed view automatically. Verify director, audio engineer,
+moderator and viewer access to the same project. Switch views, reopen
+preferences, revoke rights live and check safe fallback. Verify a new WASM
+project type, its settings, UI and permissions without editing shared UI.
+
+### 8. Distributed operation and security
+
+- [ ] **DIST-01** Resolve consistent user identities across linked servers.
+- [ ] **DIST-02** Synchronize project membership, roles and permissions.
+- [ ] **DIST-03** Discover remote capabilities and their current availability.
+- [ ] **DIST-04** Validate dependencies across linked nodes.
+- [ ] **DIST-05** Authorize remote commands at execution time.
+- [ ] **DIST-06** Enforce revocation during connection loss and reconnect.
+- [ ] **DIST-07** Prevent stale grants from returning after synchronization.
+- [ ] **DIST-08** Preserve independent device-local consent and withdrawal.
+- [ ] **DIST-09** Require applicable project, channel and platform permissions together.
+- [ ] **DIST-10** Verify extension and public API compatibility across nodes.
+- [ ] **DIST-11** Exercise server loss, recovery and reconnection.
+- [ ] **DIST-12** Qualify the distributed project on separate physical devices.
+
+**Exit criteria.** Run composition and encoding, relay, and chat moderation
+across linked servers. Verify consistent grants, denied remote actions,
+partition behavior, revocation, deduplication and recovery without stale
+authority. Record physical-device results separately from loopback tests.
+Share evidence with [multi-server operation](#multi-server-operation),
+SHARED-08/SHARED-11 and [provider execution](#provider-execution), including
+LOGIC-12 crash recovery and independent platform authorization.
+
+### 9. Final qualification and documentation
+
+- [ ] **FINAL-01** Check for and remove remaining obsolete architecture paths.
+- [ ] **FINAL-02** Verify clean client and server installations.
+- [ ] **FINAL-03** Verify local operation without an external server.
+- [ ] **FINAL-04** Exercise project creation, users, memberships and grant assignment.
+- [ ] **FINAL-05** Test extension interoperability and dependency lifecycle end to end.
+- [ ] **FINAL-06** Run authorization coverage across scopes, roles, devices and direct API requests.
+- [ ] **FINAL-07** Measure performance and resource use across server profiles.
+- [ ] **FINAL-08** Verify builds and packaging on supported platforms with SHARED-12 and [platform qualification](#platform-and-media-qualification).
+- [ ] **FINAL-09** Update user guides for project creation, access and view selection.
+- [ ] **FINAL-10** Update administrator guides for configuration, clean setup and manual recreation of data.
+- [ ] **FINAL-11** Validate the SDK and extension developer guide against working examples.
+- [ ] **FINAL-12** Update localization, README, installation instructions and examples.
+
+**Exit criteria.** Follow the published clean setup instructions end to end.
+Verify incompatible files remain untouched. Record build, performance and
+authorization results. Using only the public SDK and guides, install and
+run a third-party project type with its own UI, settings, permissions and
+a dependency on another extension without changing the core, server or
+shared client code.
+
 ## Shared server workspace
 
 The [extension contract](extension-contract.md) separates server collection
