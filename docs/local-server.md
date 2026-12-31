@@ -24,6 +24,9 @@ actions](server-access.md) when inviting someone.
 
 An independently launched server accepts `ACHEFLOW_CLIENT_MODES` as a JSON
 array, for example `["live","moderation"]`. The third supported value is `"relay"`.
+Omitting `"live"` blocks Live publishing and output restarts through the API
+even for the server owner. Preview, stopping outputs, Relay and moderation
+remain available subject to their usual permissions.
 
 ## Settings / Logs
 

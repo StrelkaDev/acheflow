@@ -1,5 +1,20 @@
 use super::*;
 
+// Preview renders do not publish. Any later promotion to an output must
+// independently pass the same server policy, even for the server owner.
+pub(crate) fn require_live(runtime: &Runtime) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if runtime.live_enabled {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(ApiError {
+                error: "Live broadcasting is disabled on this server.".into(),
+            }),
+        ))
+    }
+}
+
 pub async fn configure(
     State(runtime): State<RuntimeState>,
     Json(workspace): Json<Workspace>,
@@ -12,6 +27,9 @@ pub async fn start(
     State(runtime): State<RuntimeState>,
     Json(request): Json<StartRequest>,
 ) -> ApiResult {
+    if !request.preview_only || request.output.is_some() {
+        require_live(&runtime)?;
+    }
     let _guard = runtime.control.lock().await;
     if !runtime.formats.lock().await.is_empty() {
         return Err((
@@ -38,6 +56,9 @@ pub async fn start_saved(
     State(runtime): State<RuntimeState>,
     Json(request): Json<StartSavedRequest>,
 ) -> ApiResult {
+    if !request.preview_only || request.output.is_some() {
+        require_live(&runtime)?;
+    }
     let _guard = runtime.control.lock().await;
     let (revision, workspace) = runtime.saved_state();
     let mut workspace = workspace
@@ -268,6 +289,7 @@ pub async fn restart_output(
     State(runtime): State<RuntimeState>,
     Json(request): Json<RestartOutputRequest>,
 ) -> ApiResult {
+    require_live(&runtime)?;
     let _guard = runtime.control.lock().await;
     check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     crate::access::jobs::current(
@@ -301,6 +323,9 @@ pub async fn manage_outputs(
     State(runtime): State<RuntimeState>,
     Json(request): Json<ManageOutputsRequest>,
 ) -> ApiResult {
+    if !matches!(request.action, OutputAction::Stop) {
+        require_live(&runtime)?;
+    }
     let _guard = runtime.control.lock().await;
     check_owner(&runtime, &request.workspace_id, &request.project_id)?;
     if matches!(request.action, OutputAction::Stop) {

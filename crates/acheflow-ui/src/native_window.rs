@@ -44,6 +44,7 @@ impl NativeWindow {
         proxy: BlitzShellProxy,
         events: Receiver<BlitzShellEvent>,
     ) -> Result<Self, String> {
+        crate::panic_report::install();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()

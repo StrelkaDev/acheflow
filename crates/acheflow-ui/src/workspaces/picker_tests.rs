@@ -198,6 +198,39 @@ async fn wait_for(doc: &mut DioxusDocument, condition: impl Fn(&DioxusDocument) 
 }
 
 #[tokio::test]
+async fn local_workspace_round_trip_in_studio() {
+    let (endpoint, server) = serve(Arc::new(RwLock::new(saved()))).await;
+    let fixture = Rc::new(Fixture {
+        endpoint,
+        project: Cell::new(None),
+        catalog: Cell::new(None),
+    });
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(fixture.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    doc.inner
+        .borrow_mut()
+        .set_viewport(Viewport::new(2560, 1800, 2., Default::default()));
+    let catalog = fixture.catalog.get().unwrap();
+    wait_for(&mut doc, |_| catalog.peek().workspaces[0].replica.is_some()).await;
+    let project = fixture.project.get().unwrap();
+    for _ in 0..3 {
+        click(&mut doc, ".workspace-switch");
+        click(&mut doc, ".workspace-list button:last-child");
+        assert_eq!(catalog.peek().active_id(), 2);
+        click(&mut doc, ".workspace-switch");
+        click(&mut doc, ".workspace-list button:first-child");
+        assert_eq!(catalog.peek().active_id(), 1);
+        assert_eq!(project.peek().sources.len(), 1);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        settle(&mut doc);
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn connected_workspace_round_trip_preserves_the_local_draft() {
     let (endpoint, server) = serve(Arc::new(RwLock::new(saved()))).await;
     let fixture = Rc::new(Fixture {

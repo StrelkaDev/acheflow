@@ -173,8 +173,11 @@ pub async fn start(
         )
     })?;
     let result = live::start(State(host.runtime.clone()), request).await;
-    // A compositor failure can occur after applying the workspace.
-    reconcile(&host).await;
+    // A compositor failure can occur after applying the workspace. A policy
+    // denial always precedes application and must not touch running providers.
+    if !matches!(&result, Err((axum::http::StatusCode::FORBIDDEN, _))) {
+        reconcile(&host).await;
+    }
     result
 }
 async fn start_saved(

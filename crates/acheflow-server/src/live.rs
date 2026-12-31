@@ -49,6 +49,7 @@ struct InputChanges {
 }
 
 pub struct Runtime {
+    live_enabled: bool,
     pub visual_services: RwLock<Option<Arc<Mutex<crate::control::Services>>>>,
     pub control_revision: std::sync::atomic::AtomicU64,
     pub workspace: RwLock<Option<Workspace>>,
@@ -70,12 +71,21 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(capabilities: crate::ffmpeg::CapabilityState, rtmp_address: String) -> Arc<Self> {
+        Self::with_live_policy(capabilities, rtmp_address, true)
+    }
+
+    pub(crate) fn with_live_policy(
+        capabilities: crate::ffmpeg::CapabilityState,
+        rtmp_address: String,
+        live_enabled: bool,
+    ) -> Arc<Self> {
         let shutdown = CancellationToken::new();
         let relay_bind = rtmp_address
             .parse::<std::net::SocketAddr>()
             .map(|address| address.ip())
             .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
         Arc::new(Self {
+            live_enabled,
             visual_services: RwLock::new(None),
             control_revision: std::sync::atomic::AtomicU64::new(0),
             workspace: RwLock::new(None),

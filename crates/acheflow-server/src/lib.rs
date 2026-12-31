@@ -143,6 +143,7 @@ async fn serve(
         listener.local_addr()?
     ));
     let http_address = listener.local_addr()?;
+    let live_enabled = client_modes.contains(&ClientMode::Live);
     let discovery = |rtmp_address| {
         Router::new()
             .route("/healthz", get(|| async { "ok\n" }))
@@ -220,7 +221,11 @@ async fn serve(
     ));
     let media_state: ffmpeg::CapabilityState =
         std::sync::Arc::new(tokio::sync::Mutex::new(capabilities));
-    let runtime = live::Runtime::new(media_state.clone(), rtmp_listener.local_addr()?.to_string());
+    let runtime = live::Runtime::with_live_policy(
+        media_state.clone(),
+        rtmp_listener.local_addr()?.to_string(),
+        live_enabled,
+    );
     let _ = runtime
         .relay
         .egress_limit
