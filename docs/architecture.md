@@ -125,6 +125,67 @@ Adding a provider must not require editing production server/shared UI code.
 Product direction and unfinished capabilities are tracked in one
 [roadmap](roadmap.md), rather than implementation-session transcripts.
 
+## Project contracts in practice
+
+The following sections define the target architecture. The preceding sections
+describe the current implementation. [ADR-005](decisions/005-project-access.md)
+records the access decision. The [extension design rules](extension-contract.md#target-project-contributions)
+apply the same contracts to package authors.
+
+### Two projects on one authority
+
+Consider a local Studio server owned by Alice. Alice owns a Live project
+and Bob owns a review board. Each is an active member of both projects.
+Bob has Director in Live and Alice has Viewer on the board. Hosting the
+same arrangement remotely requires separate pairing on that authority.
+
+| Boundary | Built-in Live | Third-party review board |
+| --- | --- | --- |
+| Identity | One ProjectId with type `acheflow:live` | Another ProjectId with type `review:board`. Installing `notes` adds a view without creating another project. |
+| Server | Composition service configuration and capture hardware mapping | Index provider installation and service configuration |
+| Project | Scenes, named camera input and output profiles | Board data and selected review API and index versions |
+| User and device | Bob's private filters follow his account. His phone and laptop retain independent view choices. | Alice's private filters use the board's ProjectId. Her device keeps its own panel layout. |
+| Compatibility | Validate the Live data schema independently of the outer document and peer protocol. An unreadable project stays untouched. | Validate board data separately from the review package, service API and response schema. A failed service update preserves the working binding. |
+
+[Registration examples](#example-registration-batches) show the minimal
+definitions. The same type query resolves both projects. The host already
+understands the project type and permission families, so adding
+`review:board` and `review:inspect` needs no new enum variants. A manager
+must explicitly grant inspection to the board's Viewer role. This grants
+nothing in Live.
+
+### Denied Live request
+
+1. Bob calls publish directly from his phone. The server verifies his
+   registration and Live membership, then resolves the operation against
+   the target project. The publishing service is ready.
+2. Assume Bob has the required server permission and his Director role
+   grants project publishing. His phone's project allowlist contains only
+   viewing. The [effective set](#scope-and-precedence) excludes publishing.
+3. Reject the call before enqueueing work or contacting an output service.
+   A visible control or a retry from the same phone cannot change the
+   result. A laptop request gets its own check. An individual Live publish
+   denial would block both devices.
+
+### Missing review dependency
+
+Extend the minimal `notes:queue` view with the required routed review API
+from the [provider example](#worked-provider-selection). The review package
+exports a read operation requiring `review:inspect`. The client renderer
+calls it through the host. The server service requires an index and can
+optionally use spelling support.
+
+1. With no compatible index, report the path from queue to review service
+   to index, including required and installed versions. Keep service and
+   queue Blocked. Preserve the board, membership and settings. Live continues.
+2. When a compatible index becomes ready, recheck the selected bindings
+   and start the service before the queue. Missing spelling leaves the
+   service Degraded. Alice can read only while her grant remains effective.
+3. If the index disappears during use, withdraw affected bindings and cancel
+   pending reads. Reject late events from the old generation. On recovery
+   resolve fresh bindings and check access again. A grant revoked during
+   the outage stays revoked even after the service returns.
+
 ## Project identities and ownership
 
 Target contract for [Project architecture / ARCH-01](roadmap.md#1-architecture-and-contracts).
@@ -725,7 +786,7 @@ Declare the runtime edge when a consumer needs a live service.
 6. Start providers before consumers and require readiness before dispatch.
    Stop affected consumers before providers. Keep shared providers running
    for remaining consumers. A compatible installed provider may still fail
-   readiness. Lifecycle transitions are specified separately in ARCH-09.
+   readiness. See [component lifecycle](#component-lifecycle-and-dependency-loss).
 
 ### Worked provider selection
 

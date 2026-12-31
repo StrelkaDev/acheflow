@@ -10,6 +10,38 @@ Final real-device qualification is tracked by SHARED-08 in
 [the roadmap](roadmap.md#shared-server-workspace). Connecting or enabling a client
 never implicitly transfers credentials.
 
+## Target project contributions
+
+These design rules extend the [target architecture](architecture.md#project-contracts-in-practice).
+They introduce no new v2 manifest fields. Use [workspace entries](#registering-workspace-entries)
+for current packages.
+
+1. Declare each type, permission, service and view once under the
+   [package namespace](architecture.md#identifier-namespaces-and-collisions).
+   Use [typed references](architecture.md#common-contribution-registration)
+   to augment another owner's type. Declare the dependency explicitly.
+   The host validates the whole batch before publishing any part.
+2. Declare a [storage scope](architecture.md#settings-ownership-and-storage)
+   for each setting. Keep shared project options separate from personal
+   device bindings. Keep credentials on the executing host. A configuration
+   toggle cannot assign a server or project permission.
+3. Describe [dependencies and execution contexts](architecture.md#component-dependencies-and-execution-contexts)
+   per feature. Distinguish references used for discovery from services
+   needed at runtime. Publish [interface and schema versions](architecture.md#independent-contract-versions)
+   independently of the package release.
+4. Declare the permissions required to enter a view and to call each
+   operation. The executor checks [current access](architecture.md#effective-permissions-and-revocation)
+   on every call, including calls without a view. A package permission
+   cannot authorize a privileged host effect or replace a channel grant.
+5. Bind publishers and subscriptions to a live generation. Follow the
+   [withdrawal and recovery rules](architecture.md#component-lifecycle-and-dependency-loss)
+   when a provider disappears. Stop affected work, keep unrelated functions
+   running and reject late results. Revalidate before resuming.
+
+See the [denied publish request](architecture.md#denied-live-request) and
+[missing index example](architecture.md#missing-review-dependency) for the
+resulting behavior.
+
 ## Ownership
 
 Acheflow owns workspaces, channel discovery, merged chat, audience, donations,

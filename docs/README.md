@@ -38,6 +38,10 @@ tree. [The roadmap](roadmap.md) separates unfinished work from available behavio
   protected HTTP APIs and HTTPS/proxy requirements.
 
 - [Architecture](architecture.md): packages, media/control flows and ownership.
+- [Target project architecture](architecture.md#project-contracts-in-practice)
+  and [extension design rules](extension-contract.md#target-project-contributions)
+  describe the planned registries and access model. [ADR-005](decisions/005-project-access.md)
+  explains why project access is independent of client modes.
 - [Development](development.md): build commands, checks and documentation rules.
 - [UI integration](ui.md): shared native/browser rendering, input and performance.
 - [Extension contract v2](extension-contract.md): governing provider-neutral boundary.

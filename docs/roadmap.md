@@ -7,7 +7,7 @@ and update the owning guide before closing a task.
 
 ## Project architecture, access control and extension ecosystem
 
-This track covers 107 open tasks. A server advertises what it can run. A
+This track covers 106 open tasks. A server advertises what it can run. A
 project type defines the work and its requirements. Users have memberships
 and permissions. Devices can narrow access. Clients build views from those
 constraints and the active extensions.
@@ -57,7 +57,7 @@ the contracts. Refer to tasks with the track and ID in cross-project reports
 - [x] **ARCH-07** Model [component dependencies, providers and execution contexts](architecture.md#component-dependencies-and-execution-contexts) for stage 5.
 - [x] **ARCH-08** Version [protocols, APIs, extension contracts and data schemas independently of package releases](architecture.md#independent-contract-versions).
 - [x] **ARCH-09** Specify [component lifecycle and behavior when a dependency becomes unavailable](architecture.md#component-lifecycle-and-dependency-loss).
-- [ ] **ARCH-10** Record decisions in the architecture guides and [extension contract](extension-contract.md).
+- [x] **ARCH-10** Record decisions in the [architecture guide](architecture.md#project-contracts-in-practice) and [extension contract](extension-contract.md#target-project-contributions).
 
 **Exit criteria.** Review the entity relationships, storage boundaries and
 compatibility rules against a built-in project and a third-party project.
