@@ -502,7 +502,7 @@ original owner without executing it or exposing it to a replacement.
 ## Effective permissions and revocation
 
 Target contract for [Project architecture / ARCH-05](roadmap.md#1-architecture-and-contracts).
-The current server checks a device permission set. The target server derives
+The current server applies the [device ceiling and exclusions](server-access.md#manage-users-and-device-limits) to server user grants when resolving a session. The target server derives
 access for the authenticated [user and device](#project-identities-and-ownership)
 on each operation. Apply the same decision to local and remote clients,
 extensions, direct APIs, reads, commands and subscriptions.

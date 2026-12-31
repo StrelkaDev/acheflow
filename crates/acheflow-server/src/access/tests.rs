@@ -745,60 +745,6 @@ fn revoked_or_expired_issuer_cannot_link_another_device() {
 }
 
 #[test]
-fn legacy_migration_preserves_tokens_without_guessing_user_ownership() {
-    let (dir, registry, owner) = setup();
-    let a = registry.pair(&dir.owner(), "Same name", "a", NOW).unwrap();
-    let b = registry.pair(&dir.owner(), "Same name", "b", NOW).unwrap();
-    let invitation = registry
-        .invite(&owner, permissions(&[P::StudioView]), NOW)
-        .unwrap();
-    drop(registry);
-    let mut disk: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
-    disk["version"] = 1.into();
-    disk.as_object_mut().unwrap().remove("users");
-    disk.as_object_mut().unwrap().remove("owner_user");
-    for device in disk["devices"].as_array_mut().unwrap() {
-        device["device"].as_object_mut().unwrap().remove("user_id");
-    }
-    for invite in disk["invitations"].as_array_mut().unwrap() {
-        invite.as_object_mut().unwrap().remove("target_user");
-    }
-    std::fs::write(dir.path(), serde_json::to_vec(&disk).unwrap()).unwrap();
-    let registry = Registry::open(dir.path()).unwrap();
-    let root = registry.authenticate(&dir.owner(), NOW).unwrap();
-    let a_session = registry
-        .authenticate(a.token.as_ref().unwrap(), NOW)
-        .unwrap();
-    let b_session = registry
-        .authenticate(b.token.as_ref().unwrap(), NOW)
-        .unwrap();
-    assert_ne!(a_session.user.id, b_session.user.id);
-    assert_ne!(a_session.user.id, root.user.id);
-    assert_eq!(a_session.device.id, a.session.device.id);
-    assert_eq!(a_session.device.permissions, a.session.device.permissions);
-    let c = registry.pair(&invitation.code, "Guest", "c", NOW).unwrap();
-    assert_ne!(c.session.user.id, root.user.id);
-    drop(registry);
-    let registry = Registry::open(dir.path()).unwrap();
-    assert_eq!(
-        registry
-            .authenticate(a.token.as_ref().unwrap(), NOW)
-            .unwrap()
-            .user,
-        a_session.user
-    );
-    drop(registry);
-    let mut disk: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
-    disk["devices"][0]["device"]["user_id"] = "missing".into();
-    let bytes = serde_json::to_vec(&disk).unwrap();
-    std::fs::write(dir.path(), &bytes).unwrap();
-    assert!(Registry::open(dir.path()).is_err());
-    assert_eq!(std::fs::read(dir.path()).unwrap(), bytes);
-}
-
-#[test]
 fn own_session_revocation_does_not_require_or_inherit_its_grants() {
     let (dir, registry, owner) = setup();
     let admin = registry
@@ -830,139 +776,148 @@ fn own_session_revocation_does_not_require_or_inherit_its_grants() {
 }
 
 #[test]
-fn upload_permission_migration_preserves_admin_roles_without_expanding_install_only_devices() {
-    let (directory, registry, owner) = setup();
-    let admin = registry
-        .invite(
-            &owner,
-            permissions(&[P::AccessManage, P::ExtensionsInstall]),
-            NOW,
-        )
-        .unwrap();
-    let admin = registry
-        .pair(&admin.code, "Administrator", "fixture", NOW)
-        .unwrap();
-    let installer = registry
-        .invite(&owner, permissions(&[P::ExtensionsInstall]), NOW)
-        .unwrap();
-    let installer = registry
-        .pair(&installer.code, "Installer", "fixture", NOW)
-        .unwrap();
+fn incompatible_access_stores_are_left_intact() {
+    let (dir, registry, _) = setup();
     drop(registry);
-    let path = directory.path();
     let mut disk: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    disk["version"] = 2.into();
-    std::fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
-    let restored = Registry::open(path).unwrap();
-    assert!(
-        restored
-            .authenticate(admin.token.as_deref().unwrap(), NOW + 1)
-            .unwrap()
-            .device
-            .permissions
-            .contains(&P::ExtensionsUpload)
-    );
-    assert!(
-        !restored
-            .authenticate(installer.token.as_deref().unwrap(), NOW + 1)
-            .unwrap()
-            .device
-            .permissions
-            .contains(&P::ExtensionsUpload)
-    );
+        serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
+    for version in 1..=5 {
+        disk["version"] = version.into();
+        let bytes = serde_json::to_vec(&disk).unwrap();
+        std::fs::write(dir.path(), &bytes).unwrap();
+        assert!(Registry::open(dir.path()).is_err());
+        assert_eq!(std::fs::read(dir.path()).unwrap(), bytes);
+    }
 }
 
 #[test]
-fn mode_migration_keeps_chat_only_and_relay_only_access_separate() {
-    let (directory, registry, owner) = setup();
-    let chat = registry
-        .invite(&owner, permissions(&[P::ChatRead]), NOW)
-        .unwrap();
-    let chat = registry.pair(&chat.code, "Reader", "fixture", NOW).unwrap();
-    let relay = registry
-        .invite(&owner, permissions(&[P::RelayManage]), NOW)
-        .unwrap();
-    drop(registry);
-    let path = directory.path();
-    let mut disk: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    disk["version"] = 4.into();
-    std::fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
-    let registry = Registry::open(path).unwrap();
-    let reader = registry
-        .authenticate(chat.token.as_deref().unwrap(), NOW)
-        .unwrap();
+fn user_grants_and_per_registration_limits_survive_restart_and_removal() {
+    use acheflow_media_api::access::{Ceiling, DeviceLimits, UserAccess};
+    let (dir, registry, owner) = setup();
+    let mut user = UserAccess {
+        name: " Alice ".into(),
+        grants: permissions(&[P::ChatRead, P::ChatSend]),
+    };
+    let id = registry.save_user(&owner, None, user.clone(), NOW).unwrap();
     assert_eq!(
-        reader.device.permissions,
-        permissions(&[P::ChatRead, P::LiveMode, P::ModerationMode])
+        registry.directory(&owner, NOW).unwrap().users[&id].name,
+        "Alice"
     );
-    let operator = registry.pair(&relay.code, "Relay", "fixture", NOW).unwrap();
-    assert_eq!(
-        operator.session.device.permissions,
-        permissions(&[P::RelayManage, P::RelayMode])
-    );
+    let pair = |name: &str| {
+        let invite = registry.user_invite(&owner, id.clone(), NOW).unwrap();
+        registry.pair(&invite.code, name, name, NOW).unwrap()
+    };
+    let a = pair("Laptop");
+    let b = pair("Phone");
+    assert_ne!(a.session.device.id, b.session.device.id);
+    assert_eq!(a.session.user, b.session.user);
     assert!(
         registry
-            .link_invite(&reader, permissions(&[P::RelayMode]), NOW)
+            .remove_user(&owner, owner.user.id.clone(), NOW)
             .is_err()
     );
+    assert!(
+        registry
+            .save_user(&a.session, None, user.clone(), NOW)
+            .is_err()
+    );
+    let limits = DeviceLimits {
+        ceiling: Ceiling::Only(permissions(&[P::ChatRead, P::ChatSend, P::ServerConfigure])),
+        exclusions: permissions(&[P::ChatSend]),
+    };
+    registry
+        .limits(&owner, &b.session.device.id, limits.clone(), NOW)
+        .unwrap();
+    let pending = registry.user_invite(&owner, id.clone(), NOW).unwrap();
+    user.grants.insert(P::LiveMode);
+    user.name = "New name".into();
+    registry
+        .save_user(&owner, Some(id.clone()), user.clone(), NOW)
+        .unwrap();
+    assert!(registry.pair(&pending.code, "Other", "peer", NOW).is_err());
+    drop(registry);
+    let registry = Registry::open(dir.path()).unwrap();
+    let current = |token: &Option<String>| registry.authenticate(token.as_ref().unwrap(), NOW);
+    assert_eq!(current(&a.token).unwrap().device.permissions, user.grants);
+    assert_eq!(
+        current(&b.token).unwrap().device.permissions,
+        permissions(&[P::ChatRead])
+    );
+    assert_eq!(current(&b.token).unwrap().user.name, user.name);
+    let pending = registry
+        .link_invite(&a.session, permissions(&[P::ChatRead]), NOW)
+        .unwrap();
+    let other = registry.user_invite(&owner, id.clone(), NOW).unwrap();
+    assert_eq!(
+        registry.remove_user(&owner, id.clone(), NOW).unwrap().len(),
+        2
+    );
+    assert!(current(&a.token).is_none() && current(&b.token).is_none());
+    for code in [pending.code, other.code] {
+        assert!(registry.pair(&code, "Again", "peer", NOW).is_err())
+    }
+    assert_ne!(registry.save_user(&owner, None, user, NOW).unwrap(), id);
+    drop(registry);
+    assert!(
+        Registry::open(dir.path())
+            .unwrap()
+            .authenticate(a.token.as_ref().unwrap(), NOW)
+            .is_none()
+    );
 }
 
 #[test]
-fn legacy_devices_and_invites_keep_equivalent_rights_once() {
-    let (directory, registry, owner) = setup();
-    let legacy = permissions(&[P::StudioView, P::MediaManage, P::AccessManage]);
-    let first = registry.invite(&owner, legacy.clone(), NOW).unwrap();
-    let old_device = registry
-        .pair(&first.code, "Old device", "fixture", NOW)
+fn restricted_manager_cannot_restore_own_rights_or_manage_more_powerful_users() {
+    use acheflow_media_api::access::{Ceiling, DeviceLimits, UserAccess};
+    let (_dir, registry, owner) = setup();
+    let rights = permissions(&[P::AccessManage, P::StudioView]);
+    let code = registry.invite(&owner, rights.clone(), NOW).unwrap().code;
+    let manager = registry
+        .pair(&code, "Manager", "peer", NOW)
+        .unwrap()
+        .session;
+    let target = UserAccess {
+        name: "Viewer".into(),
+        grants: permissions(&[P::StudioView]),
+    };
+    let user = registry
+        .save_user(&manager, None, target.clone(), NOW)
         .unwrap();
-    let pending = registry
-        .link_invite(&old_device.session, legacy.clone(), NOW)
+    let pending = registry.user_invite(&manager, user.clone(), NOW).unwrap();
+    let mut limits = DeviceLimits {
+        ceiling: Ceiling::Unrestricted,
+        exclusions: permissions(&[P::StudioView]),
+    };
+    registry
+        .limits(&owner, &manager.device.id, limits.clone(), NOW)
         .unwrap();
-    drop(registry);
-    let path = directory.path();
-    let mut disk: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    disk["version"] = 3.into();
-    std::fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
-    let registry = Registry::open(path.clone()).unwrap();
-    let expected = legacy
-        .iter()
-        .copied()
-        .chain(P::MODES)
-        .chain([
-            P::RelayManage,
-            P::AudioMonitor,
-            P::ServerConfigure,
-            P::ServerLogsRead,
-        ])
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
+    limits.exclusions.clear();
+    assert!(
         registry
-            .authenticate(old_device.token.as_deref().unwrap(), NOW)
-            .unwrap()
-            .device
-            .permissions,
-        expected
+            .limits(&manager, &manager.device.id, limits.clone(), NOW)
+            .is_err()
     );
-    let linked = registry
-        .pair(&pending.code, "Linked device", "fixture", NOW)
+    assert!(
+        registry
+            .save_user(
+                &manager,
+                Some(user.clone()),
+                UserAccess {
+                    name: "Other".into(),
+                    grants: Default::default()
+                },
+                NOW
+            )
+            .is_err()
+    );
+    assert!(registry.remove_user(&manager, user.clone(), NOW).is_err());
+    assert!(registry.user_invite(&manager, user, NOW).is_err());
+    registry
+        .limits(&owner, &manager.device.id, limits, NOW)
         .unwrap();
-    assert_eq!(linked.session.device.permissions, expected);
-    let current = registry.authenticate(&directory.owner(), NOW).unwrap();
-    let fresh = registry.invite(&current, legacy.clone(), NOW).unwrap();
-    let fresh = registry
-        .pair(&fresh.code, "New device", "fixture", NOW)
-        .unwrap();
-    drop(registry);
-    assert_eq!(
-        Registry::open(path)
-            .unwrap()
-            .authenticate(fresh.token.as_deref().unwrap(), NOW)
-            .unwrap()
-            .device
-            .permissions,
-        legacy
+    assert!(
+        registry
+            .pair(&pending.code, "Expired", "peer", NOW)
+            .is_err()
     );
 }

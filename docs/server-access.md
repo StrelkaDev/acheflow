@@ -24,8 +24,7 @@ account. See [extension ownership](extensions.md#connect-chat-and-send).
 - **Devices** shows your current device and profile. Administrators can remove
   devices connected to this server. You can also sign in with this device
   on a coordinator your server has already joined.
-- **Participants** creates invitations for other people and sets their device
-  permissions.
+- **Participants** manages server users, grants, device limits and invitations.
 - **Synchronization** shows saved projects, the shared catalog, project copies and workspace groups.
 
 ## Select a workspace
@@ -164,10 +163,13 @@ available mode the client selects it automatically. If none are available,
 Network and Settings remain accessible. Mode grants control navigation.
 Server APIs still check each action independently.
 
-Existing devices and pending invitations retain the modes their previous
-permissions supported. The first server startup upgrades the access store
-to version 5. Update clients together with the server and keep a private
-backup of the access store before upgrading.
+The server requires access store version 6. An older or incompatible file
+blocks startup and remains untouched. Keep the existing directory private.
+Start the local server with a fresh configuration in an empty directory,
+bootstrap the owner, recreate settings and projects, then invite users and
+pair each device again. The new server has a different identity. No external
+server is required.
+
 Share the code privately. Open the server in a browser to see **Connect this
 device** and the language selector. Enter a device name and the code, then select
 **Connect device**. The browser then shows the pages and controls available to
@@ -621,16 +623,30 @@ revoke a linked device, including one with more permissions; this does not grant
 the caller any of those permissions. Changing a display name never changes
 ownership or permissions.
 
-Older access files migrate atomically before startup completes.
-The owner gets a stable user identity, and each legacy device gets a separate
-identity; names and administrator rights do not prove shared ownership. Existing
-tokens, expiry, grants and outstanding participant invitations are retained.
-The version 4 migration keeps previously effective Relay, audio monitoring,
-server configuration, server log and shared-chat rights on existing devices
-and invitations. New invitations must grant these rights explicitly. Keep a
-private pre-upgrade backup of the access file if you may need an older server.
-Upgrade desktop clients alongside the server so they can read sessions that
-contain the new permission names.
+### Manage users and device limits
+
+In **Network → Participants → Server users**, select **Create user**, enter
+a name, choose grants and save. An empty set is valid. **Refresh** reloads
+the directory. Use the user ID to distinguish identical names. Under
+**Manage**, save any changes before choosing **Invite device to this user**.
+Give the code only to that user. Anyone redeeming it joins their account
+and inherits future grants. The participant enters a separate device name.
+
+Open a device by name and ID to restrict it. **Use an allowlist** limits
+access to selected permissions. An empty list blocks every grant.
+**Remove allowlist** restores inheritance. **Device exclusions** always win.
+Save device limits to apply them. A device can never gain a permission
+the user lacks. Self-service links and desktop browser approvals start with
+an allowlist of the rights selected or approved at pairing.
+
+Administrators can manage another non-owner user only when their effective
+permissions cover both the old and new grants. Changing grants cancels
+pending codes issued by or targeting that user. Changing device limits
+cancels codes issued by that device. **Remove user** requires confirmation
+and revokes all registrations for that user. Personal bindings remain
+inaccessible under the retired ID. To revoke just one registration use
+**Devices**. Pairing again creates a fresh device ID.
+
 User identities remain after device revocation for stable future account ownership.
 The store limits retained users to 1,024 and active devices to 128.
 
@@ -689,6 +705,12 @@ Access responses are non-cacheable. Unknown API routes are denied by default.
 | `POST /api/access/link-invitations` | Create `{permissions: [...]}` for the caller’s own user; grants must be a nonempty subset of the issuing device |
 | `GET /api/access/my-devices` | List the caller’s active linked devices without tokens |
 | `POST /api/access/invitations` | Administrator: invite a new participant with `{permissions: [...]}`; return the code once |
+| `GET /api/access/users` | Read owner ID, users keyed by ID and active device/limits pairs |
+| `POST /api/access/users` | Create a user with `{name, grants: [...]}` and return the user ID |
+| `PUT /api/access/users/{id}` | Replace name and grants together |
+| `DELETE /api/access/users/{id}` | Remove a user and revoke all their devices |
+| `POST /api/access/users/{id}/invitations` | Issue a one-use code for an existing user |
+| `PUT /api/access/devices/{id}` | Set `{"ceiling":{"only":["chat_read"]},"exclusions":[]}` or use `"unrestricted"` as the ceiling |
 | `GET /api/access/devices` | List paired devices and grants without tokens |
 | `DELETE /api/access/devices/{id}` | Revoke a device and its outstanding invitations |
 | `GET /api/access/personal-accounts/{workspace}` | List only the authenticated user’s personal account metadata |

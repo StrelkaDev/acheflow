@@ -185,3 +185,43 @@ pub struct Devices {
 pub struct ProfileRequest {
     pub name: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserAccess {
+    pub name: String,
+    pub grants: BTreeSet<Permission>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ceiling {
+    Unrestricted,
+    Only(BTreeSet<Permission>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceLimits {
+    pub ceiling: Ceiling,
+    pub exclusions: BTreeSet<Permission>,
+}
+impl DeviceLimits {
+    pub fn effective(&self, grants: &BTreeSet<Permission>) -> BTreeSet<Permission> {
+        grants
+            .difference(&self.exclusions)
+            .filter(|p| match &self.ceiling {
+                Ceiling::Unrestricted => true,
+                Ceiling::Only(allowed) => allowed.contains(p),
+            })
+            .copied()
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessDirectory {
+    pub owner_user: String,
+    pub users: std::collections::BTreeMap<String, UserAccess>,
+    pub devices: Vec<(Device, DeviceLimits)>,
+}

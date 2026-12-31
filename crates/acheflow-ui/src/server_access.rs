@@ -3,6 +3,7 @@
 mod browser_login;
 mod identity;
 mod server_membership;
+mod users;
 use crate::localization::{tr, trf};
 use crate::project::Workspace;
 use crate::server_settings::ActionButton;
@@ -826,6 +827,9 @@ pub(crate) fn Panel(
         if session.is_some() {identity::Identity {project}}}
         if !warning.is_empty(){div {class:"access-error",role:"alert","{warning}"}}
         if administrator && section=="Participants" {
+            if let (Ok(url),Some(actor))=(endpoint(),session.as_ref()){
+                users::Directory {key:"{url}-{actor.server_id}-{actor.device.id}-{available:?}",url,actor:actor.clone()}
+            }
             section {class:"access-card access-participants-card",div {class:"access-card-heading",h3 {{tr("Invite a participant")}}p {{tr("Create a separate profile for someone else. Choose their access below.")}}}
                 if let Some(ready)=invitation.read().clone() {
                     div {class:"access-invitation-ready",span {class:"access-ready-icon","aria-hidden":"true","✓"}h4 {{tr("Your invitation is ready")}}

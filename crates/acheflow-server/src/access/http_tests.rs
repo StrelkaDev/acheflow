@@ -6386,3 +6386,101 @@ async fn owner_can_disconnect_offline_without_deleting_local_access() {
     assert_eq!(dir.owner(), owner);
     assert!(local.registry.accept_upstream_roster(roster).is_err());
 }
+
+#[tokio::test]
+async fn user_administration_and_empty_device_ceiling_are_enforced_over_http() {
+    use serde_json::json;
+    let (_dir, _access, app, owner) = fixture();
+    let users = "/api/access/users";
+    let admin = Some(owner.as_str());
+    let response = call(
+        &app,
+        "POST",
+        users,
+        admin,
+        json!({"name":"Alex","grants":["chat_read"]}),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let id = value(response).await.as_str().unwrap().to_owned();
+    let path = format!("{users}/{id}");
+    let invitation = value(
+        call(
+            &app,
+            "POST",
+            &format!("{path}/invitations"),
+            admin,
+            json!({}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let result = value(
+        call(
+            &app,
+            "POST",
+            "/api/access/pair",
+            None,
+            json!({"code":invitation["code"],"name":"Tablet"}),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let pair: PairResponse = serde_json::from_value(result).unwrap();
+    assert_eq!(pair.session.user.id, id);
+    let token = pair.token.as_deref();
+    let device = format!("/api/access/devices/{}", pair.session.device.id);
+    for (method, url) in [("GET", users), ("PUT", &device), ("DELETE", &path)] {
+        assert_eq!(
+            call(&app, method, url, token, json!({}), None)
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &device,
+            admin,
+            json!({"ceiling":{"only":[]},"exclusions":[]}),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &path,
+            admin,
+            json!({"name":"Updated","grants":["studio_view"]}),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let session = "/api/access/session";
+    let active = value(call(&app, "GET", session, token, json!({}), None).await).await;
+    assert_eq!(active["device"]["permissions"], json!([]));
+    assert_eq!(active["user"]["name"], "Updated");
+    assert_eq!(
+        call(&app, "DELETE", &path, admin, json!({}), None)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "GET", session, token, json!({}), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}

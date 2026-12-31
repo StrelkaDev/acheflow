@@ -7,7 +7,7 @@ and update the owning guide before closing a task.
 
 ## Project architecture, access control and extension ecosystem
 
-This track covers 106 open tasks. A server advertises what it can run. A
+This track covers 101 open tasks. A server advertises what it can run. A
 project type defines the work and its requirements. Users have memberships
 and permissions. Devices can narrow access. Clients build views from those
 constraints and the active extensions.
@@ -66,11 +66,11 @@ variants. Trace a denied request and a missing dependency through the contracts.
 
 ### 2. Users, roles and permissions
 
-- [ ] **ACL-01** Implement server user creation, management and removal.
-- [ ] **ACL-02** Associate multiple independently named devices with one user.
-- [ ] **ACL-03** Store primary grants on users.
-- [ ] **ACL-04** Allow device restrictions to narrow user access.
-- [ ] **ACL-05** Update invitations, pairing and device revocation.
+- [x] **ACL-01** Implement [server user creation, management and removal](server-access.md#manage-users-and-device-limits).
+- [x] **ACL-02** Associate multiple independently named devices with one user.
+- [x] **ACL-03** Store primary grants on users.
+- [x] **ACL-04** Allow device restrictions to narrow user access.
+- [x] **ACL-05** Update invitations, pairing and device revocation.
 - [ ] **ACL-06** Build an extensible permission registry with new grants off by default.
 - [ ] **ACL-07** Separate server and project permission scopes.
 - [ ] **ACL-08** Support role creation, editing and removal with editable role templates.

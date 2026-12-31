@@ -28,7 +28,7 @@ impl Disk {
         let mut slots = BTreeSet::new();
         if self.personal_accounts.len() > 256
             || self.personal_accounts.iter().any(|a| {
-                !self.users.iter().any(|u| u.id == a.user)
+                (!self.users.contains_key(&a.user) && !self.retired.contains(&a.user))
                     || !valid_id(&a.workspace, 128)
                     || !valid_provider_id(&a.provider)
                     || !valid_id(&a.account_id, 128)

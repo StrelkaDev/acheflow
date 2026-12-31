@@ -21,7 +21,10 @@ mod server_accounts;
 mod server_membership;
 mod workspace_quorum;
 use acheflow_media_api::{
-    access::{Devices, InviteRequest, PairRequest, Permission as P, ProfileRequest},
+    access::{
+        AccessDirectory, DeviceLimits, Devices, InviteRequest, PairRequest, Permission as P,
+        ProfileRequest, UserAccess,
+    },
     control::ControlRequest,
 };
 use axum::{
@@ -156,7 +159,13 @@ impl Access {
             .route("/api/access/my-devices", get(my_devices))
             .route("/api/access/profile", put(profile))
             .route("/api/access/devices", get(devices))
-            .route("/api/access/devices/{id}", delete(revoke))
+            .route("/api/access/devices/{id}", delete(revoke).put(set_limits))
+            .route("/api/access/users", get(directory).post(create_user))
+            .route(
+                "/api/access/users/{id}",
+                put(update_user).delete(remove_user),
+            )
+            .route("/api/access/users/{id}/invitations", post(user_invite))
             .merge(server_membership::routes())
             .merge(anchor_transport::routes())
             .merge(quorum_relay::routes())
@@ -662,6 +671,12 @@ async fn authorize(
         (&Method::GET, "/api/access/session" | "/api/access/my-devices")
         | (&Method::POST, "/api/access/logout" | "/api/access/link-invitations")
         | (&Method::PUT, "/api/access/profile") => true,
+        (_, path) if path.starts_with("/api/access/users/") || path == "/api/access/users" => {
+            principal.allows(P::AccessManage)
+        }
+        (&Method::PUT, path) if path.starts_with("/api/access/devices/") => {
+            principal.allows(P::AccessManage)
+        }
         (&Method::GET, "/api/access/devices")
         | (&Method::POST, "/api/access/invitations" | browser_login::REVIEW) => {
             principal.allows(P::AccessManage)
@@ -903,6 +918,64 @@ async fn session(
     Extension(principal): Extension<Principal>,
 ) -> Json<acheflow_media_api::access::Session> {
     Json(principal.0)
+}
+async fn directory(
+    State(access): State<Arc<Access>>,
+    Extension(principal): Extension<Principal>,
+) -> Result<Json<AccessDirectory>, Error> {
+    access.registry.directory(&principal.0, now()).map(Json)
+}
+async fn create_user(
+    State(access): State<Arc<Access>>,
+    Extension(principal): Extension<Principal>,
+    Json(data): Json<UserAccess>,
+) -> Result<Json<String>, Error> {
+    access
+        .registry
+        .save_user(&principal.0, None, data, now())
+        .map(Json)
+}
+async fn update_user(
+    State(access): State<Arc<Access>>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(data): Json<UserAccess>,
+) -> Result<Json<String>, Error> {
+    access
+        .registry
+        .save_user(&principal.0, Some(id), data, now())
+        .map(Json)
+}
+async fn remove_user(
+    State(access): State<Arc<Access>>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> Result<Json<()>, Error> {
+    for device in access.registry.remove_user(&principal.0, id, now())? {
+        withdraw(&access, &device).await;
+    }
+    Ok(Json(()))
+}
+async fn set_limits(
+    State(access): State<Arc<Access>>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(data): Json<DeviceLimits>,
+) -> Result<Json<()>, Error> {
+    access
+        .registry
+        .limits(&principal.0, &id, data, now())
+        .map(Json)
+}
+async fn user_invite(
+    State(access): State<Arc<Access>>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> Result<Json<acheflow_media_api::access::Invitation>, Error> {
+    access
+        .registry
+        .user_invite(&principal.0, id, now())
+        .map(Json)
 }
 async fn invite(
     State(access): State<Arc<Access>>,

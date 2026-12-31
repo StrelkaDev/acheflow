@@ -5,58 +5,163 @@ pub(super) fn valid_name(name: &str) -> bool {
 }
 impl Disk {
     pub(super) fn validate_users(&self) -> Result<()> {
-        if self.version == 1 {
-            if !self.personal_accounts.is_empty()
-                || !self.users.is_empty()
-                || !self.owner_user.is_empty()
-                || self.devices.iter().any(|d| !d.device.user_id.is_empty())
-                || self.invitations.iter().any(|i| i.target_user.is_some())
-            {
-                return Err(unavailable());
-            }
-            return Ok(());
-        }
-        let mut ids = BTreeSet::new();
         if self.users.len() > 1024
-            || self.users.iter().any(|u| {
-                !hexadecimal(&u.id, 32) || !valid_name(&u.name) || !ids.insert(u.id.as_str())
+            || self.users.iter().any(|(id, u)| {
+                !hexadecimal(id, 32) || !valid_name(&u.name) || self.retired.contains(id)
             })
-            || !ids.contains(self.owner_user.as_str())
+            || self.retired.iter().any(|id| !hexadecimal(id, 32))
+            || self
+                .users
+                .get(&self.owner_user)
+                .is_none_or(|u| u.grants != Permission::ALL.into_iter().collect())
             || self
                 .devices
                 .iter()
-                .any(|d| !ids.contains(d.device.user_id.as_str()))
+                .any(|d| !self.users.contains_key(&d.device.user_id) || !valid_name(&d.device.name))
             || self.invitations.iter().any(|i| {
                 i.target_user
                     .as_ref()
-                    .is_some_and(|id| !ids.contains(id.as_str()))
+                    .is_some_and(|id| !self.users.contains_key(id))
             })
         {
             return Err(unavailable());
         }
         Ok(())
     }
-    pub(super) fn migrate_users(&mut self) -> Result<()> {
-        let owner = User {
-            id: random(16)?,
-            name: "Server owner".into(),
-        };
-        self.owner_user = owner.id.clone();
-        self.users.push(owner);
-        // Legacy devices have no evidence of shared human ownership.
-        for stored in &mut self.devices {
-            let user = User {
-                id: random(16)?,
-                name: stored.device.name.clone(),
-            };
-            if !valid_name(&user.name) {
-                return Err(unavailable());
-            }
-            stored.device.user_id = user.id.clone();
-            self.users.push(user);
+    pub(super) fn add_user(&mut self, access: UserAccess) -> Result<String> {
+        if self.users.len() >= 1024 {
+            return Err(Error(409, "User limit reached."));
         }
-        self.version = 2;
-        self.validate_users()
+        let id = random(16)?;
+        if self.users.contains_key(&id) || self.retired.contains(&id) {
+            return Err(unavailable());
+        }
+        self.users.insert(id.clone(), access);
+        Ok(id)
+    }
+    pub(super) fn manage_user(&self, actor: &Session, id: &str) -> Result<&UserAccess> {
+        let target = self.users.get(id).ok_or(Error(404, "Unknown user."))?;
+        if id == self.owner_user
+            || id == actor.user.id
+            || !actor.device.permissions.contains(&Permission::AccessManage)
+            || !target.grants.is_subset(&actor.device.permissions)
+        {
+            return Err(forbidden());
+        }
+        Ok(target)
+    }
+    fn cancel_codes(&mut self, id: &str) {
+        self.invitations.retain(|i| {
+            i.target_user.as_deref() != Some(id)
+                && !(id == self.owner_user && i.issuer == "owner")
+                && !self
+                    .devices
+                    .iter()
+                    .any(|d| d.device.user_id == id && d.device.id == i.issuer)
+        });
+    }
+}
+impl Registry {
+    fn administer<T>(
+        &self,
+        actor: &Session,
+        now: u64,
+        edit: impl FnOnce(&mut Disk, &Session) -> Result<T>,
+    ) -> Result<T> {
+        let mut inner = self.inner.lock().map_err(|_| unavailable())?;
+        let actor = inner.disk.administrator(actor, now)?;
+        let mut next = inner.disk.clone();
+        let result = edit(&mut next, &actor)?;
+        persist(&self.path, &next)?;
+        inner.disk = next;
+        Ok(result)
+    }
+    pub fn directory(&self, actor: &Session, now: u64) -> Result<AccessDirectory> {
+        let inner = self.inner.lock().map_err(|_| unavailable())?;
+        let disk = &inner.disk;
+        disk.administrator(actor, now)?;
+        Ok(AccessDirectory {
+            users: disk.users.clone(),
+            owner_user: disk.owner_user.clone(),
+            devices: disk
+                .devices
+                .iter()
+                .filter_map(|d| {
+                    Some((
+                        disk.session(&d.device.id, now)?.device,
+                        d.device.limits.clone(),
+                    ))
+                })
+                .collect(),
+        })
+    }
+    pub fn save_user(
+        &self,
+        actor: &Session,
+        id: Option<String>,
+        mut access: UserAccess,
+        now: u64,
+    ) -> Result<String> {
+        self.administer(actor, now, |disk, actor| {
+            if !valid_name(&access.name) {
+                return Err(Error(400, "Enter a name of at most 80 bytes."));
+            }
+            access.name = access.name.trim().into();
+            if !access.grants.is_subset(&actor.device.permissions) {
+                return Err(forbidden());
+            }
+            if let Some(id) = id {
+                if disk.manage_user(actor, &id)?.grants != access.grants {
+                    disk.cancel_codes(&id)
+                }
+                disk.users.insert(id.clone(), access);
+                Ok(id)
+            } else {
+                disk.add_user(access)
+            }
+        })
+    }
+    pub fn remove_user(&self, actor: &Session, id: String, now: u64) -> Result<Vec<String>> {
+        self.administer(actor, now, |disk, actor| {
+            disk.manage_user(actor, &id)?;
+            disk.cancel_codes(&id);
+            let mut removed = vec![];
+            disk.devices.retain(|d| {
+                if d.device.user_id == id {
+                    removed.push(d.device.id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            disk.users.remove(&id);
+            // Preserve personal bindings without making them available to a new account.
+            disk.retired.insert(id);
+            Ok(removed)
+        })
+    }
+    pub fn limits(&self, actor: &Session, id: &str, limits: DeviceLimits, now: u64) -> Result<()> {
+        self.administer(actor, now, |disk, actor| {
+            let device = disk
+                .session(id, now)
+                .ok_or(Error(404, "Unknown device."))?
+                .device;
+            if id == "owner"
+                || !disk.users[&device.user_id]
+                    .grants
+                    .is_subset(&actor.device.permissions)
+            {
+                return Err(forbidden());
+            }
+            disk.devices
+                .iter_mut()
+                .find(|d| d.device.id == id)
+                .ok_or_else(forbidden)?
+                .device
+                .limits = limits;
+            disk.invitations.retain(|i| i.issuer != id);
+            Ok(())
+        })
     }
 }
 impl Registry {
@@ -68,7 +173,7 @@ impl Registry {
             .devices
             .iter()
             .filter(|d| d.device.expires_at_ms > now && d.device.user_id == actor.user.id)
-            .map(|d| d.device.clone())
+            .filter_map(|d| inner.disk.session(&d.device.id, now).map(|s| s.device))
             .collect())
     }
     pub fn profile(&self, actor: &Session, name: &str, now: u64) -> Result<Session> {
@@ -78,11 +183,7 @@ impl Registry {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
         let actor = inner.disk.current(actor, now)?;
         let mut next = inner.disk.clone();
-        let user = next
-            .users
-            .iter_mut()
-            .find(|u| u.id == actor.user.id)
-            .ok_or_else(forbidden)?;
+        let user = next.users.get_mut(&actor.user.id).ok_or_else(forbidden)?;
         user.name = name.trim().into();
         let session = next.session(&actor.device.id, now).ok_or_else(forbidden)?;
         persist(&self.path, &next)?;

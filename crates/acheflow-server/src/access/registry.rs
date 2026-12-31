@@ -15,6 +15,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+const STORE_VERSION: u32 = 6;
 const SESSION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const INVITE_MS: u64 = 10 * 60 * 1000;
 const ATTEMPT_MS: u64 = 15 * 60 * 1000;
@@ -55,66 +56,23 @@ fn hexadecimal(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn migrate_permissions(permissions: &mut BTreeSet<Permission>) {
-    use Permission as P;
-    for (permission, required) in [
-        (P::RelayManage, &[P::MediaManage][..]),
-        (P::AudioMonitor, &[P::StudioView, P::MediaManage][..]),
-        (P::ServerConfigure, &[P::AccessManage][..]),
-        (P::ServerLogsRead, &[P::AccessManage][..]),
-        (
-            P::ServerChatSend,
-            &[P::ChatSend, P::ExtensionsConfigure, P::ExtensionsRun][..],
-        ),
-    ] {
-        if required.iter().all(|grant| permissions.contains(grant)) {
-            permissions.insert(permission);
-        }
-    }
-}
+use acheflow_media_api::access::{AccessDirectory, Ceiling, DeviceLimits, UserAccess};
+use std::collections::BTreeMap;
 
-// Preserve access to usable pages without adding any operational capability.
-fn migrate_mode_permissions(grants: &mut BTreeSet<Permission>) {
-    use Permission as P;
-    if [
-        P::StudioView,
-        P::ChatRead,
-        P::ChatSend,
-        P::InteractiveView,
-        P::InteractiveManage,
-        P::ScenesManage,
-        P::MediaManage,
-    ]
-    .iter()
-    .any(|p| grants.contains(p))
-    {
-        grants.insert(P::LiveMode);
-    }
-    if grants.contains(&P::StudioView) || grants.contains(&P::RelayManage) {
-        grants.insert(P::RelayMode);
-    }
-    if [
-        P::StudioView,
-        P::ChatRead,
-        P::ChatSend,
-        P::InteractiveView,
-        P::InteractiveManage,
-        P::TeamChatRead,
-        P::TeamChatSend,
-        P::AccessManage,
-    ]
-    .iter()
-    .any(|p| grants.contains(p))
-    {
-        grants.insert(P::ModerationMode);
-    }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    user_id: String,
+    id: String,
+    name: String,
+    limits: DeviceLimits,
+    expires_at_ms: u64,
 }
-
 // No Debug: owner authority and hashed credentials never enter diagnostics.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredDevice {
-    device: Device,
+    device: Registration,
     token_hash: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -133,8 +91,8 @@ struct StoredInvite {
 #[serde(deny_unknown_fields)]
 struct Disk {
     version: u32,
-    #[serde(default)]
-    users: Vec<User>,
+    users: BTreeMap<String, UserAccess>,
+    retired: BTreeSet<String>,
     #[serde(default)]
     owner_user: String,
     server_id: String,
@@ -164,14 +122,24 @@ impl Disk {
                 expires_at_ms: u64::MAX,
             }
         } else {
-            self.devices
+            let d = &self
+                .devices
                 .iter()
                 .find(|d| d.device.id == id && d.device.expires_at_ms > now)?
-                .device
-                .clone()
+                .device;
+            Device {
+                id: d.id.clone(),
+                user_id: d.user_id.clone(),
+                name: d.name.clone(),
+                expires_at_ms: d.expires_at_ms,
+                permissions: d.limits.effective(&self.users.get(&d.user_id)?.grants),
+            }
         };
         Some(Session {
-            user: self.users.iter().find(|u| u.id == device.user_id)?.clone(),
+            user: User {
+                id: device.user_id.clone(),
+                name: self.users.get(&device.user_id)?.name.clone(),
+            },
             server_id: self.server_id.clone(),
             device,
         })
@@ -279,9 +247,19 @@ impl Registry {
                     }
                 }
                 let bytes = std::fs::read(&path).map_err(|_| unavailable())?;
+                #[derive(Deserialize)]
+                struct Header {
+                    version: u32,
+                }
+                let header: Header = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+                if header.version != STORE_VERSION {
+                    return Err(Error(
+                        503,
+                        "Incompatible access store. Keep the existing files and start with a new configuration in an empty directory.",
+                    ));
+                }
                 let mut disk: Disk = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-                if !matches!(disk.version, 1..=5)
-                    || !hexadecimal(&disk.server_id, 32)
+                if !hexadecimal(&disk.server_id, 32)
                     || !hexadecimal(&disk.owner_key, 64)
                     || disk.devices.len() > 128
                     || disk.invitations.len() > 64
@@ -301,44 +279,6 @@ impl Registry {
                 disk.validate_personal()?;
                 disk.server_membership.validate(&disk.server_id)?;
                 disk.server_membership.confirm_directory_seal(&path)?;
-                let original_version = disk.version;
-                if disk.version == 1 {
-                    disk.migrate_users()?;
-                }
-                if disk.version < 3 {
-                    // Existing administrators retain their full package-management
-                    // role. A user who only installed extensions gains no upload grant.
-                    for stored in &mut disk.devices {
-                        if [Permission::AccessManage, Permission::ExtensionsInstall]
-                            .iter()
-                            .all(|p| stored.device.permissions.contains(p))
-                        {
-                            stored
-                                .device
-                                .permissions
-                                .insert(Permission::ExtensionsUpload);
-                        }
-                    }
-                    disk.version = 3;
-                }
-                if disk.version < 5 {
-                    for permissions in disk
-                        .devices
-                        .iter_mut()
-                        .map(|stored| &mut stored.device.permissions)
-                        .chain(
-                            disk.invitations
-                                .iter_mut()
-                                .map(|invite| &mut invite.permissions),
-                        )
-                    {
-                        if disk.version < 4 {
-                            migrate_permissions(permissions);
-                        }
-                        migrate_mode_permissions(permissions);
-                    }
-                    disk.version = 5;
-                }
                 let new_quorum_key = disk.quorum_signing_key.is_none();
                 if new_quorum_key {
                     disk.quorum_signing_key =
@@ -354,21 +294,24 @@ impl Registry {
                     .prepare_directory_authority(&disk.server_id)?
                     || new_quorum_key
                     || new_agreement_key
-                    || disk.version != original_version
                 {
                     persist(&path, &disk)?;
                 }
                 disk
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let user = User {
-                    id: random(16)?,
-                    name: "Server owner".into(),
-                };
+                let owner_user = random(16)?;
                 let disk = Disk {
-                    version: 5,
-                    owner_user: user.id.clone(),
-                    users: vec![user],
+                    version: STORE_VERSION,
+                    users: BTreeMap::from([(
+                        owner_user.clone(),
+                        UserAccess {
+                            name: "Server owner".into(),
+                            grants: Permission::ALL.into_iter().collect(),
+                        },
+                    )]),
+                    retired: Default::default(),
+                    owner_user,
                     server_id: random(16)?,
                     quorum_signing_key: Some(
                         server_membership::directory_authority::generate_key()?
@@ -453,7 +396,7 @@ impl Registry {
         {
             return Err(Error(400, "Enter a name of at most 80 bytes."));
         }
-        self.create_invite(actor, permissions, false, participant_name, now)
+        self.create_invite(actor, permissions, false, participant_name, None, now)
     }
     pub fn link_invite(
         &self,
@@ -461,7 +404,10 @@ impl Registry {
         permissions: BTreeSet<Permission>,
         now: u64,
     ) -> Result<Invitation> {
-        self.create_invite(actor, permissions, true, None, now)
+        self.create_invite(actor, permissions, true, None, None, now)
+    }
+    pub fn user_invite(&self, actor: &Session, id: String, now: u64) -> Result<Invitation> {
+        self.create_invite(actor, Default::default(), false, None, Some(id), now)
     }
     fn create_invite(
         &self,
@@ -469,6 +415,7 @@ impl Registry {
         permissions: BTreeSet<Permission>,
         link: bool,
         participant_name: Option<String>,
+        target: Option<String>,
         now: u64,
     ) -> Result<Invitation> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
@@ -477,7 +424,14 @@ impl Registry {
         } else {
             inner.disk.administrator(actor, now)?
         };
-        if permissions.is_empty() || !permissions.is_subset(&actor.device.permissions) {
+        let permissions = if let Some(id) = &target {
+            inner.disk.manage_user(&actor, id)?.grants.clone()
+        } else {
+            permissions
+        };
+        if (permissions.is_empty() && target.is_none())
+            || !permissions.is_subset(&actor.device.permissions)
+        {
             return Err(forbidden());
         }
         let mut next = inner.disk.clone();
@@ -491,7 +445,7 @@ impl Registry {
             token_hash: hash(&code),
             permissions,
             participant_name,
-            target_user: link.then_some(actor.user.id),
+            target_user: link.then_some(actor.user.id).or(target),
             issuer: actor.device.id,
             expires_at_ms,
         });
@@ -507,7 +461,7 @@ impl Registry {
         inner: &mut Inner,
         mut next: Disk,
         name: &str,
-        permissions: BTreeSet<Permission>,
+        ceiling: Ceiling,
         user_id: String,
         now: u64,
     ) -> Result<PairResponse> {
@@ -516,19 +470,22 @@ impl Registry {
             return Err(Error(409, "Device limit reached."));
         }
         let token = random(32)?;
-        let device = Device {
+        let device = Registration {
             user_id,
             id: random(8)?,
             name: name.trim().into(),
-            permissions,
+            limits: DeviceLimits {
+                ceiling,
+                exclusions: Default::default(),
+            },
             expires_at_ms: now.saturating_add(SESSION_MS),
         };
         next.devices.push(StoredDevice {
             device: device.clone(),
             token_hash: hash(&token),
         });
-        persist(&self.path, &next)?;
         let session = next.session(&device.id, now).ok_or_else(unavailable)?;
+        persist(&self.path, &next)?;
         inner.disk = next;
         Ok(PairResponse {
             session,
@@ -540,12 +497,8 @@ impl Registry {
         inner.pair_attempt(peer, name, now)?;
         let mut next = inner.disk.clone();
         let owner = bool::from(code.as_bytes().ct_eq(next.owner_key.as_bytes()));
-        let (permissions, target_user, participant_name) = if owner {
-            (
-                Permission::ALL.into_iter().collect(),
-                Some(next.owner_user.clone()),
-                None,
-            )
+        let (user_id, ceiling) = if owner {
+            (next.owner_user.clone(), Ceiling::Unrestricted)
         } else {
             if !hexadecimal(code, 32) {
                 return Err(Error(401, "Invitation is invalid or expired."));
@@ -561,39 +514,33 @@ impl Registry {
                 .ok_or(Error(401, "Invitation is invalid or expired."))?;
             let invite = next.invitations.remove(index);
             let issuer = next.session(&invite.issuer, now).ok_or_else(forbidden)?;
-            if !invite.permissions.is_subset(&issuer.device.permissions)
-                || match &invite.target_user {
-                    Some(user) => user != &issuer.user.id,
-                    None => !issuer
-                        .device
-                        .permissions
-                        .contains(&Permission::AccessManage),
-                }
-            {
+            if !invite.permissions.is_subset(&issuer.device.permissions) {
                 return Err(forbidden());
             }
-            (
-                invite.permissions,
-                invite.target_user,
-                invite.participant_name,
-            )
-        };
-        let user_id = match target_user {
-            Some(id) => id,
-            None => {
-                if next.users.len() >= 1024 {
-                    return Err(Error(409, "User limit reached."));
+            match invite.target_user {
+                Some(id) if id == issuer.user.id => (id, Ceiling::Only(invite.permissions)),
+                Some(id) => {
+                    if next.manage_user(&issuer, &id)?.grants != invite.permissions {
+                        return Err(forbidden());
+                    }
+                    (id, Ceiling::Unrestricted)
                 }
-                let user = User {
-                    id: random(16)?,
-                    name: participant_name.as_deref().unwrap_or(name).trim().into(),
-                };
-                let id = user.id.clone();
-                next.users.push(user);
-                id
+                None => {
+                    next.administrator(&issuer, now)?;
+                    let id = next.add_user(UserAccess {
+                        name: invite
+                            .participant_name
+                            .as_deref()
+                            .unwrap_or(name)
+                            .trim()
+                            .into(),
+                        grants: invite.permissions,
+                    })?;
+                    (id, Ceiling::Unrestricted)
+                }
             }
         };
-        self.save_device(&mut inner, next, name, permissions, user_id, now)
+        self.save_device(&mut inner, next, name, ceiling, user_id, now)
     }
     pub fn devices(
         &self,
@@ -607,14 +554,14 @@ impl Registry {
             .devices
             .iter()
             .filter(|d| d.device.expires_at_ms > now)
-            .map(|d| d.device.clone())
+            .filter_map(|d| inner.disk.session(&d.device.id, now).map(|s| s.device))
             .collect();
         let participant_names = inner
             .disk
             .users
             .iter()
-            .filter(|user| devices.iter().any(|device| device.user_id == user.id))
-            .map(|user| (user.id.clone(), user.name.clone()))
+            .filter(|(id, _)| devices.iter().any(|device| &device.user_id == *id))
+            .map(|(id, user)| (id.clone(), user.name.clone()))
             .collect();
         Ok(acheflow_media_api::access::Devices {
             devices,
@@ -637,17 +584,11 @@ impl Registry {
             .any(|d| d.device.id == id && d.device.user_id == actor.user.id);
         if !own {
             let administrator = inner.disk.administrator(&actor, now)?;
-            if inner
-                .disk
-                .devices
-                .iter()
-                .find(|d| d.device.id == id)
-                .is_some_and(|d| {
-                    !d.device
-                        .permissions
-                        .is_subset(&administrator.device.permissions)
-                })
-            {
+            if inner.disk.session(id, now).is_some_and(|s| {
+                !s.device
+                    .permissions
+                    .is_subset(&administrator.device.permissions)
+            }) {
                 return Err(forbidden());
             }
         }

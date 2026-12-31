@@ -114,7 +114,7 @@ impl Registry {
             &mut inner,
             next,
             &name,
-            actor.device.permissions,
+            Ceiling::Only(actor.device.permissions),
             actor.user.id,
             now,
         )?;
