@@ -823,3 +823,87 @@ requirements in each row are assumed satisfied.
 | Review API in that package | ≥ 2.0.0 and < 3.0.0 | 3.0.0 | Reject the replacement despite the compatible package release. |
 | Review response schema | 1 | 2 | Reject the response even if the request schema matched. |
 | Review manifest parts | 1 | 2 | Reject loading even if the guest ABI matches. |
+
+## Component lifecycle and dependency loss
+
+Target contract for [Project architecture / ARCH-09](roadmap.md#1-architecture-and-contracts).
+Track desired activation separately from observed state for each
+[component in its execution context](#nodes-and-contexts). Installing a
+package makes metadata discoverable. Enabling a component requests activation.
+Neither action guarantees readiness. A disabled component stays disabled
+across restarts and dependency recovery.
+
+### State transitions
+
+The executing host serializes transitions for each instance. Report state,
+reason, affected features, dependency path and available recovery action
+to authorized observers. Keep secrets out of diagnostics.
+
+| State | Meaning | Next states |
+| --- | --- | --- |
+| Inactive | Installed without an activation request. No live bindings. | Blocked, Starting, Removed |
+| Blocked | Requested but a prerequisite is missing, incompatible or unauthorized. | Starting, Inactive |
+| Starting | A fresh generation is initializing against validated bindings. No public dispatch yet. | Ready, Degraded, Stopping |
+| Ready | All selected functions are available. | Degraded, Stopping |
+| Degraded | Required dependencies are ready. Only affected optional functions are unavailable. | Ready, Stopping |
+| Stopping | Admission is closed and the retiring generation is being cleaned up. | Inactive, Blocked, Failed |
+| Failed | Startup, execution or cleanup failed. No live authority remains. | Starting, Blocked, Inactive |
+| Removed | Installation is absent. Retained data has no active bindings. | Inactive |
+
+A new installation enters Inactive. Reinstallation from Removed must verify
+[ownership continuity](#collision-handling) before reusing saved records.
+Disable a running component before removal. From Blocked or Failed, clearing
+the activation request returns it to Inactive once cleanup is complete.
+Only Ready and Degraded can accept work or publish, and only for currently
+available functions with valid bindings and authorization.
+
+### Activation and shutdown
+
+- Resolve the graph and check [compatibility](#checking-compatibility) before
+  starting providers in dependency order. A consumer waits for actual
+  provider readiness. Publish its bindings together only after initialization
+  succeeds and the host rechecks the requested state and dependency generations.
+  A concurrent disable or loss wins over a late startup completion.
+- On startup failure or timeout, enter Stopping and release partially acquired
+  resources. Stop providers started solely for this attempt if no other
+  consumer or independent activation still needs them. Preserve the last
+  working graph when replacement fails preflight.
+- For planned shutdown, close admission to the affected graph before stopping
+  consumers in reverse dependency order. Invalidate retiring generations,
+  withdraw operations, values, subscriptions and publishers, cancel tasks
+  and release resources. Bound cleanup time. On timeout isolate the failed
+  instance and prevent restart until exclusive resources are released.
+  Repeated stop requests must be safe.
+
+### Loss and recovery
+
+| Event | Required response |
+| --- | --- |
+| Required provider crashes, loses its lease or becomes unreachable | Immediately invalidate its binding. Stop affected consumers through required edges until they reach Blocked. Report the missing path. Independent branches continue. |
+| Optional provider disappears | Withdraw only dependent functions and their work. Keep the consumer Degraded while its required functions remain usable. Propagate loss to consumers of those specific functions. |
+| Permission, account or local consent is withdrawn | Revoke affected access immediately. If the component itself needs that authority, stop it and block until restored. One user's denial alone cannot stop a shared service for everyone. |
+| Project switch, disable or removal | Retire the affected context. Preserve other projects and shared providers still in use. Keep stored settings, project data and dormant assignments under their original owners. |
+| Connectivity or a provider returns | Revalidate selection, current authority, compatibility and readiness before rebinding. Restoring an optional function requires a fresh binding. Return to Ready only when all selected functions work. |
+
+Retry transient failures only while activation remains requested, with
+bounded backoff and a retry limit. After exhaustion expose a manual retry.
+Wait for changed prerequisites on missing credentials, incompatible versions
+or missing dependencies. Never silently change provider or execution side.
+Rebuild required paths from providers outward. A restarted instance receives
+a new generation. Restoring service readiness alone cannot replay a user
+command or restart an external broadcast.
+
+### Work crossing a transition
+
+Check the current binding generation and [access decision](#revocation-during-use)
+at dispatch and before accepting results or events. Reject stale publications,
+including buffered events after reconnect. Mark undispatched work cancelled.
+If an external effect may already have occurred, retain its receipt and mark
+the outcome unknown until reconciled. Never automatically resend it. Preserve
+confirmed outcomes for duplicate requests.
+
+In the [review example](#worked-provider-selection), losing spelling disables
+only spelling. Losing the required index blocks both review service and panel.
+After the index returns, start the service before the panel. If spelling is
+still absent, the service stays Degraded and the panel can use its unaffected
+API. A panel disabled during the outage stays Inactive.
