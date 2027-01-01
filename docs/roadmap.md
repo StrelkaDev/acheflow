@@ -276,10 +276,20 @@ chat commands, real WASM events, independent device and scene effects,
 withdrawal, duplicate delivery, leader changes and recovery. Separate process
 tests covered directory leader failure and durable log recovery. FFmpeg
 loopback tests exercised direct publication and a local copy Relay after
-moderator disconnect. These were separate scenarios. DIST-12 still requires
-composition, encoding, Relay and moderation on separate physical devices,
-including a partition, revocation during the outage and reconnect. Verify
-platform decisions independently on the selected accounts.
+moderator disconnect. These were separate scenarios.
+
+**Physical qualification (partial).** A Mac composed and encoded H.264/AAC.
+A linked Linux Relay forwarded the stream back over SSH for capture and
+decoding. Interrupting only the membership connection preserved media delivery.
+The Live server reconnected normally, then lost membership during a second
+outage and stayed revoked after reconnect and restart. A temporary operator
+device lost Relay access after a permission reduction and its session stopped
+working after revocation. Android Chrome accessed the workspace and Relay
+with operator permissions and was denied administrative access.
+
+Still open are separate composition and encoding hosts, a full network
+partition, and physical cross-server moderation with duplicate delivery,
+revocation and independent platform authorization on connected accounts.
 
 ### 9. Final qualification and documentation
 
