@@ -2,7 +2,7 @@
 
 Local save,
 applying a workspace to a server, and saving server listener settings are separate
-operations. The server saves one workspace configuration; local catalogs and
+operations. The server keeps a registry of saved projects and one active workspace configuration, local catalogs and
 existing device accounts remain on their devices; explicit server accounts are
 separate. Authenticated clients follow the server workspace by default. An explicit local
 selection stays local after restart until you follow or save to the server.
@@ -15,7 +15,7 @@ workspace. New projects inherit the current workspace settings and channel
 permissions. They start with independent scenes, sources and outputs.
 Select a project by name to open its local draft. **Rename project** changes
 the label on this device. Existing drafts appear as **Main project**.
-The server keeps one saved configuration. Switching local projects leaves it
+Only one server project is active at a time. Switching local projects leaves it
 running until you explicitly apply a change.
 
 **Delete project** removes the selected local draft. Removing the last project

@@ -355,8 +355,8 @@ can register an installed package’s qualified service ID, dependencies and
 implementation probes and pass the registry to `serve_registered`. Registration
 does not enable the service or change any preset. The server validates the
 selection and resolves readiness in dependency order. A running provider
-reports readiness and active use independently. Guest registration through
-extension manifests remains EXT-06.
+reports readiness and active use independently. Server logic packages can register capabilities through
+[manifest contributions](extension-contract.md#target-project-contributions).
 
 [Runtime service settings](local-server.md#configuring-a-running-server)
 control studio ingest, FFmpeg discovery, relay routes and moderation.

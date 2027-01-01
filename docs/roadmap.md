@@ -7,7 +7,7 @@ and update the owning guide before closing a task.
 
 ## Project architecture, access control and extension ecosystem
 
-This track covers 53 open tasks. A server advertises what it can run. A
+Two checks remain open in this track, DIST-12 and FINAL-08. A server advertises what it can run. A
 project type defines the work and its requirements. Users have memberships
 and permissions. Devices can narrow access. Clients build views from those
 constraints and the active extensions.
@@ -260,18 +260,54 @@ platform decisions independently on the selected accounts.
 
 ### 9. Final qualification and documentation
 
-- [ ] **FINAL-01** Check for and remove remaining obsolete architecture paths.
-- [ ] **FINAL-02** Verify clean client and server installations.
-- [ ] **FINAL-03** Verify local operation without an external server.
-- [ ] **FINAL-04** Exercise project creation, users, memberships and grant assignment.
-- [ ] **FINAL-05** Test extension interoperability and dependency lifecycle end to end.
-- [ ] **FINAL-06** Run authorization coverage across scopes, roles, devices and direct API requests.
-- [ ] **FINAL-07** Measure performance and resource use across server profiles.
+- [x] **FINAL-01** Check for and remove remaining obsolete architecture paths.
+- [x] **FINAL-02** Verify clean client and server installations.
+- [x] **FINAL-03** Verify local operation without an external server.
+- [x] **FINAL-04** Exercise project creation, users, memberships and grant assignment.
+- [x] **FINAL-05** Test extension interoperability and dependency lifecycle end to end.
+- [x] **FINAL-06** Run authorization coverage across scopes, roles, devices and direct API requests.
+- [x] **FINAL-07** Measure performance and resource use across server profiles.
 - [ ] **FINAL-08** Verify builds and packaging on supported platforms with SHARED-12 and [platform qualification](#platform-and-media-qualification).
-- [ ] **FINAL-09** Update user guides for project creation, access and view selection.
-- [ ] **FINAL-10** Update administrator guides for configuration, clean setup and manual recreation of data.
-- [ ] **FINAL-11** Validate the SDK and extension developer guide against working examples.
-- [ ] **FINAL-12** Update localization, README, installation instructions and examples.
+- [x] **FINAL-09** Update user guides for project creation, access and view selection.
+- [x] **FINAL-10** Update administrator guides for configuration, clean setup and manual recreation of data.
+- [x] **FINAL-11** Validate the SDK and extension developer guide against working examples.
+- [x] **FINAL-12** Update localization, README, installation instructions and examples.
+
+**Local qualification.** On macOS the relocated ad-hoc debug ZIP passed
+signature, inventory, browser asset, bundled guest, anonymous rejection and
+owner access checks. A clean desktop started its own server. Incompatible
+workspace and access stores remained intact. The standalone server accepted
+the [counter ZIP](extension-contract.md#run-the-counter-project), exposed
+its project settings and metric panel, rejected stopping the dependency
+first and renewed the view generation after an ordered restart. A paired
+reader lost the custom permission immediately under an empty device ceiling.
+Direct requests covered role grants, denials and membership isolation.
+Provider authorization used real guests with controlled HTTP responses.
+
+The workspace suite passed 763 active tests and the extension workspace
+passed 39. Seven headless GPU tests passed. The standard FFmpeg build
+passed 20 server media tests including sustained RTMP, audio and VideoToolbox.
+It lacks SRT. The six remaining tests passed with SRT-enabled FFmpeg,
+including encrypted relay, ingest, output and mixed preview load. Strict
+workspace Clippy still flags two pre-existing constant chunk sizes in the
+native client vault.
+
+One debug launch per profile with FFmpeg installed and Sample available.
+Times cover process spawn to first server info response, followed by 50
+sequential loopback requests. RSS is the server process after those requests.
+These idle observations include concurrent test activity and give no
+production throughput guarantee.
+
+| Services | Start (ms) | Median (ms) | p95 (ms) | RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Full Studio | 3741 | 0.55 | 0.65 | 44.2 |
+| Relay Server | 4130 | 0.59 | 0.80 | 44.4 |
+| Moderation Server | 37 | 0.57 | 0.83 | 43.0 |
+| Custom (empty) | 39 | 0.57 | 0.79 | 42.8 |
+
+**Still open.** Complete SHARED-12, Linux and Windows qualification and
+the physical tests in DIST-12. Local processes on one Mac cover only
+same-host scenarios.
 
 **Exit criteria.** Follow the published clean setup instructions end to end.
 Verify incompatible files remain untouched. Record build, performance and

@@ -13,7 +13,6 @@ pub(crate) mod native;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerPreferences {
-    #[serde(alias = "client_modes", deserialize_with = "read_services")]
     pub services: Services,
     pub start_with_client: bool,
     pub keep_running_on_exit: bool,
@@ -85,7 +84,11 @@ struct ServerState {
     #[cfg(not(target_arch = "wasm32"))]
     logs: Signal<Vec<String>>,
 }
-pub(crate) fn provide(project: Signal<Workspace>, catalog: Signal<crate::workspaces::Catalog>) {
+pub(crate) fn provide(
+    project: Signal<Workspace>,
+    catalog: Signal<crate::workspaces::Catalog>,
+    catalog_loaded: bool,
+) {
     let mut state = ServerState {
         available: use_signal(|| None),
         info: use_signal(|| None),
@@ -122,9 +125,9 @@ pub(crate) fn provide(project: Signal<Workspace>, catalog: Signal<crate::workspa
         }
     });
     #[cfg(not(target_arch = "wasm32"))]
-    native::provide(state, project, catalog);
+    native::provide(state, project, catalog, catalog_loaded);
     #[cfg(target_arch = "wasm32")]
-    let _ = catalog;
+    let _ = (catalog, catalog_loaded);
 }
 pub(crate) fn selected_server_process() -> Option<u32> {
     try_consume_context::<ServerState>()
@@ -474,20 +477,6 @@ fn StartupLogs() -> Element {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
-
-// Convert the old catalog selection once without broadening it.
-fn read_services<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Services, D::Error> {
-    let mut ids = Services::deserialize(d)?;
-    for (old, id) in [("live", LIVE), ("relay", RELAY), ("moderation", MODERATION)] {
-        if ids.remove(old) {
-            ids.insert(id.into());
-            if id != MODERATION {
-                ids.insert(MEDIA.into());
-            }
-        }
-    }
-    Ok(ids)
-}
 
 pub(crate) fn ready_services() -> Services {
     let Some(state) = try_consume_context::<ServerState>() else {

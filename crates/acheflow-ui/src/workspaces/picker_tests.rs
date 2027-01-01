@@ -145,7 +145,7 @@ fn app() -> Element {
     let language = crate::localization::provide(catalog);
     super::super::persistence::use_persistence(false, project, catalog, status);
     server_access::provide_session(project, |_| async { None });
-    crate::server_settings::provide(project, catalog);
+    crate::server_settings::provide(project, catalog, true);
     fixture.project.set(Some(project));
     fixture.catalog.set(Some(catalog));
     rsx! {

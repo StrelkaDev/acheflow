@@ -21,9 +21,12 @@ destinations receive the original encoded stream without re-encoding.
   and per-track sync modes.
 - Broadcast horizontal and vertical formats to independent RTMP and SRT destinations,
   with CBR/VBR profiles, encoder selection and per-output restart and reconnect.
-- Create local drafts, join a server or distribute work across servers.
+- Create local drafts or [saved server projects](docs/getting-started.md#create-a-shared-project).
+  Assign project roles and limit individual devices. Choose a view for each project.
+- Join a server or distribute work across servers.
   Inspect task hosts, previews and traffic. See [network setup](docs/server-access.md).
 - Author client integrations and server logic as sandboxed Rust/WASM extensions.
+  Try the [counter project example](docs/extension-contract.md#run-the-counter-project).
 - Connect provider accounts locally and expose authorized application control via MCP.
 
 The server collects shared chat with its own account. Personal sends and moderation

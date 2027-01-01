@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "acheflow-example-counter"
+version = "1.0.0"
+dependencies = [
+ "guest-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "acheflow-extension-api"
 version = "0.1.21"
 dependencies = [

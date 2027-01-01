@@ -41,8 +41,11 @@ def smoke(app, version, working):
         "--config", str(working / "server.json")], cwd=working, env=environment,
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    def get(path):
-        with opener.open(f"http://127.0.0.1:{port}{path}", timeout=2) as response:
+    def get(path, token=None):
+        request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+        if token:
+            request.add_header("Authorization", "Bearer " + token)
+        with opener.open(request, timeout=5) as response:
             return response.read()
     try:
         deadline = time.monotonic() + 20
@@ -62,7 +65,14 @@ def smoke(app, version, working):
         assets = app / "Contents/Resources/dist"
         wasm = next(assets.glob("*.wasm"))
         assert hashlib.sha256(get("/" + wasm.name)).digest() == hashlib.sha256(wasm.read_bytes()).digest()
-        state = json.loads(get("/api/control/state"))
+        try:
+            get("/api/control/state")
+        except urllib.error.HTTPError as error:
+            assert error.code == 401
+        else:
+            raise AssertionError("Anonymous control request succeeded")
+        owner = json.loads((working / "server.access.json").read_text())["owner_key"]
+        state = json.loads(get("/api/control/state", owner))
         assert any(item["id"] == "sample" for item in state["extensions"]), "Bundled server guest missing"
         process.stdin.close()
         assert process.wait(timeout=12) == 0, "Managed server did not stop gracefully"

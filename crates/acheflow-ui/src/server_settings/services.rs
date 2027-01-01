@@ -133,13 +133,19 @@ mod tests {
         assert_eq!(toggle(&definitions, &archive, MEDIA), initial);
     }
     #[test]
-    fn catalog_migration_preserves_restrictions_and_writes_service_ids() {
+    fn obsolete_mode_policy_cannot_become_a_default_or_expanded_service_set() {
         let old = r#"{"client_modes":["relay"],"http_port":5555}"#;
-        let prefs: ServerPreferences = serde_json::from_str(old).unwrap();
-        assert_eq!(prefs.services, preset("Relay Server"));
-        assert_eq!(prefs.http_port, 5555);
-        let saved = serde_json::to_value(prefs).unwrap();
-        assert!(saved.get("client_modes").is_none());
-        assert!(saved.get("services").is_some());
+        assert!(serde_json::from_str::<ServerPreferences>(old).is_err());
+        for name in PROFILES {
+            let prefs = ServerPreferences {
+                services: preset(name),
+                ..Default::default()
+            };
+            let saved = serde_json::to_value(&prefs).unwrap();
+            assert_eq!(
+                serde_json::from_value::<ServerPreferences>(saved).unwrap(),
+                prefs
+            );
+        }
     }
 }

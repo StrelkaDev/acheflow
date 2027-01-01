@@ -4,6 +4,32 @@ The macOS distribution contains one `Acheflow.app`. Its `acheflow` executable
 opens the desktop by default and supports headless `--server` operation. The
 desktop starts the same executable as its managed local server when needed.
 
+## Start with clean data
+
+For a separate desktop installation use a fresh OS user account. Replacing
+an app bundle reuses the current account’s data. For a standalone server,
+use a new private data directory with a distinct configuration path and
+free listener ports. Follow the [server launch example](getting-started.md#independent-server)
+and keep the server bound to loopback during setup. Protect the entire
+directory, including the generated owner key.
+
+If a catalog or store is incompatible, stop the affected instance. Preserve
+the original directory and a private backup. A catalog with the old
+`client_modes` service policy disables automatic saving and local server startup. Do
+not save a blank project over the original. Use the original application
+with a separate copy to inspect the old setup if needed.
+
+1. Choose a [service profile](local-server.md) and review individual services,
+   ports, FFmpeg and storage locations. Check readiness before enabling access.
+2. Install compatible extension packages, review their permissions and approve
+   execution. Restore dependencies first. Recreate projects by type and copy
+   supported settings, scene layouts, source paths and output profiles manually.
+3. Recreate users, roles and memberships against the new project IDs. Issue
+   new invitations and set device limits. Reconnect personal and shared
+   provider accounts on their respective hosts and review channel grants.
+4. Test with a restricted device and a private output before switching over.
+   Keep the old data separate. Never reuse owner keys or pairing tokens.
+
 ## Install and run on macOS
 
 1. Extract the ZIP and copy `Acheflow.app` to Applications. Keep the app intact;

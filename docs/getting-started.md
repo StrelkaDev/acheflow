@@ -80,6 +80,26 @@ Open the workspace selector and choose **+ New workspace**.
 The Network page shows API availability, device access and workspace status
 separately. See [device and server access](server-access.md) for pairing.
 
+## Create a shared project
+
+1. Connect to the intended server. In the workspace switcher, find **Saved
+   server projects**. As an administrator, enter a **Project name** and
+   select **Create project** beside the type you want. Check any missing
+   required service in [server settings](local-server.md). **+ New project**
+   in the local list creates a draft on this device.
+2. Open the saved row. Check the type and revision. Save any changes to
+   **Project settings (JSON)**. Coordinate with participants before choosing
+   **Make active on server**. Stop production and deactivate extensions if
+   the server reports a conflict. This switch affects connected users.
+3. In **Network → Participants**, create or select a user and assign a
+   membership for this project. Grant the appropriate view and the actions
+   needed in it. For a read-only chat device, grant Moderation and Read chat
+   and check that device limits allow both.
+4. Sign in on the participant device and use **Project view** in the sidebar
+   when multiple views are available. If a view is missing, check membership,
+   device limits, running services and enabled extensions in
+   [Projects and views](server-access.md#projects-and-views).
+
 ## Desktop with a local server
 
 ```sh

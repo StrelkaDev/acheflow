@@ -19,7 +19,11 @@ pub fn dashboard() -> Element {
     let (project, catalog, storage_status) = use_workspaces();
     use_context_provider(|| catalog);
     let language = crate::localization::provide(catalog);
-    crate::server_settings::provide(project, catalog);
+    let catalog_loaded = !matches!(
+        &*storage_status.peek(),
+        crate::workspaces::StorageStatus::Unavailable(_)
+    );
+    crate::server_settings::provide(project, catalog, catalog_loaded);
     crate::server_access::provide(project);
     use_context_provider(|| {
         crate::server_access::HostedInterface(!crate::media::can_choose_server())

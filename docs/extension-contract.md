@@ -59,7 +59,7 @@ service availability before presenting an active entry. Refresh on project,
 permission or lifecycle changes. A revision describes the catalog only.
 The editor obtains active ACL definitions and templates from the access
 directory. Saved assignments remain dormant during loss of the owner.
-Rendering these descriptors is tracked in stage 7 of the [roadmap](roadmap.md).
+See [Projects and views](server-access.md#projects-and-views) for selection rules.
 
 1. Declare each type, permission, service and view once under the
    [package namespace](architecture.md#identifier-namespaces-and-collisions).
@@ -86,6 +86,44 @@ Rendering these descriptors is tracked in stage 7 of the [roadmap](roadmap.md).
 See the [denied publish request](architecture.md#denied-live-request) and
 [missing index example](architecture.md#missing-review-dependency) for the
 resulting behavior.
+
+## Run the counter project
+
+The [counter manifest](../extensions/examples/counter/manifest.json) and
+[SDK guest](../extensions/examples/counter/src/lib.rs) add a project type,
+a settings schema, a project permission and a read-only view. The guest
+reads the panel title from project settings and displays the count from
+project data. Its startup dependency requires a running `sample` package
+compatible with `^0.1`. The example lives outside the bundled catalog.
+
+From the repository root, after fetching both Cargo workspaces, build a ZIP
+in a new directory.
+
+```sh
+python3 extensions/build.py
+example_dir=$(mktemp -d)
+python3 extensions/package.py extensions/examples/counter --output "$example_dir/counter.zip"
+```
+
+On an isolated Full Studio server with Sample extension installed, use
+[Server package installation](extensions.md) to review, install and allow
+the ZIP. Activate a Live project. Enable Sample extension before Counter
+project. Create a saved `counter:board` and check its initial settings
+`{"title":"Project actions"}`. Disable Counter project and then Sample extension
+before switching the active project. Enable both again in dependency order.
+With the local owner credential, use **Owner grant** for `counter:read`
+on this project before assigning it to members. The owner has no implicit
+right to delegate custom permissions. Stopping Sample first should be rejected.
+
+For a repeatable HTTP check on macOS, run these commands after building guests.
+The script starts temporary loopback servers, verifies the panel and view
+generation across restart and measures four service selections. It uses
+the standalone debug binary and requires Python 3 and `ps`.
+
+```sh
+cargo build --locked -p acheflow-server
+python3 crates/acheflow-server/tests/qualify.py
+```
 
 ## Runtime dependencies
 

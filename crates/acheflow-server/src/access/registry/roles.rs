@@ -22,7 +22,12 @@ pub(super) fn templates() -> BTreeMap<String, AccessRole> {
             Scope::Project,
             vec![P::StudioView, P::ScenesManage, P::MediaManage],
         ),
-        ("modes", "Client modes", Scope::Server, P::MODES.to_vec()),
+        (
+            "modes",
+            "Project view permissions",
+            Scope::Server,
+            P::MODES.to_vec(),
+        ),
     ]
     .into_iter()
     .map(|(id, name, scope, grants)| {

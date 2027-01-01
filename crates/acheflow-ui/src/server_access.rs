@@ -484,7 +484,7 @@ fn RolePicker(mut grants: Signal<BTreeSet<P>>, available: BTreeSet<P>, busy: boo
     }}
 }
 const PERMISSION_GROUPS: [(&str, &[P]); 8] = [
-    ("Client modes", &P::MODES),
+    ("Project view permissions", &P::MODES),
     (
         "Live and studio",
         &[

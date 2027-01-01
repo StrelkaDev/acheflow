@@ -82,6 +82,7 @@ pub(super) fn provide(
     mut state: ServerState,
     project: Signal<Workspace>,
     catalog: Signal<crate::workspaces::Catalog>,
+    catalog_loaded: bool,
 ) {
     let manager = use_hook(try_consume_context::<Arc<LocalServer>>);
     use_context_provider(|| manager.clone());
@@ -124,6 +125,10 @@ pub(super) fn provide(
     let selection = use_memo(move || catalog.read().active_id());
     use_effect(move || {
         selection();
+        // An in-memory fallback has no authority to replace the saved service policy.
+        if !catalog_loaded {
+            return;
+        }
         let Some(manager) = manager.clone() else {
             return;
         };

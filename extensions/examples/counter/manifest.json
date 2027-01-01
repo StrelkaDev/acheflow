@@ -1,0 +1,32 @@
+{
+  "id": "counter",
+  "name": "Counter project",
+  "version": "1.0.0",
+  "api_version": 2,
+  "parts_version": 1,
+  "parts": {
+    "server": {
+      "kind": "logic",
+      "module": "counter.wasm",
+      "capabilities": ["panel"],
+      "dependencies": {
+        "requires": {"base": {"target": {"package": "sample", "release": "^0.1"}}}
+      },
+      "entries": [
+        {"id":"counter:display","point":"section","label":"Actions","schema_version":1}
+      ],
+      "contributions": [
+        {"id":"counter:board","schema_version":1,"spec":{
+          "kind":"project_type",
+          "settings":{"version":1,"defaults":{"title":"Project actions"}},
+          "data":{"version":1,"defaults":{"count":7}}
+        }},
+        {"id":"counter:read","schema_version":1,"spec":{"kind":"permission","scope":"project"}},
+        {"id":"counter:view","schema_version":1,"spec":{
+          "kind":"entry","target":"counter:board","surface":"view",
+          "entry":"counter:display","permissions":["counter:read"]
+        }}
+      ]
+    }
+  }
+}

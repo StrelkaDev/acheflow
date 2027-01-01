@@ -194,7 +194,7 @@ Quick invitation presets copy individual grants into their respective scopes.
 For ongoing role assignments, create a user under **Server users** first.
 Viewer and Scene operator open Live. Chat and Moderator open Moderation.
 Relay operator opens Relay. Operator and Administrator include all three view grants.
-Under **Customize permissions**, select **Client modes** and the individual
+Under **Customize permissions**, select **Project view permissions** and the individual
 actions the participant needs. For example, grant Moderation and Read chat
 for read-only chat. Deleting messages also requires Delete chat messages and
 the corresponding platform rights.
@@ -710,12 +710,12 @@ removal clears its assignments. A role name never conveys ownership.
 
 Under **Manage**, select any number of roles in each section. **Server
 permissions** cover administration, package installation and upload, team
-chat and client modes. For users with several project assignments, select a project ID and save the changes before editing another membership. **Studio project access** enables a separate set of
+chat and project view permissions. For users with several project assignments, select a project ID and save the changes before editing another membership. **Studio project access** enables a separate set of
 roles and permissions for the current Studio project. Turning it off and
 saving removes only that membership. The editor shows the active project ID.
 Switch projects and refresh the directory to edit another membership.
 The same user can direct one project and have read-only access to another.
-Select the appropriate server mode as well as the project actions a participant needs.
+Grant access to the view separately from the actions a participant needs.
 
 Session permissions combine server rights with rights for the active
 project only. The server checks the current registration, roles, denials
