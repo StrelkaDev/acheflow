@@ -1,5 +1,21 @@
 # Release notes
 
+## 0.1.22 — 2027-01-01
+
+- Servers can store multiple projects with independent settings, revisions
+  and memberships. Switching the active project changes what participants see.
+- Administrators can assign roles, grant or deny individual permissions and
+  limit access per device. Linked servers recheck access before running commands.
+- Editable service profiles replace server mode settings. Available project
+  views follow running services and permissions, with a separate choice per device.
+- WASM extensions can add project types, views, settings and permissions.
+  Acheflow checks dependency versions and blocks changes that would break
+  running extensions.
+- **Breaking change.** The server rejects older project and access stores.
+  The desktop preserves incompatible catalogs and skips automatic saving
+  and local server startup when it cannot read them.
+- macOS crash reporting is enabled.
+
 ## 0.1.21 — 2026-12-30
 
 - Workspaces now support multiple local projects with independent scenes, sources
