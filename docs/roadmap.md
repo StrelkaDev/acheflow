@@ -206,6 +206,29 @@ for stage 7. Host and platform actions still require their own authorization.
 - [x] **UI-12** Provide user, role, membership and permission management.
 - [x] **UI-13** Explain unavailable functions and missing requirements.
 - [x] **UI-14** Remove mandatory ClientMode selection and obsolete client mode routing.
+- [x] **UI-15** Show Moderation chat as a collapsible bottom sheet on phones in portrait.
+  - On Analytics, Preview and Event history, give the main content the full
+    available width. Start with a compact Chat bar at the bottom. Let users
+    expand and collapse it without switching tabs. Keep the Chat tab full-width
+    with no duplicate panel.
+  - Keep the right sidebar on landscape phones and desktop. Preserve the draft,
+    manual reading position and follow-latest behavior across rotation and
+    sheet toggles. Opening the keyboard must not trigger the landscape layout.
+  - Verify portrait and landscape in a mobile browser, including rotation with
+    a draft, incoming messages while reading older ones, and the empty state.
+    Check that the composer and send button remain reachable above the keyboard
+    and safe area, with no horizontal overflow. Check desktop for regressions.
+- [x] **UI-16** Reduce the height of the application header and navigation on phones.
+  - Keep the current workspace and active section identifiable in one compact
+    header row. Move global navigation and the project view selector into a
+    menu that opens over the content. Preserve all permitted destinations.
+  - Keep Moderation tabs in one horizontally scrollable row with the active
+    tab in view. Avoid wrapping and preserve comfortable touch targets.
+  - With the menu closed, target at most 104 CSS pixels for the header and
+    tabs combined, excluding safe-area insets. Check at 360 × 800 and 390 × 844
+    and in landscape, including long Russian labels and workspace names.
+    Verify Chat and Preview with UI-15, no page-wide horizontal scrolling,
+    and unchanged desktop navigation.
 
 **Exit criteria.** On native and WASM clients, open only authorized projects
 and select an allowed view automatically. Verify director, audio engineer,

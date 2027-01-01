@@ -190,6 +190,7 @@ fn use_chat_scroll() -> Signal<Option<NodeHandle>> {
     let history = use_signal(|| None::<NodeHandle>);
     use_future(move || async move {
         let mut previous = None;
+        let mut anchor: Option<(blitz_dom::NodeId, f64)> = None;
         loop {
             crate::scene_preview::pause(80).await;
             let Some(handle) = history.peek().clone() else {
@@ -207,9 +208,28 @@ fn use_chat_scroll() -> Signal<Option<NodeHandle>> {
             }
             let end = f64::from((node.scroll_height() - node.client_height()).max(0.));
             let y = node.scroll_offset().y;
-            let old = previous.filter(|(last, _)| *last == id).map(|(_, end)| end);
-            let target = chat_scroll_target(old, y, end);
-            previous = Some((id, end));
+            let width = node.client_width();
+            let old = previous.filter(|(last, _, _)| *last == id);
+            let mut target = chat_scroll_target(old.map(|(_, end, _)| end), y, end);
+            // Reflow changes the heights of earlier messages. Keep the first
+            // visible message at the same offset, not the old pixel position.
+            if old.is_some_and(|(_, _, last_width)| last_width != width)
+                && let Some((child, inset)) = anchor
+                && let Some(message) = doc.get_node(child).filter(|n| n.parent == Some(id))
+            {
+                target = (f64::from(message.final_layout().location.y) + inset).clamp(0., end);
+            }
+            anchor = if target >= end - 2. {
+                None
+            } else {
+                node.children.iter().find_map(|&child| {
+                    let layout = doc.get_node(child)?.final_layout();
+                    let inset = target - f64::from(layout.location.y);
+                    (layout.size.height > 0. && inset < f64::from(layout.size.height))
+                        .then_some((child, inset))
+                })
+            };
+            previous = Some((id, end, width));
             drop(doc);
             if (target - y).abs() > 0.5 {
                 handle

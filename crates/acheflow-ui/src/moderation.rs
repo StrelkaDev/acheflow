@@ -108,14 +108,39 @@ fn ModerationPages(project: Signal<Workspace>) -> Element {
 #[component]
 fn ModerationBody(selected: &'static str, children: Element) -> Element {
     let docked = selected != "Chat" && allowed("Chat");
+    let mut expanded = use_signal(|| false);
+    let mut start = use_signal(|| None::<f64>);
+    let mut swiped = use_signal(|| false);
     rsx! {
-        div {class:"moderation-body",
+        div {class:if !docked {"moderation-body"}else if expanded() {"moderation-body has-sheet sheet-open"}else{"moderation-body has-sheet"},
+            onpointermove:move |e|{
+                if let Some(y)=*start.peek() {
+                    let delta=e.client_coordinates().y-y;
+                    if delta.abs()>=24. && !*swiped.peek() {
+                        swiped.set(true);
+                        expanded.set(delta<0.);
+                    }
+                }
+            },
+            onpointerup:move |_|start.set(None),
+            onpointercancel:move |_|start.set(None),
             div {class:"live-pages",
                 main {class:"tab-scroll active",
-                    div {class:if selected == "Preview" {"live-content moderation-preview-page"} else {"live-content"}, {children}}
+                    div {class:if selected == "Preview" {"live-content moderation-preview-page"} else if selected=="Chat" {"live-content full-chat"} else {"live-content"}, {children}}
                 }
             }
-            crate::dashboard::BroadcastChat {docked}
+            if docked {
+                aside {class:"live-chat-sidebar","aria-label":tr("Broadcast chat"),
+                    div {class:"sheet-grip",
+                        onpointerdown:move |e|{swiped.set(false);start.set(Some(e.client_coordinates().y));},
+                        ActionButton {class:"sheet-handle",expanded:expanded(),
+                        onclick:move |_|{if !*swiped.peek(){expanded.toggle();}swiped.set(false);},
+                        {tr("Chat")} if expanded() {"  ▾"}else{"  ▴"}
+                        }
+                    }
+                    crate::interaction::ChatPanel {}
+                }
+            }
         }
     }
 }

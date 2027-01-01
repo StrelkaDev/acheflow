@@ -79,9 +79,9 @@ fn app() -> Element {
     harness.live.set(Some(live));
     let docked = live.chat_docked();
     let relay_tab = use_signal(|| crate::relay::RelayTab::Settings);
-    rsx! {style{{include_str!("dashboard.css")}}div{class:"content",
+    rsx! {style{{include_str!("dashboard.css")}}div{class:if harness.moderation {"app dashboard"}else{"content"},
         if harness.moderation {
-            crate::moderation::Moderation {project}
+            div {class:"workspace",crate::moderation::Moderation {project}}
         } else if harness.relay_tabs {
             crate::relay::Relay {project,visible:true,tab:relay_tab}
         } else {
@@ -490,4 +490,99 @@ async fn chat_follows_the_end_until_the_reader_scrolls_up() {
                 .scroll_to(id, 0., 50., blitz_dom::ScrollBehavior::Instant);
         }
     }
+}
+
+#[tokio::test]
+async fn phone_moderation_keeps_one_chat_during_sheet_toggles_and_rotation() {
+    use blitz_traits::shell::Viewport;
+    let harness = Rc::new(Harness {
+        moderation: true,
+        ..Default::default()
+    });
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app).with_root_context(harness.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    settle(&mut doc);
+    let mut state = harness.client.get().unwrap().state;
+    state.write().as_mut().unwrap().chat.entries = (1..=60).map(chat_entry).collect();
+    let size = |doc: &DioxusDocument, selector: &str| {
+        let dom = doc.inner.borrow();
+        dom.get_node(dom.query_selector(selector).unwrap().unwrap())
+            .unwrap()
+            .final_layout()
+            .size
+    };
+    let resize = |doc: &mut DioxusDocument, w, h| {
+        doc.inner
+            .borrow_mut()
+            .set_viewport(Viewport::new(w, h, 1., Default::default()));
+        settle(doc);
+    };
+    let history = ".moderation-body .chat-history";
+    let id = doc.inner.borrow().query_selector(history).unwrap().unwrap();
+    for (w, h) in [(360, 800), (390, 844), (412, 915)] {
+        resize(&mut doc, w, h);
+        assert_eq!(size(&doc, ".live-pages").width, w as f32);
+        assert_eq!(size(&doc, ".live-chat-sidebar").height, 46.);
+        assert!(size(&doc, ".subnav").height <= 54.);
+        let preview = size(&doc, ".live-pages");
+        activate(&mut doc, ".sheet-handle");
+        assert_eq!(size(&doc, ".live-pages"), preview);
+        assert!(size(&doc, ".live-chat-sidebar").height > 400.);
+        resize(&mut doc, h, w);
+        assert!(size(&doc, ".live-pages").width < h as f32);
+        assert_eq!(size(&doc, ".sheet-handle").height, 0.);
+        resize(&mut doc, w, h);
+        activate(&mut doc, ".sheet-handle");
+        assert_eq!(
+            doc.inner.borrow().query_selector(history).unwrap(),
+            Some(id)
+        );
+    }
+    activate(&mut doc, ".sheet-handle");
+    let tick = || tokio::time::sleep(std::time::Duration::from_millis(120));
+    tick().await;
+    settle(&mut doc);
+    let anchor = doc
+        .inner
+        .borrow()
+        .query_selector(".chat-message:nth-child(12)")
+        .unwrap()
+        .unwrap();
+    let top = |doc: &DioxusDocument| {
+        let dom = doc.inner.borrow();
+        f64::from(dom.get_node(anchor).unwrap().final_layout().location.y)
+    };
+    let offset = |doc: &DioxusDocument| doc.inner.borrow().get_node(id).unwrap().scroll_offset().y;
+    let y = top(&doc) + 3.;
+    doc.inner
+        .borrow_mut()
+        .scroll_to(id, 0., y, blitz_dom::ScrollBehavior::Instant);
+    tick().await;
+    settle(&mut doc);
+    resize(&mut doc, 915, 412);
+    tick().await;
+    settle(&mut doc);
+    assert!((offset(&doc) - top(&doc) - 3.).abs() < 1.);
+    resize(&mut doc, 412, 915);
+    tick().await;
+    settle(&mut doc);
+    activate(&mut doc, ".sheet-handle");
+    state
+        .write()
+        .as_mut()
+        .unwrap()
+        .chat
+        .entries
+        .push(chat_entry(61));
+    settle(&mut doc);
+    activate(&mut doc, ".sheet-handle");
+    tick().await;
+    settle(&mut doc);
+    assert!((offset(&doc) - y).abs() < 1.);
+    activate(&mut doc, ".subnav button:nth-child(3)");
+    assert!(!exists(&doc, ".live-chat-sidebar"));
+    assert_eq!(size(&doc, ".chat-panel").width, 412.);
 }

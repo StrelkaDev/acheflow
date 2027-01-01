@@ -1,13 +1,29 @@
 // A single real editor follows the focused Blitz field.
 export function installTextInput(open, readRect, edit) {
-  let press = null;
+  // Resize the canvas as well as the native editor, keeping the send button
+  // inside the visible area. Pinch zoom should not reflow the application.
+  const viewport = window.visualViewport;
   let active = null;
+  let resizingUntil = 0;
+  const fit = () => {
+    if (active) resizingUntil = performance.now() + 300;
+    if (!document.body.style) return;
+    const inset = viewport && viewport.scale === 1 && viewport.height > 0
+      ? Math.max(0, window.innerHeight - viewport.height) : 0;
+    document.body.style.height = inset ? `${viewport.height}px` : '';
+    document.body.style.top = inset ? `${viewport.offsetTop}px` : '';
+  };
+  viewport?.addEventListener?.('resize', fit);
+  viewport?.addEventListener?.('scroll', fit);
+  fit();
+  let press = null;
   let frame = 0;
   let keyboardFrame = 0;
 
   function close() {
     const state = active;
     active = null;
+    resizingUntil = 0;
     if (!state) return;
     cancelAnimationFrame(frame);
     state.input.remove();
@@ -58,6 +74,11 @@ export function installTextInput(open, readRect, edit) {
     if (!active) return;
     const rect = readRect();
     if (!rect) {
+      // The canvas can resize one frame before Blitz recomputes hit testing.
+      if (resizingUntil && performance.now() < resizingUntil) {
+        frame = requestAnimationFrame(track);
+        return;
+      }
       finish('blur');
       return;
     }
@@ -158,6 +179,12 @@ export function installTextInput(open, readRect, edit) {
   document.addEventListener('keydown', keydown);
   document.addEventListener('contextmenu', context);
   return () => {
+    viewport?.removeEventListener?.('resize', fit);
+    viewport?.removeEventListener?.('scroll', fit);
+    if (document.body.style) {
+      document.body.style.height = '';
+      document.body.style.top = '';
+    }
     document.removeEventListener('pointerdown', down, true);
     document.removeEventListener('pointerup', up);
     document.removeEventListener('pointercancel', cancel);

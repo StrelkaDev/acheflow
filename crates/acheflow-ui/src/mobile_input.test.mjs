@@ -200,3 +200,42 @@ test('an interrupted composition preserves confirmed text and modified Tab remai
   assert.equal(env.body.children.length, 0);
   stop();
 });
+
+test('keyboard resizes the canvas without changing its layout width', () => {
+  const {viewport, body} = environment();
+  window.innerHeight = 844;
+  const events = new Map();
+  Object.assign(viewport, {
+    scale: 1, height: 340, offsetTop: 16,
+    addEventListener: (key, fn) => events.set(key, fn),
+    removeEventListener: key => events.delete(key),
+  });
+  const stop = installTextInput(() => '', () => '', () => true);
+  assert.equal(body.style.height, '340px');
+  assert.equal(body.style.width, undefined);
+  assert.equal(body.style.top, '16px');
+  viewport.height = 844;
+  events.get('resize')();
+  assert.equal(body.style.height, '');
+  assert.equal(body.style.top, '');
+  stop();
+  assert.equal(events.size, 0);
+});
+
+test('keyboard reflow tolerates a frame without a Blitz hit target', () => {
+  const {viewport, tap, tick, body} = environment();
+  window.innerHeight = 844;
+  let resize;
+  viewport.addEventListener = (name, fn) => { if (name === 'resize') resize = fn; };
+  let target = '';
+  const stop = installTextInput(() => descriptor(), () => target, () => true);
+  const field = tap();
+  Object.assign(viewport, {scale: 1, height: 360});
+  resize();
+  tick();
+  assert.equal(body.children[0], field);
+  target = JSON.stringify({...box, y: 210});
+  tick();
+  assert.equal(field.style.top, '220px');
+  stop();
+});

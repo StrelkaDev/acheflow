@@ -1,5 +1,13 @@
 # Release notes
 
+## 0.1.23 — 2027-01-01
+
+- On portrait phones, Moderation chat opens from a bottom bar with a tap
+  or swipe. Rotating the phone keeps the draft and reading position.
+- A compact mobile header shows the current workspace and section. The menu
+  contains navigation and project views. Section tabs scroll horizontally
+  and keep the selected tab in view.
+
 ## 0.1.22 — 2027-01-01
 
 - Servers can store multiple projects with independent settings, revisions

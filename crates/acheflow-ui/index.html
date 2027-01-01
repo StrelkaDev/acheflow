@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <link data-trunk rel="copy-file" href="assets/achedev-logo.svg">
   <link data-trunk rel="copy-file" href="assets/DejaVuSans.woff2">
   <link rel="icon" type="image/svg+xml" href="achedev-logo.svg">
@@ -31,7 +31,8 @@
     #acheflow-startup-retry:focus-visible { outline:2px solid #e4edf9; outline-offset:4px; }
     @keyframes startup-spin { to { transform:rotate(360deg); } }
     @media (prefers-reduced-motion:reduce) { .startup-spinner { animation:none; } }
-    canvas { display:block; width:100%; height:100%; outline:none; }
+    body { position:relative; box-sizing:border-box; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    canvas { touch-action:none; display:block; width:100%; height:100%; outline:none; }
   </style>
 </head>
 <body>

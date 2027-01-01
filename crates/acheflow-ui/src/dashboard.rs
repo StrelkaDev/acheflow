@@ -120,7 +120,10 @@ pub(crate) fn DashboardShell(
             catalog.write().set_background_animation(enabled);
         }
     });
-    let workspace_open = use_signal(|| false);
+    let mut workspace_open = use_signal(|| false);
+    let mut menu = use_signal(|| false);
+    let mut root = use_signal(|| None::<dioxus_native::NodeHandle>);
+    use_tab_visibility(root);
     let mut moderation_target =
         use_signal(|| None::<acheflow_media_api::project_events::ModerationWorkspace>);
     use_context_provider(|| moderation_target);
@@ -207,18 +210,24 @@ pub(crate) fn DashboardShell(
         }
     };
     rsx! {
-        div {class:"app",lang:language,
+        div {class:"app dashboard",lang:language,
+            onmounted:move |event|root.set(event.data().downcast::<dioxus_native::NodeHandle>().cloned()),
+            onkeydown:move |event|if event.key()==Key::Named(NamedKey::Escape) {menu.set(false);},
             aside {class:"sidebar",
+                crate::server_settings::ActionButton {class:"menu-toggle",aria_label:tr("Workspace"),expanded:menu(),
+                    onclick:move |_|{workspace_open.set(false);menu.toggle();},if menu() {"×"} else {"☰"}}
+                span {class:"section-name",if current_page=="Guest" {{active.as_ref().map(|v|v.label.clone()).unwrap_or_default()}}else{{tr(current_page)}}}
                 div {class:"brand",img {class:"brand-mark",alt:"Acheflow",src:logo}"acheflow"}
                 div {class:"workspace-label",{tr("WORKSPACE")}}
-                div {class:"sidebar-workspaces",WorkspaceSwitcher {project,catalog,open:workspace_open}}
+                div {class:"sidebar-workspaces",onclick:move |_|menu.set(false),WorkspaceSwitcher {project,catalog,open:workspace_open}}
+                div {class:if menu() {"global-links expanded"}else{"global-links"},
                 SidebarNavigation {options:options.clone(),active:active.clone(),current_page,
                     onchange:move|next:View|{
                         if next.page!="Moderation" {moderation_target.set(None);}
                         catalog.write().remember_view(key.clone(),next.id);
-                        page.set(next.page);
+                        menu.set(false);page.set(next.page);
                     },
-                    onnavigate:move|next|page.set(next)}
+                    onnavigate:move|next|{menu.set(false);page.set(next);}}}
                 SidebarFooter {backend,empty:(sync.empty)(),following:(sync.following)(),ready:(sync.ready)(),conflict:(control.sync_conflict)()}
             }
             div {class:"workspace",
@@ -243,7 +252,7 @@ pub(crate) fn DashboardShell(
                         } else if tab=="Moderation" {
                             if current_page=="Moderation" {crate::moderation::Moderation {project}}
                         } else {
-                            main {class:"content",
+                            main {class:if matches!(tab,"Settings"|"Network"|"Extensions") {"content section-content"}else{"content"},
                                 if tab=="Overview"{
                                     div {class:"page-heading",div {h1 {{tr("Overview")}}p {{tr("Your broadcast workspace, in one place.")}}}span {class:"badge",{tr(media_mode)}}}
                                     div {class:"stats",
@@ -270,6 +279,62 @@ pub(crate) fn DashboardShell(
             }
         }
     }
+}
+
+// Blitz owns the tab layout. Reveal only after a selection or layout change
+// so a reader can pan away from the selected tab without snapping back.
+fn use_tab_visibility(root: Signal<Option<dioxus_native::NodeHandle>>) {
+    use_future(move || async move {
+        let mut previous = Vec::new();
+        loop {
+            crate::scene_preview::pause(120).await;
+            let Some(handle) = root.peek().clone() else {
+                continue;
+            };
+            let Some(doc) = handle.try_doc() else {
+                continue;
+            };
+            if doc.viewport().window_size.0 as f32 / doc.viewport().scale() > 960. {
+                continue;
+            }
+            let mut current = Vec::new();
+            let mut offsets = Vec::new();
+            const SELECTED: &str = ".tab-scroll.active .subnav > .selected, .tab-scroll.active .settings-tabs > .selected, .tab-scroll.active .project-tabs > .selected";
+            for id in doc.query_selector_all(SELECTED).unwrap_or_default() {
+                let Some(parent) = doc.get_node(id).and_then(|n| n.parent) else {
+                    continue;
+                };
+                let Some(row) = doc.get_node(parent) else {
+                    continue;
+                };
+                let Some(tab) = doc.get_node(id) else {
+                    continue;
+                };
+                let layout = tab.final_layout();
+                let width = row.client_width();
+                if width <= 0. {
+                    continue;
+                }
+                let left = layout.location.x;
+                let right = left + layout.size.width;
+                current.push((id, parent, left, right, width));
+                if !previous.contains(&(id, parent, left, right, width)) {
+                    let x = row.scroll_offset().x as f32;
+                    let target = x.max(right - width + 4.).min(left - 4.).max(0.);
+                    if (target - x).abs() > 0.5 {
+                        offsets.push((parent, target));
+                    }
+                }
+            }
+            previous = current;
+            drop(doc);
+            for (id, x) in offsets {
+                handle
+                    .doc_mut()
+                    .scroll_to(id, x.into(), 0., blitz_dom::ScrollBehavior::Instant);
+            }
+        }
+    });
 }
 
 #[component]
@@ -548,6 +613,68 @@ mod tests {
     use blitz_dom::{Document, DocumentConfig};
     use blitz_traits::shell::Viewport;
     use std::{cell::Cell, rc::Rc};
+
+    #[tokio::test]
+    async fn compact_header_keeps_the_selected_tab_visible_after_rotation() {
+        fn app() -> Element {
+            let mut root = use_signal(|| None);
+            use_tab_visibility(root);
+            rsx! {
+                style {{include_str!("dashboard.css")}}
+                div {class:"app dashboard",lang:"ru",
+                    onmounted:move |event|root.set(event.data().downcast::<dioxus_native::NodeHandle>().cloned()),
+                    aside {class:"sidebar",
+                        button {class:"menu-toggle","☰"}
+                        span {class:"section-name","Модерация"}
+                        div {class:"sidebar-workspaces",button {class:"workspace-switch",
+                            span {class:"workspace-switch-name","Очень длинное название рабочего пространства"}
+                        }}
+                        div {class:"global-links",button {"Project view"}}
+                    }
+                    div {class:"workspace",div {class:"tab-scroll active",
+                        nav {class:"subnav",
+                            for name in ["Аналитика","Предпросмотр","Чат","Интерактив"] {button {"{name}"}}
+                            button {class:"selected","История событий"}
+                        }
+                    }}
+                }
+            }
+        }
+        let mut document =
+            dioxus_native::DioxusDocument::new(VirtualDom::new(app), DocumentConfig::default());
+        document.initial_build();
+        for (w, h) in [
+            (360, 800),
+            (800, 360),
+            (390, 844),
+            (844, 390),
+            (412, 915),
+            (915, 412),
+        ] {
+            {
+                let mut dom = document.inner.borrow_mut();
+                dom.set_viewport(Viewport::new(w, h, 1., Default::default()));
+                dom.resolve(0.);
+            }
+            document.poll(None);
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            document.poll(None);
+            let mut dom = document.inner.borrow_mut();
+            dom.resolve(0.);
+            let rect = |sel| {
+                dom.get_client_bounding_rect(dom.query_selector(sel).unwrap().unwrap())
+                    .unwrap()
+            };
+            let tab = rect(".selected");
+            assert!(rect(".sidebar").height + rect(".subnav").height <= 104.);
+            assert!(rect(".menu-toggle").width >= 44.);
+            assert!(rect(".workspace-switch").x + rect(".workspace-switch").width <= w as f64);
+            assert!(
+                tab.height >= 44. && tab.x >= 0. && tab.x + tab.width <= w as f64,
+                "{w}: {tab:?}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn localized_dashboard_controls_fit_compact_viewports() {
