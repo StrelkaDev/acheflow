@@ -465,9 +465,45 @@ checks the original lease. See [recovery limits](client-executor.md#persistence-
    and sustained A/V timing.
 3. **Qualify the Studio inspector.** Verify editing the draft beside the
    program, output controls and mixer with keyboard and physical phone workflows.
+   With UX-05, switch only the selected format and verify that opening team
+   chat preserves the editor camera, selection and canvas scale.
 4. **Profile neural effects once a runtime exists.** Measure model inference
    and missed frames for effects that dispatch to a neural accelerator.
    Qualify the GPU pass timings already in Studio on additional adapters.
+
+## Team workspace and project tools
+
+Use the [temporary UX references](design/ux-concept.md) for acceptance scenarios.
+Build on UI-01–16 and the existing service and extension contracts.
+
+- [ ] **UX-01** Share one shell across native and web clients. Use the original
+  logo and `#E54C00` accent in both themes. Test the catalog with a non-streaming
+  project and two users with different grants and device limits.
+- [ ] **UX-02** Restore personal tabs and docked panels by available width.
+  Switch projects, detach a panel and revoke access. Close unauthorized views
+  and clear restricted data without sending stop commands to independent jobs.
+- [ ] **UX-03** Prioritize alerts, active operations and authorized metrics in
+  personal and team overviews. Trace a value to its project, resource, executor
+  and sample time. Distinguish partial totals, stale observations and zero.
+- [ ] **UX-04** Keep team chat reachable from every authorized tool. Verify
+  independent audience and team recipients, drafts, unread counts and mentions.
+  Test an overlay, a pinned panel and a phone sheet with one keyboard.
+- [ ] **UX-05** Integrate existing moderation, interaction and scene controls.
+  Follow a viewer to channel history, inspect a running poll and edit layers
+  in either viewport type without moving the 3D object or changing another output.
+  Run the [Studio checks](#studio-editing-and-preview) with SHARED-08/11 and DIST-12.
+
+### History and extension follow-up
+
+- [ ] **UX-06** Persist complete team history independently of streams. Enforce
+  each member's join boundary or authorized override on every server read path.
+  Test re-entry, revocation, restart and [journal takeover](#multi-server-operation).
+- [ ] **UX-07** Capture public chat throughout each active session. Verify one
+  readable, access-controlled dump after completion, including retries, duplicate
+  delivery, moderation redactions and retention expiry.
+- [ ] **UX-08** Validate optional extension surfaces with sample data for content
+  trends, publishing and interaction templates, sessions and automation. Remove
+  the extension and verify safe fallback. Track provider features separately.
 
 ## Expand the studio
 
