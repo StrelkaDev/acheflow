@@ -12,11 +12,24 @@ pub(super) fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     let show_scene_selector =
         crate::server_access::section_allowed(&[P::StudioView, P::ScenesManage]);
     let show_mixer = crate::server_access::workspace_editor_visible();
-    let status = if client.owns() {
-        client.status.read().clone()
-    } else {
-        None
-    };
+    // A start and a stop can arrive in one Dioxus mutation batch. Blitz
+    // resolves form owners at the end of that batch, so mounting and then
+    // dropping the program controls in it would leave dangling button IDs.
+    // Commit only the settled status to the layout. Commands still use the
+    // live client and never write to this presentation snapshot.
+    let mut displayed = use_signal(|| client.status.peek().clone());
+    use_effect(move || {
+        let latest = client.status.read();
+        if *displayed.peek() != *latest {
+            displayed.set(latest.clone());
+        }
+    });
+    let snapshot = displayed.read();
+    let status = snapshot.as_ref().filter(|s| {
+        let workspace = project.read();
+        s.workspace_id.as_deref() == Some(&workspace.id)
+            && s.project_id.as_ref() == Some(&workspace.project_id)
+    });
     let preview_selection = [use_signal(|| None), use_signal(|| None)];
     let initial_scenes: [Option<u32>; 2] = std::array::from_fn(|index| {
         let orientation = Orientation::ALL[index];
@@ -31,7 +44,7 @@ pub(super) fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     let sync = try_consume_context::<crate::workspace_sync::WorkspaceSync>();
     let saved_streams =
         Orientation::ALL.map(|orientation| sync.and_then(|sync| sync.saved_stream(orientation)));
-    let owned = client.owns();
+    let owned = status.is_some();
     let start_scenes = std::array::from_fn(|index| {
         initial_scenes[index].filter(|scene| {
             !owned || sync.is_some_and(|sync| sync.can_take_scene(Orientation::ALL[index], *scene))
@@ -39,9 +52,9 @@ pub(super) fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     });
     let can_start_selected =
         start_scenes == initial_scenes && start_scenes.iter().any(Option::is_some);
-    let running = client.running();
+    let running = status.is_some_and(|s| !s.formats.is_empty());
     let formats = Orientation::ALL.map(|orientation| {
-        status.as_ref().and_then(|status| {
+        status.and_then(|status| {
             status
                 .formats
                 .iter()
@@ -50,13 +63,13 @@ pub(super) fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
     });
     let outputs = || {
         status
-            .iter()
+            .into_iter()
             .flat_map(|status| &status.formats)
             .flat_map(|format| &format.outputs)
     };
     let publishing = outputs().any(|output| output_is_active(output.state));
     let mut restart_confirmation = use_signal(|| None::<Vec<RestartDestination>>);
-    let restart_destinations = publishing.then(|| restart_destinations(status.as_ref()));
+    let restart_destinations = publishing.then(|| restart_destinations(status));
     let can_start_all = if running {
         outputs().any(|output| !output_is_active(output.state))
     } else {
@@ -167,7 +180,7 @@ pub(super) fn Studio(project: Signal<Workspace>, visible: bool) -> Element {
                                 let action=if output_is_active(out.state) {OutputAction::Restart} else {OutputAction::Start};
                                 move |_|client.command(Action::Outputs(action,Some(target)))
                                 },if output_is_active(out.state) {{tr("Restart output")}} else {{tr("Start output")}}}
-                                if status.as_ref().is_some_and(|status| status.stop_output_supported) && output_is_active(out.state) {
+                                if status.is_some_and(|status| status.stop_output_supported) && output_is_active(out.state) {
                                     ActionButton {class:"stop-button studio-stop-output",disabled:controls_disabled,aria_label:Some(trf("Stop output {0}", &[&out.name])),
                                         onclick:{let target=OutputTarget {orientation:o,index:out.index};move |_|client.command(Action::Outputs(OutputAction::Stop,Some(target)))},
                                         {tr("Stop output")}}

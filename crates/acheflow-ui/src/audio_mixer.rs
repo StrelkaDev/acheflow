@@ -235,6 +235,7 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                             {
                                 let key=TrackKey{source_id:source.id,track_id};
                                 let strip=effective.get(&key).cloned().unwrap_or_else(||AudioStrip::new(key,false));
+                                let arcade=track_id==0 && matches!(source.kind,acheflow_media_api::visual::SourceKind::Arcade);
                                 let receiving=track.is_some_and(|track|track.active);
                                 rsx! {div {key:"{scene.id}-{source.id}-{track_id}",class:"audio-strip",
                                     div {class:"audio-strip-heading",
@@ -244,7 +245,7 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                                             }
                                         }
                                         span {class:if receiving {"mixer-track-status receiving"} else {"mixer-track-status"},
-                                            if receiving {{tr("Receiving")}} else {{tr("Waiting")}}
+                                            if arcade {{tr("Ready")}}else if receiving {{tr("Receiving")}} else {{tr("Waiting")}}
                                         }
                                     }
                                     if let Some(error)=track.as_ref().and_then(|track|track.error.as_ref()) {
@@ -254,8 +255,8 @@ pub fn AudioMixer(project: Signal<Workspace>, visible: bool) -> Element {
                                         div {class:"mixer-track-monitor",
                                             LiveMeters {target:MeterTarget::Source {source_id:source.id,track_id},fallback:track.map(|track|track.meter.clone()).unwrap_or_default()}
                                             crate::audio_monitor::MonitorButton {
-                                                target:crate::audio_monitor::Target::Source {source:source.id,track:track_id},
-                                                disabled:!receiving,
+                                                target:if arcade {crate::audio_monitor::Target::Arcade{source:source.id,orientation:Some(scene.orientation)}}else{crate::audio_monitor::Target::Source {source:source.id,track:track_id}},
+                                                disabled:!arcade && !receiving,
                                             }
                                         }
                                     }

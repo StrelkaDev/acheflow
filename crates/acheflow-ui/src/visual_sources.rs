@@ -146,7 +146,8 @@ pub(crate) fn VisualSources(project: Signal<Workspace>) -> Element {
                             CodeEditor{label:tr("Source CSS"),kind:CodeKind::Css,value:settings.css,change:move|v|edit(project,source.id,|s|if let SourceKind::Extension(config)=&mut s.kind{config.css=v;})}
                         }}
                     },
-                    SourceKind::Arcade | SourceKind::Rtmp | SourceKind::Srt { .. } | SourceKind::Camera { .. } | SourceKind::Microphone { .. } | SourceKind::ApplicationAudio { .. }=>rsx!{}
+                    SourceKind::Arcade=>rsx!{crate::audio_monitor::MonitorButton{target:crate::audio_monitor::Target::Arcade{source:source.id,orientation:None}}},
+                    SourceKind::Rtmp | SourceKind::Srt { .. } | SourceKind::Camera { .. } | SourceKind::Microphone { .. } | SourceKind::ApplicationAudio { .. }=>rsx!{}
                 }
                 }
             }

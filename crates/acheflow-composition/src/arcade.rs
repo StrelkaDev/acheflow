@@ -20,13 +20,66 @@ const COLORS: [[u8; 3]; 6] = [
 const WHITE: [u8; 3] = [238, 248, 255];
 type Point = (i32, i32);
 
+// Integer motion keeps random access identical on the audio and video threads.
+fn swing(t: u64, period: u64, radius: i32) -> i32 {
+    let phase = ((t + period / 4) % period) as i32;
+    radius - (phase - period as i32 / 2).abs() * 4 * radius / period as i32
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Pattern {
+    #[default]
+    Fleet,
+    Chevron,
+    Weave,
+    Manta,
+    Titan,
+}
+impl Pattern {
+    fn wave(w: u64) -> Self {
+        if w % 3 == 2 {
+            if w % 6 == 2 { Self::Manta } else { Self::Titan }
+        } else {
+            [Self::Fleet, Self::Chevron, Self::Weave][((w - w / 3) % 3) as usize]
+        }
+    }
+    fn boss(self) -> bool {
+        matches!(self, Self::Manta | Self::Titan)
+    }
+    fn formation(self) -> Vec<Point> {
+        match self {
+            Self::Manta | Self::Titan => vec![(640, 234)],
+            Self::Fleet => (0..32)
+                .map(|i| (164 + i % 8 * 136, 142 + i / 8 * 74))
+                .collect(),
+            Self::Chevron => (0..27)
+                .map(|i: i32| {
+                    (
+                        160 + i % 9 * 120,
+                        143 + (4 - (i % 9 - 4).abs()) * 28 + i / 9 * 76,
+                    )
+                })
+                .collect(),
+            Self::Weave => (0..28)
+                .map(|i| (190 + i % 7 * 150, 145 + i / 7 * 86))
+                .collect(),
+        }
+    }
+}
+const ARMOR: u8 = 40;
+
 #[derive(Default)]
 pub struct Arcade {
     tick: u64,
     ship: i32,
     enemies: Vec<Point>,
     shots: Vec<Point>,
-    bombs: Vec<Point>,
+    bombs: Vec<(Point, i32)>,
+    pattern: Pattern,
+    armor: u8,
+    shields: u8,
+    damage: Option<u64>,
+    volley: Option<u64>,
     sparks: Vec<(Point, u64)>,
     dead: bool,
     fired: Option<u64>,
@@ -37,13 +90,15 @@ impl Arcade {
     fn seek(&mut self, tick: u64) {
         let start = tick / ROUND * ROUND;
         if self.ship == 0 || self.tick > tick || self.tick < start {
+            let pattern = Pattern::wave(start / ROUND);
             *self = Self {
                 tick: start,
                 ship: 640,
                 frame: self.frame,
-                enemies: (0..32)
-                    .map(|i| (164 + i % 8 * 136, 142 + i / 8 * 74))
-                    .collect(),
+                pattern,
+                armor: ARMOR,
+                shields: 3,
+                enemies: pattern.formation(),
                 ..Default::default()
             };
         }
@@ -58,64 +113,183 @@ impl Arcade {
         if self.dead || self.enemies.is_empty() {
             return;
         }
-        let dx = if (t + 40) % 160 < 80 { 2 } else { -2 };
+        let wave = self.tick / ROUND;
+        let boss = self.pattern.boss();
+        let rage = self.armor <= ARMOR / 2;
+        let dir = if (wave / 3).is_multiple_of(2) { 1 } else { -1 };
+        let boss_x = |at| {
+            let (period, radius) = if self.pattern == Pattern::Manta {
+                (300, 390)
+            } else {
+                (400, 320)
+            };
+            let cycle = wave / 6;
+            let heading = if cycle.is_multiple_of(2) { dir } else { -dir };
+            640 + heading * swing(at, period - 20 * (cycle % 4), radius)
+        };
+        let pattern = self.pattern;
+        let offset = |at, y| {
+            dir * match pattern {
+                Pattern::Fleet => swing(at, 160, 80),
+                Pattern::Chevron => swing(at, 200, 100),
+                Pattern::Weave => {
+                    swing(at, 180, 135) * if ((y - 145) / 86) % 2 == 0 { 1 } else { -1 }
+                }
+                Pattern::Manta | Pattern::Titan => 0,
+            }
+        };
         for (x, y) in &mut self.enemies {
-            *x += dx;
-            if t.is_multiple_of(80) {
-                *y += 18
+            *x += offset(t, *y) - offset(t - 1, *y);
+            match pattern {
+                Pattern::Fleet => {
+                    if t.is_multiple_of(80) {
+                        *y += 18;
+                    }
+                }
+                Pattern::Chevron => *y += dir * (swing(t, 112, 28) - swing(t - 1, 112, 28)),
+                Pattern::Weave => {}
+                Pattern::Manta | Pattern::Titan => {
+                    *x = boss_x(t);
+                    *y = 234
+                        + if pattern == Pattern::Manta {
+                            swing(t, 152, 46)
+                        } else {
+                            swing(t, 180, 48)
+                        };
+                }
             }
         }
-        if t % 24 == 1 {
-            let i = ((t / 24 * 13 + self.tick / ROUND * 7) % self.enemies.len() as u64) as usize;
-            self.bombs.push(self.enemies[i]);
+        let cadence = match self.pattern {
+            Pattern::Manta => {
+                if rage {
+                    25
+                } else {
+                    38
+                }
+            }
+            Pattern::Titan => {
+                if rage {
+                    30
+                } else {
+                    44
+                }
+            }
+            _ => 24 - wave % 5,
+        };
+        if t % cadence == 1 {
+            let (x, y) =
+                self.enemies[((t / cadence * 13 + wave * 7) % self.enemies.len() as u64) as usize];
+            if boss {
+                self.volley = Some(self.tick);
+            }
+            match self.pattern {
+                Pattern::Manta => {
+                    let spread = if rage { 2 } else { 1 };
+                    for i in -spread..=spread {
+                        self.bombs.push(((x, y + 36), i * 3));
+                    }
+                }
+                Pattern::Titan => {
+                    for i in [-1, 1] {
+                        self.bombs.push(((x + i * 87, y + 40), 0));
+                    }
+                    if rage {
+                        self.bombs
+                            .push(((x, y + 40), ((self.ship - x) / 48).clamp(-5, 5)));
+                    }
+                }
+                _ => self.bombs.push((
+                    (x, y),
+                    if self.pattern == Pattern::Chevron {
+                        ((self.ship - x) / 50).clamp(-4, 4)
+                    } else {
+                        0
+                    },
+                )),
+            }
         }
-        for (_, y) in &mut self.bombs {
-            *y += 8
+        for ((x, y), vx) in &mut self.bombs {
+            *x += *vx;
+            *y += 8;
         }
-        self.bombs.retain(|&(_, y)| y < 650);
+        self.bombs
+            .retain(|&((x, y), _)| y < 650 && (0..1280).contains(&x));
         // Prioritize an incoming bolt over lining up the nearest target.
-        let mut goal = self
-            .enemies
-            .iter()
-            .min_by_key(|(x, y)| (x - self.ship).abs() - y / 5)
-            .unwrap()
-            .0;
-        if let Some(&(x, _)) = self
+        let mut goal = if boss {
+            boss_x(t + 15)
+        } else {
+            let &(x, y) = self
+                .enemies
+                .iter()
+                .min_by_key(|(x, y)| (x - self.ship).abs() - y / 5)
+                .unwrap();
+            let lead = ((580 - y) / 20) as u64;
+            x + (offset(t + lead, y) - offset(t, y)) * 2 / 3
+        };
+        if let Some((x, _)) = self
             .bombs
             .iter()
-            .filter(|&&(x, y)| y > 522 && (x - self.ship).abs() < 45)
+            .map(|&((x, y), vx)| (x + vx * ((610 - y) / 8), y))
+            .filter(|&(x, y)| y > 562 + (wave % 4) as i32 * 8 && (x - self.ship).abs() < 45)
             .max_by_key(|p| p.1)
         {
             goal = x + if x >= self.ship { -64 } else { 64 };
         }
         self.ship = (self.ship + (goal - self.ship).clamp(-10, 10)).clamp(50, 1230);
-        if t % 14 == 1 {
+        if t % (if boss || pattern == Pattern::Fleet {
+            18
+        } else {
+            19 + wave % 2
+        }) == 1
+        {
             self.shots.push((self.ship, 580));
             self.fired = Some(self.tick)
         }
         self.shots.retain_mut(|(x, y)| {
             *y -= 20;
-            if let Some(i) = self
-                .enemies
-                .iter()
-                .position(|(ex, ey)| (*x - ex).abs() < 32 && (*y - ey).abs() < 22)
-            {
-                self.sparks.push((self.enemies.swap_remove(i), self.tick));
+            if let Some(i) = self.enemies.iter().position(|(ex, ey)| {
+                if boss {
+                    (*x - ex).abs() < 98 && (*y - ey).abs() < 40
+                } else {
+                    (*x - ex).abs() < 32 && (*y - ey).abs() < 22
+                }
+            }) {
+                if boss {
+                    self.armor -= 1;
+                }
+                if !boss || self.armor == 0 {
+                    let center = self.enemies.swap_remove(i);
+                    self.sparks.push((center, self.tick));
+                    if boss {
+                        for i in -3..=3 {
+                            self.sparks
+                                .push(((center.0 + i * 32, center.1 + i % 2 * 28), self.tick));
+                        }
+                    }
+                } else {
+                    self.sparks.push(((*x, *y), self.tick));
+                }
                 self.hit = Some(self.tick);
                 false
             } else {
                 *y > 88
             }
         });
-        if self
+        let struck = self
             .bombs
             .iter()
-            .any(|&(x, y)| (x - self.ship).abs() < 19 && (y - 610).abs() < 21)
-            || (t == ROUND - 60 && !self.enemies.is_empty())
+            .any(|&((x, y), _)| (x - self.ship).abs() < 19 && (y - 610).abs() < 21);
+        if !self.enemies.is_empty()
+            && ((struck && self.damage.is_none_or(|at| self.tick - at > 42)) || t == ROUND - 60)
         {
-            self.dead = true;
-            self.hit = Some(self.tick);
+            self.damage = Some(self.tick);
+            self.shields = self.shields.saturating_sub(1);
+            self.dead = self.shields == 0 || t == ROUND - 60;
             self.sparks.push(((self.ship, 610), self.tick));
+        }
+        if self.dead || self.enemies.is_empty() {
+            self.bombs.clear();
+            self.shots.clear();
         }
     }
 
@@ -124,7 +298,21 @@ impl Arcade {
         let mut pcm = vec![0; AUDIO_FRAMES * 2];
         for (at, hz, len) in [
             (self.fired, 840., 0.07),
-            (self.hit, if self.dead { 145. } else { 440. }, 0.14),
+            (
+                self.hit,
+                if self.armor == 0 { 92. } else { 440. },
+                if self.armor == 0 { 0.6 } else { 0.14 },
+            ),
+            (self.damage, 145., 0.24),
+            (
+                self.volley,
+                if self.pattern == Pattern::Manta {
+                    320.
+                } else {
+                    190.
+                },
+                0.18,
+            ),
         ] {
             let Some(at) = at else { continue };
             let age = (tick - at) as f32 * 0.02;
@@ -139,7 +327,58 @@ impl Arcade {
                 pair.fill(mixed);
             }
         }
+        mix_ambient(tick, &mut pcm);
         pcm
+    }
+
+    fn draw_boss(&self, im: &mut RgbImage, x: i32, y: i32, color: [u8; 3]) {
+        let manta = self.pattern == Pattern::Manta;
+        let dark = [22, 26, 58];
+        let hot = if self.armor <= ARMOR / 2 {
+            COLORS[5]
+        } else {
+            color
+        };
+        label(
+            im,
+            32,
+            101,
+            3,
+            if manta { "BOSS  MANTA" } else { "BOSS  TITAN" },
+            hot,
+        );
+        for i in 0..ARMOR {
+            rect(
+                im,
+                266 + i32::from(i) * 19,
+                105,
+                16,
+                10,
+                if i < self.armor { hot } else { [40, 50, 78] },
+            );
+        }
+        for d in [-1, 1] {
+            for i in 0..6 {
+                let offset = if manta {
+                    -i * 7 + swing(self.tick, 64, 3) * i
+                } else {
+                    (i % 2) * 8
+                };
+                let h = if manta { 58 - i * 7 } else { 58 };
+                let left = x + d * (36 + 14 * i) - 7;
+                rect(im, left, y + offset - h / 2, 14, h, hot);
+                rect(im, left, y + offset - h / 2 + 6, 14, h - 14, dark);
+                rect(im, left + 3, y + offset - 3, 8, 6, WHITE);
+            }
+            if !manta {
+                rect(im, x + d * 87 - 11, y + 12, 22, 32, hot);
+                rect(im, x + d * 87 - 6, y + 33, 12, 12, WHITE);
+            }
+        }
+        for (r, c) in [(42, hot), (34, dark), (22, COLORS[1]), (12, WHITE)] {
+            rect(im, x - r, y - r + 8, 2 * r, 2 * r - 16, c);
+            rect(im, x - r + 8, y - r, 2 * r - 16, 2 * r, c);
+        }
     }
 
     pub fn render(&mut self, time: f64) -> SourceFrame {
@@ -164,7 +403,25 @@ impl Arcade {
             rect(&mut im, x, y, 1 + (i % 3) as i32, 2, [78, 96, 148]);
         }
         let color = COLORS[(wave % 6) as usize];
+        for i in 0..3 {
+            rect(
+                &mut im,
+                32 + i * 26,
+                634,
+                21,
+                6,
+                if i < self.shields as i32 {
+                    COLORS[0]
+                } else {
+                    [45, 55, 80]
+                },
+            );
+        }
         for &(x, y) in &self.enemies {
+            if self.pattern.boss() {
+                self.draw_boss(&mut im, x, y, color);
+                continue;
+            }
             let wing = if (self.tick / 12).is_multiple_of(2) {
                 0
             } else {
@@ -180,7 +437,7 @@ impl Arcade {
         for &(x, y) in &self.shots {
             rect(&mut im, x - 2, y - 9, 4, 19, WHITE)
         }
-        for &(x, y) in &self.bombs {
+        for &((x, y), _) in &self.bombs {
             rect(&mut im, x - 4, y - 7, 8, 15, COLORS[1])
         }
         for &((x, y), at) in &self.sparks {
@@ -272,6 +529,70 @@ impl Arcade {
         }
     }
 }
+// 80 BPM, one bar per chord. Derive phase from the shared clock, so a
+// monitor joining mid-song hears the same notes even after a round reset.
+const BAR_TICKS: u64 = 150;
+const CHORDS: [[u8; 5]; 8] = [
+    // Bass, then four pad voices (MIDI notes).
+    [33, 52, 55, 60, 71], // Am9
+    [29, 53, 57, 60, 64], // Fmaj7
+    [36, 52, 55, 62, 67], // Cadd9
+    [31, 50, 55, 60, 65], // G7sus4
+    [33, 52, 57, 60, 67], // Am7
+    [38, 53, 57, 60, 64], // Dm9
+    [29, 52, 57, 60, 67], // Fmaj9
+    [31, 50, 57, 59, 67], // Gadd9
+];
+
+fn mix_ambient(tick: u64, pcm: &mut [i16]) {
+    use std::f32::consts::TAU;
+    let bar = ((tick / BAR_TICKS) % CHORDS.len() as u64) as usize;
+    let offset = (tick % BAR_TICKS) as usize * AUDIO_FRAMES;
+    let rate = AUDIO_RATE as f32;
+    let seconds = BAR_TICKS as f32 * AUDIO_FRAMES as f32 / rate;
+    // Crossfade the previous pad for one beat, including across the loop.
+    for tail in [false, true] {
+        let index = if tail {
+            (bar + CHORDS.len() - 1) % CHORDS.len()
+        } else {
+            bar
+        };
+        let omega = CHORDS[index].map(|note| TAU * 440. * 2f32.powf((note as f32 - 69.) / 12.));
+        for (i, pair) in pcm.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let time = (offset + i) as f32 / rate;
+            let fade = (4. * time / seconds).min(1.);
+            if tail && fade >= 1. {
+                break;
+            }
+            let gain = if tail { 1. - fade } else { fade };
+            let t = if tail { time + seconds } else { time };
+            let beat = TAU * 4. * t / seconds;
+            let bass = omega[0] * t;
+            let pulse = (bass.sin() + 0.28 * (2. * bass).sin()) * (206. - 54. * beat.cos());
+            let mut stereo = [pulse; 2];
+            for &freq in &omega[1..] {
+                let phase = freq * t;
+                let center = 80. * phase.sin() + 20. * (phase * 2.).sin();
+                stereo[0] += center + 48. * (phase * 0.997).sin();
+                stereo[1] += center + 48. * (phase * 1.003).sin();
+            }
+            // Soft eighth-note plucks with alternating stereo emphasis.
+            let step = 8. * t / seconds;
+            let note = [1, 3, 2, 4, 3, 2, 4, 2][step as usize % 8];
+            let age = step.fract();
+            let pluck = 175.
+                * (age * 18.).min(1.)
+                * (1. - age).powi(3)
+                * (omega[note] * 2. * age * seconds / 8.).sin();
+            stereo[0] += pluck * (0.7 + 0.3 * beat.cos());
+            stereo[1] += pluck * (0.7 - 0.3 * beat.cos());
+            for (out, sample) in pair.iter_mut().zip(stereo) {
+                *out += (sample * gain) as i16;
+            }
+        }
+    }
+}
+
 fn rect(im: &mut RgbImage, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
     for j in y.max(0)..(y + h).min(720) {
         for i in x.max(0)..(x + w).min(1280) {
@@ -342,9 +663,11 @@ mod tests {
         for wave in 0..12 {
             let start = wave * ROUND;
             game.seek(start);
-            assert_eq!(game.enemies.len(), 32);
+            assert_eq!(game.enemies.len(), Pattern::wave(wave).formation().len());
             assert!(!game.dead);
-            assert!(mixer.audio(start + 1).iter().any(|&v| v != 0));
+            let mut bed = vec![0; AUDIO_FRAMES * 2];
+            mix_ambient(start + 1, &mut bed);
+            assert_ne!(mixer.audio(start + 1), bed);
             for t in 1..ROUND {
                 game.seek(start + t);
                 if game.dead || game.enemies.is_empty() {
@@ -358,6 +681,61 @@ mod tests {
         }
         assert!((1..12).contains(&losses));
     }
+    #[test]
+    fn boss_attacks_change_at_half_armor_and_replay_after_seeking() {
+        for (wave, pattern, opening, rage) in [(2, Pattern::Manta, 3, 5), (5, Pattern::Titan, 2, 3)]
+        {
+            let start = wave * ROUND;
+            let mut game = Arcade::default();
+            game.seek(start + 1);
+            assert_eq!(game.pattern, pattern);
+            assert_eq!(game.bombs.len(), opening);
+            let mut second_phase = false;
+            for t in 2..ROUND {
+                let before = game.bombs.iter().filter(|((_, y), _)| *y + 8 < 650).count();
+                game.seek(start + t);
+                if game.armor < ARMOR / 2 && game.volley == Some(start + t) {
+                    assert_eq!(game.bombs.len(), before + rage);
+                    let mut replay = Arcade::default();
+                    replay.seek(start + ROUND);
+                    assert_eq!(game.audio(start + t), replay.audio(start + t));
+                    assert_eq!(game.bombs, replay.bombs);
+                    assert_eq!(game.armor, replay.armor);
+                    second_phase = true;
+                    break;
+                }
+            }
+            assert!(second_phase);
+            game.seek(start + ROUND - 1);
+            assert_eq!(game.armor, 0);
+            assert!(game.enemies.is_empty() && !game.dead);
+        }
+    }
+
+    #[test]
+    fn ambient_is_quiet_stereo_and_continuous_across_rounds_and_loop() {
+        let mut block = [0; AUDIO_FRAMES * 2];
+        let mut last = [0i16; 2];
+        let mut peak = 0;
+        let mut stereo = false;
+        for tick in 0..=BAR_TICKS * CHORDS.len() as u64 {
+            block.fill(0);
+            mix_ambient(tick, &mut block);
+            for &pair in block.as_chunks::<2>().0 {
+                if tick != 0 || peak > 0 {
+                    for (a, b) in pair.into_iter().zip(last) {
+                        assert!(a.abs_diff(b) < 100);
+                    }
+                }
+                stereo |= pair[0] != pair[1];
+                peak = peak.max(pair[0].abs()).max(pair[1].abs());
+                last = pair;
+            }
+        }
+        assert!(stereo && (300..1100).contains(&peak));
+        assert_eq!(Arcade::default().audio(0), block);
+    }
+
     #[test]
     fn arcade_frame() {
         let mut game = Arcade::default();

@@ -111,11 +111,12 @@ pub(crate) fn StudioMixer(
                     {
                         let source=workspace.sources.iter().find(|s|s.id==key.source_id);
                         let track=status.as_ref().into_iter().flat_map(|s|&s.sources).find(|s|s.id==key.source_id).and_then(|s|s.audio_tracks.iter().find(|t|t.track_id==key.track_id));
+                        let arcade=key.track_id==0 && source.is_some_and(|s|matches!(s.kind,acheflow_media_api::visual::SourceKind::Arcade));
                         let sync=running.and_then(|f|f.audio_sync.iter().find(|t|t.key==key)).cloned();
                         let sends=scene.audio.buses.iter().filter(|b|strip.sends.get(&b.id).is_some_and(|gain|*gain>0)).map(|b|b.name.as_str()).collect::<Vec<_>>().join(", ");
                         rsx! {div {key:"{scene.id}-{key.source_id}-{key.track_id}",class:"studio-mixer-channel",role:"group","aria-label":format!("{} · track {}",source.map(|s|s.name.as_str()).unwrap_or("Missing source"),key.track_id),
                             div {class:"studio-mixer-title",strong {title:source.map(|s|s.name.clone()).unwrap_or_default(),"{source.map(|s|s.name.as_str()).unwrap_or(\"Missing source\")}"}
-                                span {class:"badge",{trf("Track {0} · ", &[&key.track_id])},if track.is_some_and(|t|t.active){{tr("Receiving")}}else{{tr("Waiting")}}}
+                                span {class:"badge",{trf("Track {0} · ", &[&key.track_id])},if arcade {{tr("Ready")}}else if track.is_some_and(|t|t.active){{tr("Receiving")}}else{{tr("Waiting")}}}
                             }
                             p {class:"form-help",if sends.is_empty(){{tr("Not routed")}}else{{trf("Sends → {0}", &[&sends])}}}
                             div {class:"studio-fader-bank",
@@ -123,7 +124,7 @@ pub(crate) fn StudioMixer(
                                 if visible {LiveMeters {vertical:true,target:MeterTarget::Source {source_id:key.source_id,track_id:key.track_id},fallback:track.map(|t|t.meter.clone()).unwrap_or_default()}}
                             }
                             if visible {
-                                crate::audio_monitor::MonitorButton {target:crate::audio_monitor::Target::Source {source:key.source_id,track:key.track_id},disabled:track.is_none_or(|track|!track.active)}
+                                crate::audio_monitor::MonitorButton {target:if arcade {crate::audio_monitor::Target::Arcade{source:key.source_id,orientation:Some(orientation)}}else{crate::audio_monitor::Target::Source {source:key.source_id,track:key.track_id}},disabled:!arcade && track.is_none_or(|track|!track.active)}
                             }
                             if let Some(error)=track.and_then(|t|t.error.as_ref()){p {class:"field-error",role:"alert",{tr_text(error)}}}
                             if source.is_some_and(|source| source.kind.is_audio_only()) {
@@ -140,6 +141,8 @@ pub(crate) fn StudioMixer(
                 for bus in &scene.audio.buses {
                 {
                     let levels=running.into_iter().flat_map(|f|&f.audio_buses).find(|b|b.scene_id==scene.id && b.bus_id==bus.id);
+                    let preview=crate::audio_monitor::Target::PreviewBus{orientation,scene:scene.id,bus:bus.id};
+                    let local=running.is_none() && crate::audio_monitor::preview_gain(&workspace,preview).is_some();
                     let destinations=if let Some(format)=running {
                         format.outputs.iter().filter(|o|o.audio_scene==Some(scene.id) && o.audio_bus==Some(bus.id)).map(|o|o.name.as_str()).collect::<Vec<_>>()
                     }else{
@@ -153,7 +156,7 @@ pub(crate) fn StudioMixer(
                             if visible {LiveMeters {vertical:true,target:MeterTarget::Bus {orientation,scene_id:scene.id,bus_id:bus.id},fallback:levels.map(|b|b.meter.clone()).unwrap_or_default()}}
                         }
                         if visible {
-                            crate::audio_monitor::MonitorButton {target:crate::audio_monitor::Target::Bus {orientation,scene:scene.id,bus:bus.id},disabled:levels.is_none()}
+                            crate::audio_monitor::MonitorButton {target:if local {preview}else{crate::audio_monitor::Target::Bus {orientation,scene:scene.id,bus:bus.id}},disabled:!local && levels.is_none()}
                         }
                         div {class:"studio-mixer-master",
                             button {class:if bus.muted{"selected"}else{""},"aria-label":trf("Mute {0} bus", &[&bus.name]),"aria-pressed":bus.muted.to_string(),onclick:{let id=bus.id;let muted=bus.muted;move |_|edit_bus(client,scene.id,id,BusChange::Mute(!muted))},{tr("Mute")}}

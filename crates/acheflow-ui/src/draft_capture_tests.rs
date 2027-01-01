@@ -15,7 +15,9 @@ use dioxus_native::DioxusDocument;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+type PreviewHarness = std::rc::Rc<std::cell::Cell<Option<LiveClient>>>;
 fn app() -> Element {
+    let harness = try_consume_context::<PreviewHarness>();
     let initial = use_context::<Workspace>();
     let project = use_signal(|| initial);
     let access = crate::server_access::AccessState {
@@ -31,12 +33,19 @@ fn app() -> Element {
                     id: "fixture-device".into(),
                     user_id: "fixture-user".into(),
                     name: "Fixture".into(),
-                    permissions: [
-                        Permission::StudioView,
-                        Permission::MediaManage,
-                        Permission::AudioMonitor,
-                    ]
-                    .into(),
+                    permissions: if harness.is_some() {
+                        Permission::WORKSPACE_MANAGEMENT
+                            .into_iter()
+                            .chain(Permission::AUDIO_MONITORING)
+                            .collect()
+                    } else {
+                        [
+                            Permission::StudioView,
+                            Permission::MediaManage,
+                            Permission::AudioMonitor,
+                        ]
+                        .into()
+                    },
                     expires_at_ms: u64::MAX,
                 },
             })
@@ -44,7 +53,10 @@ fn app() -> Element {
         error: use_signal(String::new),
     };
     use_context_provider(|| access);
-    crate::live_client::use_live_client(project);
+    let client = crate::live_client::use_live_client(project);
+    if let Some(h) = &harness {
+        h.set(Some(client));
+    }
     crate::control_client::use_control_client(project);
     let catalog = use_signal(crate::workspaces::Catalog::default);
     crate::audio_monitor::provide(project, catalog);
@@ -55,6 +67,7 @@ fn app() -> Element {
             crate::source_settings::SeparateSourceView {project,source_id}
         } else {
             Studio {project,visible:true}
+            if harness.is_some() {LateStatus {}}
         }
     }
 }
@@ -426,4 +439,175 @@ async fn studio_source_preview_switches_between_camera_and_microphone_and_stops_
     until(&mut doc, |_| tokio::time::Instant::now() >= deadline).await;
     assert_eq!(requests.lock().unwrap().len(), previous);
     server.abort();
+}
+
+fn arcade_mixer() -> Element {
+    let project = use_signal(|| {
+        let mut workspace = Workspace::default();
+        workspace.add_source();
+        workspace.sources[0].kind = acheflow_media_api::visual::SourceKind::Arcade;
+        let scene = workspace.add_scene(Orientation::Horizontal);
+        workspace.add_layer(scene, 1);
+        workspace
+    });
+    crate::live_client::use_live_client(project);
+    let catalog = use_signal(crate::workspaces::Catalog::default);
+    crate::audio_monitor::provide(project, catalog);
+    rsx! {
+        style {{include_str!("dashboard.css")}}
+        crate::studio_mixer::StudioMixer{project,orientation:Orientation::Horizontal,visible:true}
+    }
+}
+
+fn arcade_document() -> DioxusDocument {
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(arcade_mixer),
+        DocumentConfig {
+            font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
+                "../assets/DejaVuSans.woff2"
+            ))),
+            ..Default::default()
+        },
+    );
+    doc.initial_build();
+    doc.inner.borrow_mut().set_viewport(Viewport {
+        window_size: (1400, 1000),
+        ..Default::default()
+    });
+    settle(&mut doc);
+    doc
+}
+
+const ARCADE_LISTEN: &str =
+    ".studio-mixer-channel:not(.studio-mixer-bus) .audio-monitor-control button";
+const PROGRAM_LISTEN: &str = ".studio-mixer-bus .audio-monitor-control button";
+
+#[tokio::test]
+async fn arcade_draft_enables_listen_on_source_and_program() {
+    let doc = arcade_document();
+    for selector in [ARCADE_LISTEN, PROGRAM_LISTEN] {
+        assert!(
+            doc.inner
+                .borrow()
+                .query_selector(&format!("{selector}:not([disabled])"))
+                .unwrap()
+                .is_some(),
+            "{selector}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a real audio output device"]
+async fn arcade_listen_switches_and_stops_on_device() {
+    let mut doc = arcade_document();
+    for selector in [ARCADE_LISTEN, PROGRAM_LISTEN] {
+        click(&mut doc, selector);
+        until(&mut doc, |doc| {
+            doc.inner
+                .borrow()
+                .query_selector(&format!("{selector}[aria-pressed=true]"))
+                .unwrap()
+                .is_some()
+        })
+        .await;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            settle(&mut doc);
+        }
+        assert!(
+            doc.inner
+                .borrow()
+                .query_selector(".audio-monitor-control [role=alert]")
+                .unwrap()
+                .is_none()
+        );
+    }
+    click(&mut doc, PROGRAM_LISTEN);
+    assert!(
+        doc.inner
+            .borrow()
+            .query_selector(".audio-monitor-control button[aria-pressed=true]")
+            .unwrap()
+            .is_none()
+    );
+}
+
+// Render after Studio to inject the second status before Blitz flushes the
+// first set of mutations. The busy flag arms a single immediate stop.
+#[component]
+fn LateStatus() -> Element {
+    let mut client = use_context::<LiveClient>();
+    if client.running() && *client.busy.peek() {
+        client.busy.set(false);
+        client.status.write().as_mut().unwrap().formats.clear();
+    }
+    rsx! {}
+}
+#[tokio::test]
+async fn arcade_program_start_and_stop_in_one_dom_batch() {
+    use acheflow_media_api::{
+        audio::AudioBusStatus,
+        live::{AppliedScene, FormatStatus},
+    };
+    let mut workspace = Workspace::default();
+    workspace.add_source();
+    workspace.sources[0].kind = acheflow_media_api::visual::SourceKind::Arcade;
+    let orientation = Orientation::Horizontal;
+    let scene = workspace.add_scene(orientation);
+    workspace.add_layer(scene, 1);
+    let mut status = LiveStatus {
+        workspace_id: Some(workspace.id.clone()),
+        project_id: Some(workspace.project_id.clone()),
+        ..Default::default()
+    };
+    let harness = PreviewHarness::default();
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new(app)
+            .with_root_context(workspace)
+            .with_root_context(harness.clone()),
+        DocumentConfig::default(),
+    );
+    doc.initial_build();
+    settle(&mut doc);
+    let mut client = harness.get().unwrap();
+    client.status.set(Some(status.clone()));
+    settle(&mut doc);
+    for immediate_stop in [false, true, false] {
+        client.busy.set(immediate_stop);
+        status.formats.push(FormatStatus {
+            orientation,
+            applied_scene: Some(AppliedScene {
+                id: scene,
+                name: "Arcade".into(),
+            }),
+            time_seconds: 0.,
+            renderer: None,
+            error: None,
+            frames: 1,
+            outputs: vec![],
+            preview_profiles: vec![],
+            audio_sync: vec![],
+            render_load: Default::default(),
+            audio_buses: vec![AudioBusStatus {
+                scene_id: scene,
+                bus_id: 1,
+                name: "Program".into(),
+                meter: Default::default(),
+            }],
+        });
+        client.status.set(Some(status.clone()));
+        settle(&mut doc);
+        assert_eq!(
+            doc.inner
+                .borrow()
+                .query_selector(".studio-program")
+                .unwrap()
+                .is_some(),
+            !immediate_stop
+        );
+        status.formats.clear();
+        client.status.set(Some(status.clone()));
+        settle(&mut doc);
+    }
 }

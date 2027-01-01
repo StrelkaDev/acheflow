@@ -122,6 +122,7 @@ pub fn ScenePreview(
     let preview_preferences = try_consume_context::<Signal<crate::workspaces::Catalog>>();
     let visual_epoch_ms = use_hook(visual_now_ms);
     let start = use_hook(Instant::now);
+    let monitor_clock = try_consume_context::<crate::audio_monitor::PreviewClock>();
     let shared: Shared = use_hook(|| {
         Arc::new(Mutex::new(Snapshot {
             visual_epoch_ms,
@@ -272,6 +273,9 @@ pub fn ScenePreview(
             time,
         });
         state.anchor = Instant::now();
+        if let Some(clock) = monitor_clock {
+            clock.anchor(orientation, time, state.anchor);
+        }
         state.revision += 1;
         version.set(state.revision);
     }));

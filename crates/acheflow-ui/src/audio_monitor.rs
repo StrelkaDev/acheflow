@@ -8,12 +8,23 @@ use acheflow_media_api::{
 use dioxus_native::prelude::*;
 use futures_util::StreamExt;
 
+mod arcade;
+pub(crate) use arcade::{PreviewClock, preview_gain};
 mod output;
 pub(crate) use output::Device as OutputDevice;
 pub(crate) use output::OutputSettings;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Target {
+    Arcade {
+        source: u32,
+        orientation: Option<Orientation>,
+    },
+    PreviewBus {
+        orientation: Orientation,
+        scene: u32,
+        bus: u32,
+    },
     Source {
         source: u32,
         track: u8,
@@ -26,8 +37,9 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    fn url(self, workspace: &Workspace) -> Result<String, String> {
+    fn url(self, workspace: &Workspace) -> Result<Option<String>, String> {
         let path = match self {
+            Self::Arcade { .. } | Self::PreviewBus { .. } => return Ok(None),
             Self::Source { source, track } => format!("source/{source}/{track}"),
             Self::Bus {
                 orientation,
@@ -42,6 +54,7 @@ impl Target {
             workspace,
             &format!("/api/live/monitor/{path}?workspace={}", workspace.id),
         )
+        .map(Some)
     }
 }
 
@@ -54,6 +67,7 @@ enum PlaybackState {
 
 #[derive(Clone, Copy)]
 struct Monitor {
+    clock: PreviewClock,
     owner: Signal<Option<(dioxus_core::ScopeId, Target)>>,
     task: Signal<Option<dioxus_core::Task>>,
     state: Signal<Option<PlaybackState>>,
@@ -63,7 +77,9 @@ struct Monitor {
 }
 
 pub(crate) fn provide(project: Signal<Workspace>, catalog: Signal<crate::workspaces::Catalog>) {
+    let clock = use_context_provider(PreviewClock::new);
     let monitor = Monitor {
+        clock,
         owner: use_signal(|| None),
         task: use_signal(|| None),
         state: use_signal(|| None),
@@ -98,7 +114,11 @@ impl Monitor {
         };
         self.state.set(Some(PlaybackState::Connecting));
         let task = spawn(async move {
-            let error = run(self, url, playback).await.err();
+            let error = match url {
+                Some(url) => run(self, url, playback).await,
+                None => arcade::play(self, target, playback).await,
+            }
+            .err();
             self.state.set(error.map(PlaybackState::Error));
         });
         self.task.set(Some(task));
@@ -161,7 +181,11 @@ pub(crate) fn MonitorButton(target: Target, #[props(default)] disabled: bool) ->
         return rsx! {};
     };
     let scope = dioxus_core::current_scope_id();
-    let permitted = allowed();
+    // A native draft can synthesize its own Arcade without server access.
+    // Live inputs, server buses and hosted clients always require the grant.
+    let permitted = allowed()
+        || (matches!(target, Target::Arcade { .. } | Target::PreviewBus { .. })
+            && crate::server_access::local_draft());
     use_drop(move || {
         if monitor
             .owner
