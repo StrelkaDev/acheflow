@@ -72,7 +72,7 @@ async fn live(a: &Access, p: &Principal, s: &Stream, e: &Endpoint) -> bool {
             &e.operation,
             now(),
         )
-        .is_some()
+        .is_some_and(|i| i.compatible(e))
         && active(a, s)
 }
 pub(super) async fn serve(a: &Access, p: &Principal, q: &Subscription) -> Option<Page> {
@@ -97,6 +97,8 @@ fn endpoint(action: &NamedAction) -> Option<Endpoint> {
         None => (format!("scene.{provider}"), route.node_epoch.clone()),
     };
     Some(Endpoint {
+        api: None,
+        release: None,
         host_id: route.server_id.clone(),
         instance_id,
         generation,
@@ -128,6 +130,8 @@ fn executable(p: &Principal, s: &Stream, target: &Endpoint) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(in crate::access) struct Authorization {
     pub actor: Session,
+    #[serde(default)]
+    pub epoch: Option<u64>,
     pub stream: Stream,
     pub target: Endpoint,
     pub correlation_id: String,
@@ -139,6 +143,8 @@ impl Authorization {
     pub(super) fn current(&self, a: &Access) -> bool {
         now() < self.expires_at_ms
             && active(a, &self.stream)
+            && self.epoch.is_some()
+            && a.registry.attest(&self.actor, now()) == self.epoch
             && a.registry
                 .current(&self.actor, now())
                 .is_ok_and(|session| executable(&Principal(session), &self.stream, &self.target))
@@ -159,17 +165,21 @@ impl Authorization {
                 after: self.position - 1,
             }),
         };
-        serve(a, &Principal(self.actor.clone()), &q)
-            .await
-            .is_some_and(|page| {
-                !page.gap
-                    && page.events.first().is_some_and(|e| {
-                        e.id == self.correlation_id && e.expires_at_ms >= self.expires_at_ms
-                    })
-            })
+        let Some(actor) = a.registry.project_peer(&self.actor, now()) else {
+            return false;
+        };
+        serve(a, &Principal(actor), &q).await.is_some_and(|page| {
+            !page.gap
+                && page.events.first().is_some_and(|e| {
+                    e.id == self.correlation_id && e.expires_at_ms >= self.expires_at_ms
+                })
+        })
     }
     pub(super) async fn accepts(&self, a: &Access, send: &WorkspaceCommand) -> bool {
-        let p = Principal(self.actor.clone());
+        let Some(actor) = a.registry.project_peer(&self.actor, now()) else {
+            return false;
+        };
+        let p = Principal(actor);
         self.actor.device.expires_at_ms > now()
             && self.expires_at_ms > now()
             && send.route().is_some_and(|r| {
@@ -334,10 +344,12 @@ pub(super) async fn evaluate(
             return Err(denied());
         }
         let p = authorize()?;
+        let epoch = Some(a.registry.attest(&p.0, now()).ok_or_else(denied)?);
         if !page.gap {
             for event in &page.events {
                 let auth = |target| Authorization {
                     actor: p.0.clone(),
+                    epoch,
                     stream: s.clone(),
                     target,
                     correlation_id: event.id.clone(),

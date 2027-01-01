@@ -75,28 +75,32 @@ impl ControlHost {
     ) -> Result<ControlSnapshot, String> {
         let host = self.clone();
         let action = request.action.clone();
-        self.execute_detached_if_needed(request, move || host.permits_entry(&action, None))
+        self.execute_detached_if_needed(request, None, move || host.permits_entry(&action, None))
             .await
     }
     pub(super) async fn execute_detached_if_needed(
         self: &Arc<Self>,
         request: ControlRequest,
+        actor: Option<acheflow_media_api::access::Session>,
         is_live: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<ControlSnapshot, String> {
         if matches!(&request.action, ControlAction::SetExtension { .. }) {
             // Finish the transition and record its result if the caller disconnects
             // while the previous guest is draining after the settings were saved.
             let host = self.clone();
-            return tokio::spawn(async move { host.execute_while(request, is_live).await })
-                .await
-                .map_err(|_| "unavailable: extension configuration task stopped")?;
+            return tokio::spawn(async move {
+                host.execute_while(request, actor.as_ref(), is_live).await
+            })
+            .await
+            .map_err(|_| "unavailable: extension configuration task stopped")?;
         }
-        self.execute_while(request, is_live).await
+        self.execute_while(request, actor.as_ref(), is_live).await
     }
     /// Native receipts must still be live after waiting for command/guest locks.
     pub(crate) async fn execute_while(
         self: &Arc<Self>,
         request: ControlRequest,
+        actor: Option<&acheflow_media_api::access::Session>,
         is_live: impl Fn() -> bool + Send + Sync,
     ) -> Result<ControlSnapshot, String> {
         let _command = self.command_lock.lock().await;
@@ -150,7 +154,7 @@ impl ControlHost {
             }
             _ => None,
         };
-        let result = self.apply(&request, &is_live).await;
+        let result = self.apply(&request, actor, &is_live).await;
         self.complete(&request, &result);
         if let Some((event_id, interaction_id)) = interaction {
             self.record_project_event(
@@ -364,6 +368,7 @@ impl ControlHost {
     async fn apply(
         self: &Arc<Self>,
         request: &ControlRequest,
+        actor: Option<&acheflow_media_api::access::Session>,
         is_live: &(impl Fn() -> bool + Send + Sync),
     ) -> Result<(), String> {
         match &request.action {
@@ -431,7 +436,7 @@ impl ControlHost {
                         "conflict: state changed before the command was applied",
                     )
                     .await?;
-                crate::integration_host::command(self, request)?;
+                crate::integration_host::command(self, request, actor)?;
             }
             ControlAction::SetCommand { command } => self
                 .services

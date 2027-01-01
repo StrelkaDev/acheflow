@@ -6,12 +6,16 @@ use acheflow_media_api::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-pub(super) const PREFIX: &[u8] = b"acheflow-anchor-chat-v1\0";
+pub(super) const PREFIX: &[u8] = b"acheflow-anchor-chat-v2\0";
 const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Request {
+    Confirm {
+        request_id: String,
+        version: u32,
+    },
     Media {
         project_id: acheflow_media_api::server_workspace::ProjectId,
         change: Option<workspace_quorum::media::Record>,
@@ -45,14 +49,23 @@ pub(in crate::access) enum Request {
     Verify {
         project_id: acheflow_media_api::server_workspace::ProjectId,
         revision: u64,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        interaction: bool,
+        id: String,
+        send: Box<acheflow_media_api::remote_chat::WorkspaceCommand>,
+    },
+    Subject {
+        send: Box<acheflow_media_api::remote_chat::WorkspaceCommand>,
     },
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::access) enum Response {
+    Source {
+        server: String,
+    },
+    Subject {
+        actor: Box<acheflow_media_api::access::Session>,
+    },
     Media {
         record: workspace_quorum::media::Record,
     },
@@ -90,7 +103,20 @@ enum Message {
     Response { id: String, reply: Response },
 }
 
+impl Request {
+    fn session(&mut self) -> Option<&mut acheflow_media_api::access::Session> {
+        match self {
+            Self::Subscribe { actor, .. }
+            | Self::Jobs { actor, .. }
+            | Self::Discover { actor }
+            | Self::Catalog { actor, .. } => Some(actor),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct PendingReply {
+    subject: Option<(acheflow_media_api::access::Session, u64)>,
     network: String,
     workspace: String,
     peer: String,
@@ -138,7 +164,7 @@ pub(in crate::access) async fn call(
     access: &Access,
     workspace: &str,
     peer: &str,
-    request: Request,
+    mut request: Request,
 ) -> Result<Response, Error> {
     let transport = &access.anchor_transport;
     let trust = transport.trust(access)?;
@@ -149,6 +175,14 @@ pub(in crate::access) async fn call(
     if peer == local.claims.server_id {
         return Ok(apply(access, &trust, workspace, peer, request).await);
     }
+    let subject = if let Some(s) = request.session() {
+        let Some(epoch) = access.registry.attest(s, now()) else {
+            return Ok(Response::Rejected { status: 403 });
+        };
+        Some((s.clone(), epoch))
+    } else {
+        None
+    };
     let recipient = member(&trust, peer, workspace)?;
     let id = registry::random(16)?;
     let packet = transport.identity.seal(
@@ -169,6 +203,7 @@ pub(in crate::access) async fn call(
         pending.insert(
             id,
             PendingReply {
+                subject,
                 network: packet.header.network_id.clone(),
                 workspace: workspace.into(),
                 peer: peer.into(),
@@ -185,16 +220,80 @@ pub(in crate::access) async fn call(
 }
 
 pub(super) async fn receive(
-    access: &Access,
+    access: &Arc<Access>,
     trust: &Trust,
     local: &MemberProof,
     header: &PacketHeader,
     payload: &[u8],
 ) -> Result<(), Error> {
     match serde_json::from_slice(payload).map_err(|_| invalid())? {
-        Message::Request { id, request } => {
+        Message::Request { id, mut request } => {
             if !valid_packet_id(&id) {
                 return Err(invalid());
+            }
+            // The inbox must remain available to receive the answer to
+            // this challenge. Bound concurrent checks independently of polling.
+            let catalog = matches!(request, Request::Catalog { .. });
+            if let Some(session) = request.session() {
+                if session.server_id != header.sender_id {
+                    return Err(invalid());
+                }
+                let permit = access
+                    .anchor_transport
+                    .checks
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| unavailable())?;
+                let access = access.clone();
+                let workspace = header.workspace_id.clone();
+                let peer = header.sender_id.clone();
+                let network = header.network_id.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let verified = matches!(
+                        call(
+                            &access,
+                            &workspace,
+                            &peer,
+                            Request::Confirm {
+                                request_id: id.clone(),
+                                version: 1
+                            }
+                        )
+                        .await,
+                        Ok(Response::Verified { current: true })
+                    );
+                    let Ok(trust) = access.anchor_transport.trust(&access) else {
+                        return;
+                    };
+                    if trust.roster.network_id() != network {
+                        return;
+                    }
+                    let Ok(local) = probes::active_proof(&access, &trust) else {
+                        return;
+                    };
+                    let Ok(recipient) = member(&trust, &peer, &workspace) else {
+                        return;
+                    };
+                    let reply = if verified
+                        && let Some(s) = request.session()
+                        && let Some(projection) = access.registry.project_link(s, now(), !catalog)
+                    {
+                        *s = projection;
+                        apply(&access, &trust, &workspace, &peer, request).await
+                    } else {
+                        Response::Rejected { status: 403 }
+                    };
+                    if let Ok(bytes) = encode(Message::Response { id, reply })
+                        && let Ok(packet) = access
+                            .anchor_transport
+                            .identity
+                            .seal(local, recipient, &bytes)
+                    {
+                        let _ = deliver(&access, &trust.roster, &packet).await;
+                    }
+                });
+                return Ok(());
             }
             let recipient = member(trust, &header.sender_id, &header.workspace_id)?;
             let reply = apply(
@@ -247,6 +346,33 @@ async fn apply(
         return Response::Unavailable;
     }
     match request {
+        Request::Confirm {
+            request_id,
+            version: 1,
+        } => {
+            // A challenge consumes the outstanding request once. A queued
+            // packet cannot authorize anything after timeout or process loss.
+            let subject = access
+                .anchor_transport
+                .chat_reply
+                .lock()
+                .ok()
+                .and_then(|mut replies| {
+                    let slot = replies.get_mut(&request_id)?;
+                    if slot.channel.is_closed()
+                        || slot.peer != actor
+                        || slot.workspace != workspace
+                        || slot.network != trust.roster.network_id()
+                    {
+                        return None;
+                    }
+                    slot.subject.take()
+                });
+            Response::Verified {
+                current: subject
+                    .is_some_and(|(s, epoch)| access.registry.attest(&s, now()) == Some(epoch)),
+            }
+        }
         Request::Media { project_id, change } => {
             match workspace_quorum::media::serve(access, workspace, actor, project_id, change).await
             {
@@ -313,10 +439,20 @@ async fn apply(
             actor: session,
             operation,
         } => {
-            if session.server_id != actor
+            use acheflow_media_api::server_workspace::CatalogOperation::*;
+            let project = session.project_id.clone();
+            let matches = match &operation {
+                List => true,
+                Publish { project_id, .. } | Open { project_id } => *project_id == project,
+                Save {
+                    project: export, ..
+                } => export.project_id == project,
+            };
+            if !matches
+                || session.server_id != actor
                 || session.user.id != session.device.user_id
                 || session.device.expires_at_ms <= now()
-                || !Principal(*session).workspace_management()
+                || !Principal((*session).clone()).workspace_management()
             {
                 return Response::Rejected { status: 403 };
             }
@@ -324,9 +460,19 @@ async fn apply(
                 return Response::Unavailable;
             }
             match workspace_quorum::catalog(access, workspace, operation).await {
-                Ok(catalog) => Response::Catalog {
-                    catalog: Box::new(catalog),
-                },
+                Ok(mut catalog) => {
+                    catalog.entries.retain(|entry| {
+                        let mut subject = (*session).clone();
+                        subject.project_id = entry.project_id.clone();
+                        access
+                            .registry
+                            .project_link(&subject, now(), false)
+                            .is_some_and(|s| Principal(s).workspace_management())
+                    });
+                    Response::Catalog {
+                        catalog: Box::new(catalog),
+                    }
+                }
                 Err(Error(status, _)) => Response::Rejected { status },
             }
         }
@@ -370,18 +516,23 @@ async fn apply(
         Request::Verify {
             project_id,
             revision,
-            interaction,
-        } => Response::Verified {
-            current: super::super::remote_chat::current_assignment(
-                access,
-                workspace,
-                &project_id,
-                actor,
-                revision,
-                interaction,
-            )
-            .await,
-        },
+            id,
+            send,
+        } => remote_chat::current_assignment(
+            access,
+            workspace,
+            &project_id,
+            actor,
+            revision,
+            &id,
+            &send,
+        )
+        .await
+        .map_or(Response::Unavailable, |server| Response::Source { server }),
+        Request::Subject { send } => remote_chat::subject(access, workspace, actor, &send)
+            .map_or(Response::Unavailable, |s| Response::Subject {
+                actor: Box::new(s),
+            }),
         _ => Response::Unavailable,
     }
 }

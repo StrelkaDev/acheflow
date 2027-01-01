@@ -868,13 +868,14 @@ pub async fn command(
     Json(request): Json<ControlRequest>,
 ) -> Result<Json<ControlSnapshot>, (StatusCode, Json<Value>)> {
     let action = request.action.clone();
+    let actor = grant.current().map(|p| p.0);
     let check = host.clone();
     let authorized = move || {
         grant.current().is_some_and(|actor| {
             actor.command(&action) && check.permits_entry(&action, Some(&actor.0))
         })
     };
-    host.execute_detached_if_needed(request, authorized.clone()).await.map(Json).map_err(|message|{
+    host.execute_detached_if_needed(request,actor, authorized.clone()).await.map(Json).map_err(|message|{
         let status=if !authorized() {StatusCode::FORBIDDEN} else if message.starts_with("conflict") {StatusCode::CONFLICT}else {StatusCode::BAD_REQUEST};
         (status,Json(json!({"error":{"code":message.split(':').next().unwrap_or("invalid_argument"),"message":message}})))
     })

@@ -25,6 +25,7 @@ use std::{
 use tokio::time::Instant;
 
 pub(super) mod broker;
+mod confirmation;
 mod store;
 pub(super) const PATH: &str = "/api/server-membership/chat-exchange";
 const BATCH: usize = 6;
@@ -40,6 +41,7 @@ const TICK: Duration = Duration::from_secs(1);
 
 pub(super) struct Network {
     broker: Mutex<broker::Broker>,
+    checks: Mutex<confirmation::Checks>,
     // Keep an older quorum read from reaching the broker after a newer exchange.
     dispatch: tokio::sync::Mutex<()>,
     node: Mutex<Node>,
@@ -51,6 +53,7 @@ impl Network {
     pub fn new(path: PathBuf) -> Self {
         Self {
             broker: Default::default(),
+            checks: Default::default(),
             dispatch: Default::default(),
             node: Default::default(),
             epoch: acheflow_media_api::workspace::new_token(),
@@ -66,6 +69,7 @@ struct Node {
     directory: Option<(Instant, Vec<ChatSender>)>,
     interaction_directory: Vec<InteractionExecutor>,
     history: VecDeque<OriginEntry>,
+    challenges: Vec<acheflow_media_api::remote_chat::Challenge>,
     next_outgoing: usize,
     next_lookup: usize,
     next_candidate: usize,
@@ -84,6 +88,8 @@ struct Awaiting {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct OriginEntry {
+    #[serde(default)]
+    subject: Option<(acheflow_media_api::access::Session, u64)>,
     #[serde(default)]
     authorization: Option<routing::Authorization>,
     send: WorkspaceCommand,
@@ -178,19 +184,32 @@ fn legacy_exchange(
         })
         .ok_or(Error(409, "Project is not active on the coordinator."))?;
     let rules = access.shared_workspace_rules(workspace);
-    access.remote_chat.broker.lock().unwrap().exchange_durable(
+    let mut request = request;
+    let replies = std::mem::take(&mut request.confirmations);
+    let mut broker = access.remote_chat.broker.lock().unwrap();
+    let policy = broker::DispatchPolicy {
+        rules: &rules,
+        assigned_server: None,
+        interaction_server: None,
+        assignment_revision: None,
+    };
+    let mut page = broker.exchange_durable(
         &access.remote_chat.store,
         &actor,
         &roster,
         request,
-        broker::DispatchPolicy {
-            rules: &rules,
-            assigned_server: None,
-            interaction_server: None,
-            assignment_revision: None,
-        },
+        policy,
         now(),
-    )
+    )?;
+    drop(active);
+    access.remote_chat.checks.lock().unwrap().exchange(
+        access,
+        |work| broker.issuer(work, &roster, policy),
+        &actor,
+        replies,
+        &mut page,
+    );
+    Ok(page)
 }
 
 pub(super) async fn anchored_exchange(
@@ -245,27 +264,61 @@ fn active(access: &Access, workspace: &str, project: &ProjectId) -> bool {
         .is_some_and(|w| w.id == workspace && w.project_id == *project)
 }
 
+fn permits(actor: &acheflow_media_api::access::Session, send: &WorkspaceCommand) -> bool {
+    let p = Principal(actor.clone());
+    match send {
+        WorkspaceCommand::Chat(_) => p.allows(P::ServerChatSend),
+        WorkspaceCommand::Interaction(_) => p.all(&[P::InteractiveManage, P::ScenesManage]),
+    }
+}
+
+pub(super) fn subject(
+    a: &Access,
+    w: &str,
+    worker: &str,
+    send: &WorkspaceCommand,
+) -> Option<acheflow_media_api::access::Session> {
+    if send.route()?.server_id != worker {
+        return None;
+    }
+    let node = a.remote_chat.node.lock().ok()?;
+    if node.workspace != w || !active(a, w, &node.project_id) {
+        return None;
+    }
+    let entry = node
+        .history
+        .iter()
+        .find(|e| e.outcome.is_none() && e.expires_at_ms > now() && &e.send == send)?;
+    let (actor, epoch) = entry.subject.as_ref()?;
+    (a.registry.attest(actor, now()) == Some(*epoch) && permits(actor, send)).then(|| actor.clone())
+}
+
 pub(super) async fn current_assignment(
     access: &Access,
     workspace: &str,
     project: &ProjectId,
     worker: &str,
     revision: u64,
-    interaction: bool,
-) -> bool {
-    workspace_quorum::chat_dispatch(access, workspace)
+    id: &str,
+    send: &WorkspaceCommand,
+) -> Option<String> {
+    let d = workspace_quorum::chat_dispatch(access, workspace)
         .await
-        .is_ok_and(|assignment| {
-            assignment.project_id == *project
-                && assignment.revision == revision
-                && (if interaction {
-                    assignment.interaction_server
-                } else {
-                    assignment.assigned_server
-                })
-                .as_deref()
-                .is_none_or(|server| server == worker)
-        })
+        .ok()?;
+    let assigned = if matches!(send, WorkspaceCommand::Interaction(_)) {
+        d.interaction_server
+    } else {
+        d.assigned_server
+    };
+    if d.project_id != *project
+        || d.revision != revision
+        || assigned.is_some_and(|s| s != worker)
+        || send.route()?.server_id != worker
+        || send.route()?.coordinator_id != access.server_id()
+    {
+        return None;
+    }
+    d.ledger.source(id, send, now())
 }
 
 fn valid_target(target: &str) -> bool {
@@ -290,7 +343,8 @@ fn validate_exchange(actor: &str, request: &Exchange, replicated: bool) -> Resul
             && sender.generation > 0
             && valid_id(&sender.connection_id, 128)
     };
-    if !valid_id(&request.node_epoch, 64)
+    if request.confirmations.len() > if replicated { 0 } else { BATCH }
+        || !valid_id(&request.node_epoch, 64)
         || request.senders.len() > MAX_SENDERS
         || request.interaction_executors.len()
             > if replicated {
@@ -438,15 +492,17 @@ pub(super) fn directory(access: &Access, workspace: &str, project: &ProjectId) -
 
 pub(super) fn queue(
     access: &Access,
+    actor: Option<&acheflow_media_api::access::Session>,
     workspace: &str,
     project_id: &ProjectId,
     send: SendRequest,
 ) -> Result<bool, String> {
-    queue_command(access, workspace, project_id, send.into())
+    queue_command(access, actor, workspace, project_id, send.into())
 }
 
 pub(super) fn queue_interaction(
     access: &Access,
+    actor: Option<&acheflow_media_api::access::Session>,
     workspace: &str,
     project_id: &ProjectId,
     command: InteractionRequest,
@@ -458,6 +514,7 @@ pub(super) fn queue_interaction(
     }
     queue_command(
         access,
+        actor,
         workspace,
         project_id,
         WorkspaceCommand::Interaction(command),
@@ -548,7 +605,7 @@ pub(super) fn route(
         sender: sender.sender,
         text,
     };
-    enqueue(a, w, project, send.into(), Some(auth.clone()))
+    enqueue(a, w, project, send.into(), Some(auth.clone()), None)
         .map_err(|_| Error(409, "Cannot queue action."))?;
     Ok(None)
 }
@@ -573,6 +630,7 @@ pub(super) fn route_interaction(
         project,
         WorkspaceCommand::Interaction(request),
         Some(auth.clone()),
+        None,
     )
     .map_err(|_| Error(409, "Cannot queue interaction."))?;
     Ok(None)
@@ -617,6 +675,7 @@ pub(super) async fn verify_route(
 
 fn queue_command(
     access: &Access,
+    actor: Option<&acheflow_media_api::access::Session>,
     workspace: &str,
     project: &ProjectId,
     send: WorkspaceCommand,
@@ -624,7 +683,7 @@ fn queue_command(
     if routed(send.request_id()) {
         return Err("invalid_argument: reserved delivery id".into());
     }
-    enqueue(access, workspace, project, send, None)
+    enqueue(access, workspace, project, send, None, actor)
 }
 fn enqueue(
     access: &Access,
@@ -632,6 +691,7 @@ fn enqueue(
     project: &ProjectId,
     send: WorkspaceCommand,
     authorization: Option<routing::Authorization>,
+    actor: Option<&acheflow_media_api::access::Session>,
 ) -> Result<bool, String> {
     if !active(access, workspace, project) {
         return Err("conflict: inactive project".into());
@@ -691,7 +751,20 @@ fn enqueue(
             .ok_or("unavailable: remote chat queue is full")?;
         next.remove(oldest);
     }
+    let subject = if authorization.is_none() {
+        let s = actor
+            .filter(|s| s.project_id == *project && permits(s, &send))
+            .ok_or("forbidden: missing project subject")?;
+        let epoch = access
+            .registry
+            .attest(s, now())
+            .ok_or("forbidden: expired authority")?;
+        Some((s.clone(), epoch))
+    } else {
+        None
+    };
     next.push_back(OriginEntry {
+        subject,
         authorization,
         send,
         expires_at_ms: now().saturating_add(broker::COMMAND_MS + 5_000),
@@ -878,7 +951,13 @@ pub(super) async fn refresh(access: &Access) {
         } else {
             Vec::new()
         };
+        let confirmations = if anchored {
+            vec![]
+        } else {
+            confirmation::answer(access, &mut node)
+        };
         let request = Exchange {
+            confirmations,
             version: VERSION,
             workspace_id: workspace.clone(),
             project_id: project_id.clone(),
@@ -949,6 +1028,7 @@ pub(super) async fn refresh(access: &Access) {
         }
         if let Some(page) = &mut page {
             let received = if anchored { Instant::now() } else { started };
+            node.challenges = std::mem::take(&mut page.challenges);
             node.directory = Some((received + FRESH, std::mem::take(&mut page.senders)));
             node.interaction_directory = std::mem::take(&mut page.interaction_executors);
             if !reports.is_empty() {
@@ -1219,7 +1299,8 @@ async fn accept(
     let Some(route) = send.route() else {
         return;
     };
-    let interaction = matches!(&send, WorkspaceCommand::Interaction(_));
+    let mut subject = None;
+    let mut routed_actor = None;
     let mut deadline = assigned.expires_at_ms;
     let verified = match (leader, assigned.assignment_revision) {
         (Some(leader), Some(revision))
@@ -1242,43 +1323,77 @@ async fn accept(
                 .await
                 {
                     deadline = deadline.min(authorization.expires_at_ms);
+                    routed_actor = Some(authorization.actor.clone());
                     authorization.stream.workspace_id == workspace
                         && authorization.stream.project_id.as_ref() == Some(&assigned.project_id)
                         && authorization.accepts(access, &send).await
                 } else {
                     false
                 }
-            } else {
-                matches!(
-                    chat::call(
-                        access,
-                        workspace,
-                        leader,
-                        AnchorRequest::Verify {
-                            project_id: assigned.project_id.clone(),
-                            revision,
-                            interaction
-                        }
-                    )
-                    .await,
-                    Ok(AnchorResponse::Verified { current: true }),
+            } else if let Ok(AnchorResponse::Source { server }) = chat::call(
+                access,
+                workspace,
+                leader,
+                AnchorRequest::Verify {
+                    project_id: assigned.project_id.clone(),
+                    revision,
+                    id: assigned.id.clone(),
+                    send: Box::new(send.clone()),
+                },
+            )
+            .await
+                && let Ok(AnchorResponse::Subject { actor }) = chat::call(
+                    access,
+                    workspace,
+                    &server,
+                    AnchorRequest::Subject {
+                        send: Box::new(send.clone()),
+                    },
                 )
+                .await
+                && actor.server_id == server
+                && broker::work_id(&server, send.request_id()) == assigned.id
+                && actor.project_id == assigned.project_id
+            {
+                subject = Some(actor);
+                true
+            } else {
+                false
             }
         }
         _ => false,
     };
+    // Never queue an authorization behind an unrelated long-running
+    // mutation. A contended executor cannot use a decision made before it.
     let host = &access.host;
-    let _operation = access.membership_link.operation.lock().await;
-    let _command = host.command_lock.lock().await;
-    let _control = host.runtime.control.lock().await;
+    let _operation = access.membership_link.operation.try_lock();
+    let _command = host.command_lock.try_lock();
+    let _control = host.runtime.control.try_lock();
     let now = now();
     if !active(access, workspace, &assigned.project_id) {
         return;
     }
     let current_link = if access.registry.workspace_group(workspace).is_some() {
         verified
+            && (routed_actor
+                .as_ref()
+                .and_then(|s| access.registry.project_peer(s, now))
+                .is_some_and(|p| permits(&p, &send))
+                || subject
+                    .as_ref()
+                    .and_then(|s| access.registry.project_peer(s, now))
+                    .is_some_and(|s| permits(&s, &send)))
     } else {
         !routed(send.request_id())
+            && assigned.subject.as_ref().is_some_and(|s| {
+                s.server_id != access.server_id()
+                    && broker::work_id(&s.server_id, send.request_id()) == assigned.id
+                    && s.project_id == assigned.project_id
+                    && access
+                        .registry
+                        .project_peer(s, now)
+                        .is_some_and(|p| permits(&p, &send))
+            })
             && assigned.assignment_revision.is_none()
             && leader.is_none()
             && legacy_coordinator(access).as_deref() == Some(route.coordinator_id.as_str())
@@ -1295,7 +1410,14 @@ async fn accept(
                 _ => false,
             }
     };
-    let result = if current_link
+    let result = if _operation.is_ok()
+        && _command.is_ok()
+        && _control.is_ok()
+        && current_link
+        && host
+            .runtime
+            .services
+            .ready(acheflow_media_api::server::MODERATION)
         && host.owns(workspace)
         && now < deadline
         && route.server_id == access.server_id()

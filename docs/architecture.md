@@ -257,7 +257,11 @@ different accounts or servers. Each pairing has its own DeviceId.
 
 Linked servers retain the originating keys on replicas. Resolve accounts
 through an explicit verified link between qualified User keys (DIST-01).
-Matching names or local IDs confer no relationship. A replica references
+[Account links](server-access.md#link-accounts-for-a-shared-project) are
+directional and scoped to one project. The authenticated originating server
+resolves the user and registration. The receiving server intersects the
+result with the linked member’s permissions. Matching names or local IDs
+confer no relationship. A replica references
 the original project and its memberships. An independent copy gets new keys.
 
 ### Creation and access

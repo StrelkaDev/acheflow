@@ -73,6 +73,17 @@ impl Registry {
         let mut next = inner.disk.clone();
         let result = edit(&mut next, &actor)?;
         next.validate_projects()?;
+        next.advance_epochs(&inner.disk)?;
+        next.links.retain(|link| {
+            link.local_user.as_ref().is_some_and(|user| {
+                next.users.get(user).is_some_and(|u| {
+                    u.projects.contains_key(&link.project_id)
+                        || (user == &next.owner_user
+                            && !next.projects.contains_key(&link.project_id)
+                            && !next.deleted_projects.contains(&link.project_id))
+                })
+            })
+        });
         next.audit_changes(&inner.disk, &actor, now);
         persist(&self.path, &next)?;
         let previous = std::mem::replace(&mut inner.disk, next);

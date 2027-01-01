@@ -48,6 +48,46 @@ not supply one. Browser clients need the studio to allow their origin.
 Only actions permitted by both sessions and the platform are available.
 **Return to workspace moderation** leaves this view.
 
+## Link accounts for a shared project
+
+Upgrade the participating servers together. Anchored project requests and
+program frames use revision 2 of their respective transports. Configure a
+directional account link on every potential receiving host, including each
+candidate leader. The owner can do this through the authenticated access API.
+Verify the originating server and user IDs with that administrator using
+`GET /api/access/session` on the originating account. Check the project ID on
+both sides. Choose a local project member in `GET /api/access/users` whose
+permissions set the receiving limit. Use a dedicated account with the minimum
+rights required. Never exchange device tokens.
+
+Send `POST /api/access/links` on the receiver with the usual authenticated
+request headers and a JSON body like this one.
+
+```json
+{
+  "server_id": "<origin-server-id>",
+  "user_id": "<origin-user-id>",
+  "project_id": "<shared-project-id>",
+  "local_user": "<receiving-user-id>"
+}
+```
+
+Review links with `GET /api/access/links`. To withdraw a link, submit the
+same keys with `local_user` set to JSON `null`. Repeat for each project.
+Matching names, shared server membership and discovery grant no account
+access. A link cannot log in locally or authorize a personal device.
+
+Anchored discovery, subscriptions, job listings and catalog requests use
+a live return trip to the originating registry. It resolves membership,
+roles, denials and device restrictions for the request. The receiver applies
+its own member's current limits. Role definitions remain local. Missing
+confirmation blocks the request. Refresh after reconnection. Program frames
+also require a matching project link and a current requesting session at
+delivery. A queued chat or interaction command needs its original authority
+and the current executor assignment. Changes to the originating user's
+policy invalidate older pending commands even if access is later restored.
+Standalone projects continue to use local access rules.
+
 ## Edit a shared project
 
 With workspace voters configured, open **Network → Synchronization → Shared
@@ -480,7 +520,13 @@ announcements. The network roster continues to synchronize across groups.
 Project chat, events and remote chat execution currently use the group with the
 coordinator's active workspace. A remote chat receiver checks the workspace on
 each assigned command before execution. Remote chat commands require protocol
-version 2 on both servers.
+version 4 on both servers. Without voters, the coordinator holds the
+handoff while it challenges the originating server through its outbound
+polls. The answer must match the pending request and current device policy.
+A coordinator issuing its own command checks its local registry directly.
+The executor checks the [account link](#link-accounts-for-a-shared-project)
+and current channel authorization before dispatch. A missing confirmation
+can leave an unknown outcome. Check the original receipt before retrying.
 
 Under **Active workspace groups**, select **Configure workspace voters** on
 the coordinator or sign in to it from a member with **Manage device access**.

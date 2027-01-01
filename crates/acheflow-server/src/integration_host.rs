@@ -67,7 +67,11 @@ fn dispatch(
         .map_err(|_| "unavailable: extension command receiver is closed".to_owned())?;
     Ok(())
 }
-pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), String> {
+pub fn command(
+    host: &ControlHost,
+    request: &ControlRequest,
+    actor: Option<&acheflow_media_api::access::Session>,
+) -> Result<(), String> {
     match &request.action {
         ControlAction::SendChatAs {
             target,
@@ -81,6 +85,7 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                 .access()
                 .ok_or("unavailable: remote chat is unavailable")?;
             let queued = access.queue_remote_chat(
+                actor,
                 &request.workspace_id,
                 &request.project_id,
                 acheflow_media_api::remote_chat::SendRequest {
@@ -296,6 +301,7 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                     return Err("conflict: choose an interaction executor".into());
                 }
                 access.queue_remote_interaction(
+                    actor,
                     &request.workspace_id,
                     &request.project_id,
                     acheflow_media_api::remote_chat::InteractionRequest {
@@ -313,6 +319,7 @@ pub fn command(host: &ControlHost, request: &ControlRequest) -> Result<(), Strin
                 .access()
                 .ok_or("unavailable: workspace interaction routing is unavailable")?;
             access.queue_remote_interaction(
+                actor,
                 &request.workspace_id,
                 &request.project_id,
                 acheflow_media_api::remote_chat::InteractionRequest {

@@ -44,6 +44,7 @@ pub(super) struct Transport {
     received_probes: Mutex<VecDeque<PacketHeader>>,
     journal_cursor: std::sync::atomic::AtomicUsize,
     frames: Mutex<BTreeMap<String, media::Pending>>,
+    checks: Arc<tokio::sync::Semaphore>,
     chat_reply: Mutex<BTreeMap<String, chat::PendingReply>>,
 }
 
@@ -94,6 +95,7 @@ impl Transport {
             received_probes: Mutex::default(),
             journal_cursor: Default::default(),
             frames: Mutex::default(),
+            checks: Arc::new(tokio::sync::Semaphore::new(16)),
             chat_reply: Mutex::default(),
         })
     }

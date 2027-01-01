@@ -3,11 +3,13 @@ use crate::control::{ChatSender, ChatSenderRef, RemoteChatRoute};
 use acheflow_extension_api::client_execution::Connection;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exchange {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmations: Vec<Confirmation>,
     pub version: u16,
     pub workspace_id: String,
     pub project_id: crate::server_workspace::ProjectId,
@@ -101,6 +103,8 @@ impl From<SendRequest> for WorkspaceCommand {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExchangePage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub challenges: Vec<Challenge>,
     pub workspace_id: String,
     pub project_id: crate::server_workspace::ProjectId,
     pub senders: Vec<ChatSender>,
@@ -113,6 +117,8 @@ pub struct ExchangePage {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssignedSend {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Box<crate::access::Session>>,
     pub workspace_id: String,
     pub project_id: crate::server_workspace::ProjectId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,4 +153,18 @@ pub struct Report {
 pub struct SendResult {
     pub request_id: String,
     pub outcome: SendOutcome,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Challenge {
+    pub nonce: String,
+    pub request_id: String,
+    pub fingerprint: [u8; 32],
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confirmation {
+    pub nonce: String,
+    pub actor: crate::access::Session,
 }

@@ -207,6 +207,7 @@ impl Access {
             .route("/api/access/profile", put(profile))
             .route("/api/access/devices", get(devices))
             .route("/api/access/devices/{id}", delete(revoke).put(set_limits))
+            .route("/api/access/links", get(list_links).post(change_link))
             .route("/api/access/roles", post(change_role))
             .route("/api/access/users", get(directory).post(create_user))
             .route(
@@ -385,20 +386,23 @@ impl Access {
 
     pub(crate) fn queue_remote_chat(
         &self,
+        actor: Option<&acheflow_media_api::access::Session>,
         workspace: &str,
         project_id: &acheflow_media_api::server_workspace::ProjectId,
         send: acheflow_media_api::remote_chat::SendRequest,
     ) -> Result<bool, String> {
-        remote_chat::queue(self, workspace, project_id, send)
+        remote_chat::queue(self, actor, workspace, project_id, send)
     }
 
     pub(crate) fn queue_remote_interaction(
         &self,
+        actor: Option<&acheflow_media_api::access::Session>,
         workspace: &str,
         project_id: &acheflow_media_api::server_workspace::ProjectId,
         request: acheflow_media_api::remote_chat::InteractionRequest,
     ) -> Result<bool, String> {
-        let queued = remote_chat::queue_interaction(self, workspace, project_id, request.clone())?;
+        let queued =
+            remote_chat::queue_interaction(self, actor, workspace, project_id, request.clone())?;
         if queued {
             remote_chat::record_interaction_request(self, workspace, project_id, &request);
         }
@@ -755,6 +759,7 @@ async fn authorize(
         (_, path)
             if path.starts_with("/api/access/users/")
                 || path == "/api/access/users"
+                || path == "/api/access/links"
                 || path == "/api/access/roles" =>
         {
             principal.allows(P::AccessManage)
@@ -1074,6 +1079,20 @@ async fn directory(
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<AccessDirectory>, Error> {
     access.registry.directory(&principal.0, now()).map(Json)
+}
+async fn list_links(
+    State(a): State<Arc<Access>>,
+    Extension(p): Extension<Principal>,
+) -> Result<Json<Vec<registry::links::Link>>, Error> {
+    Ok(Json(a.registry.links(&p.0, now())?))
+}
+async fn change_link(
+    State(a): State<Arc<Access>>,
+    Extension(p): Extension<Principal>,
+    Json(link): Json<registry::links::Link>,
+) -> Result<(), Error> {
+    a.registry.link(&p.0, link, now())?;
+    Ok(())
 }
 async fn change_role(
     State(access): State<Arc<Access>>,

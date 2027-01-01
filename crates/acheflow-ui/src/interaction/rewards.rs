@@ -56,6 +56,8 @@ pub(super) fn Rewards() -> Element {
                 .find(|op| op.id == "reward.redeemed" && op.schema_version == 1)
             {
                 let endpoint = Endpoint {
+                    api: Some("^1".into()),
+                    release: None,
                     host_id: instance.host_id.clone(),
                     instance_id: instance.instance_id.clone(),
                     generation: instance.generation.clone(),

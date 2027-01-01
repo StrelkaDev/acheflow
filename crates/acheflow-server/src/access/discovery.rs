@@ -65,6 +65,7 @@ pub(super) async fn local(access: &Access, workspace: &str, p: &Principal) -> Di
         if let Some((generation, operations)) = task.advertisement(host, workspace, id) {
             instances.push(Instance {
                 version: task.version.clone(),
+                route_api: Some(acheflow_media_api::discovery::ROUTE_API.into()),
                 host_id: host_id.clone(),
                 instance_id: format!("logic.{id}"),
                 extension_id: id.clone(),

@@ -152,6 +152,14 @@ impl Ledger {
             .find(|(_, j)| delivery_key(&j.request_id) == Some(delivery))
             .map(|(_, j)| j.interaction)
     }
+    pub(super) fn source(&self, id: &str, send: &WorkspaceCommand, time: u64) -> Option<String> {
+        let (source, job) = self.jobs.get(id)?;
+        (job.id == work_id(source, send.request_id())
+            && matches!(job.state, JobState::Taken)
+            && job.expires > time
+            && job.fingerprint == send_fingerprint(send))
+        .then(|| source.clone())
+    }
     pub(super) fn issued(&self, leader: &str, send: &WorkspaceCommand, time: u64) -> bool {
         self.jobs
             .get(&work_id(leader, send.request_id()))
@@ -253,6 +261,27 @@ impl Broker {
             .cloned()
     }
 
+    pub(super) fn issuer(
+        &self,
+        assigned: &AssignedSend,
+        roster: &ServerRoster,
+        policy: DispatchPolicy<'_>,
+    ) -> Option<String> {
+        if !policy.allows_command(&self.ads, &assigned.send) {
+            return None;
+        }
+        self.jobs
+            .iter()
+            .find(|(_, job)| {
+                job.id == assigned.id
+                    && matches!(job.state, JobState::Taken)
+                    && job.fingerprint == send_fingerprint(&assigned.send)
+            })
+            .map(|((source, _), _)| source.clone())
+            .filter(|source| {
+                source == &roster.coordinator_id || roster.members.iter().any(|m| m.id == *source)
+            })
+    }
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -619,6 +648,7 @@ impl Broker {
                     && policy.allows_command(&self.ads, send)
                 {
                     take.push(AssignedSend {
+                        subject: None,
                         workspace_id: self.workspace.clone(),
                         project_id: self.project_id.clone(),
                         assignment_revision: policy.assignment_revision,
@@ -665,6 +695,7 @@ impl Broker {
             .cloned()
             .collect();
         ExchangePage {
+            challenges: vec![],
             workspace_id: self.workspace.clone(),
             project_id: self.project_id.clone(),
             senders,
@@ -693,12 +724,12 @@ fn select<'a>(
         .find(|sender| sender.target == send.target && sender.sender == send.sender)
 }
 
-fn send_fingerprint(send: &WorkspaceCommand) -> [u8; 32] {
+pub(super) fn send_fingerprint(send: &WorkspaceCommand) -> [u8; 32] {
     let bytes = serde_json::to_vec(send).expect("chat command is serializable");
     openssl::sha::sha256(&bytes)
 }
 
-fn work_id(source: &str, request_id: &str) -> String {
+pub(super) fn work_id(source: &str, request_id: &str) -> String {
     // They are serialized as a pair, so an attacker cannot move the delimiter.
     let bytes =
         serde_json::to_vec(&(source, request_id)).expect("command identity is serializable");
@@ -722,6 +753,7 @@ mod tests {
         reports: Vec<Report>,
     ) -> Exchange {
         Exchange {
+            confirmations: vec![],
             version: VERSION,
             workspace_id: "project".into(),
             project_id: "a".repeat(64).try_into().unwrap(),

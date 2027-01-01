@@ -3147,6 +3147,36 @@ async fn workspace_network() -> ([TestMember; 4], JoinHandle<()>) {
         refresh(peer).await;
     }
     refresh(&anchor).await;
+    let nodes = [
+        (&leader_dir, &leader),
+        (&worker_dir, &worker),
+        (&origin_dir, &origin),
+    ];
+    for (dir, local) in nodes {
+        let owner = local.registry.authenticate(&dir.owner(), now()).unwrap();
+        for (remote_dir, remote) in nodes {
+            if remote.server_id() == local.server_id() {
+                continue;
+            }
+            let peer = remote
+                .registry
+                .authenticate(&remote_dir.owner(), now())
+                .unwrap();
+            local
+                .registry
+                .link(
+                    &owner,
+                    registry::links::Link {
+                        server_id: peer.server_id,
+                        user_id: peer.user.id,
+                        project_id: test_project(),
+                        local_user: Some(owner.user.id.clone()),
+                    },
+                    now(),
+                )
+                .unwrap();
+        }
+    }
 
     (
         [
@@ -3332,6 +3362,7 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     let path = catalog::PATH;
     use acheflow_media_api::workspace::{Orientation, Resolution};
     let runtime = &worker.host.runtime;
+    let _shutdown = runtime.shutdown.clone().drop_guard();
     let mut pinned = runtime.saved_state().1.unwrap();
     pinned.horizontal.base = Resolution {
         width: 320,
@@ -3413,10 +3444,7 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
         operation: acheflow_media_api::server_workspace::CatalogOperation::List,
     };
     let recipient_id = leader.server_id();
-    let (result, ()) = tokio::join!(chat::call(&worker, "live", &recipient_id, denied), async {
-        inbox(&leader).await;
-        inbox(&worker).await;
-    });
+    let result = chat::call(&worker, "live", &recipient_id, denied).await;
     assert!(matches!(
         result,
         Ok(chat::Response::Rejected { status: 403 })
@@ -3503,6 +3531,25 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
     let newer = remote(save(project.clone(), updated)).await;
     assert_eq!(newer["preview"], info);
     project["project_id"] = json!("b".repeat(64));
+    assert_eq!(
+        via_worker(path, save(json!(project), 0)).await.status(),
+        403
+    );
+    let owner = leader.registry.authenticate(&leader_key, now()).unwrap();
+    let peer = worker.registry.authenticate(&worker_key, now()).unwrap();
+    leader
+        .registry
+        .link(
+            &owner,
+            registry::links::Link {
+                server_id: peer.server_id,
+                user_id: peer.user.id,
+                project_id: "b".repeat(64).try_into().unwrap(),
+                local_user: Some(owner.user.id.clone()),
+            },
+            now(),
+        )
+        .unwrap();
     let second = remote(save(json!(project), 0)).await;
     assert_eq!(second["entries"].as_array().unwrap().len(), 2);
     assert_eq!(second["preview"], info);
@@ -3565,7 +3612,21 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
             sender: sender.sender.clone(),
             text: "send through workspace leader".into(),
         };
-        assert!(remote_chat::queue(&origin, "live", &test_project(), command).unwrap());
+        assert!(
+            remote_chat::queue(
+                &origin,
+                Some(
+                    &origin
+                        .registry
+                        .authenticate(&origin_dir.owner(), now())
+                        .unwrap()
+                ),
+                "live",
+                &test_project(),
+                command
+            )
+            .unwrap()
+        );
         exchange(&origin, &leader).await;
         let worker_poll = tokio::spawn({
             let worker = worker.clone();
@@ -3598,7 +3659,7 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
         inbox(&worker).await;
         inbox(&leader).await;
         inbox(&worker).await;
-        worker_poll.await.unwrap();
+        tokio::select! {r=worker_poll=>r.unwrap(),_=async{loop{poll_inbox(&origin).await;poll_inbox(&worker).await;tokio::time::sleep(Duration::from_millis(20)).await;}}=>unreachable!()}
         let claimed = worker
             .host
             .client_execution
@@ -3739,8 +3800,17 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
                 executor: destination,
             },
         };
-        origin.host.execute(request.clone()).await.unwrap();
-        origin.host.execute(request).await.unwrap();
+        let actor = origin
+            .registry
+            .authenticate(&origin_dir.owner(), now())
+            .unwrap();
+        for _ in 0..2 {
+            origin
+                .host
+                .execute_while(request.clone(), Some(&actor), || true)
+                .await
+                .unwrap();
+        }
         exchange(&origin, &leader).await;
         let worker_poll = tokio::spawn({
             let worker = worker.clone();
@@ -3750,7 +3820,7 @@ async fn workspace_chat_routes_via_anchor_and_rechecks_assignment_at_the_worker(
         inbox(&worker).await;
         inbox(&leader).await;
         inbox(&worker).await;
-        worker_poll.await.unwrap();
+        tokio::select! {r=worker_poll=>r.unwrap(),_=async{loop{poll_inbox(&origin).await;poll_inbox(&worker).await;tokio::time::sleep(Duration::from_millis(20)).await;}}=>unreachable!()}
         let mut events = 0;
         while let Ok(event) = handler_events.try_recv() {
             if event["name"] == "interaction.triggered" {
@@ -4150,6 +4220,7 @@ async fn workspace_authority_recovers_rules_and_assignments_without_crossing_wor
         },
     };
     let packet = |senders, outgoing, reports, lookup| Exchange {
+        confirmations: vec![],
         version: VERSION,
         project_id: test_project(),
         workspace_id: "live".into(),

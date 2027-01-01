@@ -102,16 +102,18 @@ pub(super) async fn dispatch(
     }
     let request = request(host, url)?;
     let action = request.action.clone();
-    host.execute_while(request, || is_live() && host.permits_entry(&action, None))
-        .await
-        .map(|_| ())
-        .map_err(|_| {
-            if is_live() {
-                ActivationError::Rejected
-            } else {
-                ActivationError::Expired
-            }
-        })
+    host.execute_while(request, None, || {
+        is_live() && host.permits_entry(&action, None)
+    })
+    .await
+    .map(|_| ())
+    .map_err(|_| {
+        if is_live() {
+            ActivationError::Rejected
+        } else {
+            ActivationError::Expired
+        }
+    })
 }
 
 #[cfg(any(unix, test))]

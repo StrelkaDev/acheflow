@@ -221,17 +221,17 @@ read-only mixer controls. The legacy mode preference remains readable.
 
 ### 8. Distributed operation and security
 
-- [ ] **DIST-01** Resolve consistent user identities across linked servers.
-- [ ] **DIST-02** Synchronize project membership, roles and permissions.
-- [ ] **DIST-03** Discover remote capabilities and their current availability.
-- [ ] **DIST-04** Validate dependencies across linked nodes.
-- [ ] **DIST-05** Authorize remote commands at execution time.
-- [ ] **DIST-06** Enforce revocation during connection loss and reconnect.
-- [ ] **DIST-07** Prevent stale grants from returning after synchronization.
-- [ ] **DIST-08** Preserve independent device-local consent and withdrawal.
-- [ ] **DIST-09** Require applicable project, channel and platform permissions together.
-- [ ] **DIST-10** Verify extension and public API compatibility across nodes.
-- [ ] **DIST-11** Exercise server loss, recovery and reconnection.
+- [x] **DIST-01** Resolve consistent user identities across linked servers.
+- [x] **DIST-02** Synchronize project membership, roles and permissions.
+- [x] **DIST-03** Discover remote capabilities and their current availability.
+- [x] **DIST-04** Validate dependencies across linked nodes.
+- [x] **DIST-05** Authorize remote commands at execution time.
+- [x] **DIST-06** Enforce revocation during connection loss and reconnect.
+- [x] **DIST-07** Prevent stale grants from returning after synchronization.
+- [x] **DIST-08** Preserve independent device-local consent and withdrawal.
+- [x] **DIST-09** Require applicable project, channel and platform permissions together.
+- [x] **DIST-10** Verify extension and public API compatibility across nodes.
+- [x] **DIST-11** Exercise server loss, recovery and reconnection.
 - [ ] **DIST-12** Qualify the distributed project on separate physical devices.
 
 **Exit criteria.** Run composition and encoding, relay, and chat moderation
@@ -241,6 +241,22 @@ authority. Record physical-device results separately from loopback tests.
 Share evidence with [multi-server operation](#multi-server-operation),
 SHARED-08/SHARED-11 and [provider execution](#provider-execution), including
 LOGIC-12 crash recovery and independent platform authorization.
+
+**Local qualification.** [Account links](server-access.md#link-accounts-for-a-shared-project)
+scope each remote subject to a project. Synchronization resolves membership,
+roles and device limits on demand. No replicated role grants survive an
+outage. [Provider routes](extension-contract.md#route-live-events-and-commands)
+check the live host, generation, operation, package constraint and service API.
+
+On one Mac, linked server instances exercised shared layouts, program frames,
+chat commands, real WASM events, independent device and scene effects,
+withdrawal, duplicate delivery, leader changes and recovery. Separate process
+tests covered directory leader failure and durable log recovery. FFmpeg
+loopback tests exercised direct publication and a local copy Relay after
+moderator disconnect. These were separate scenarios. DIST-12 still requires
+composition, encoding, Relay and moderation on separate physical devices,
+including a partition, revocation during the outage and reconnect. Verify
+platform decisions independently on the selected accounts.
 
 ### 9. Final qualification and documentation
 

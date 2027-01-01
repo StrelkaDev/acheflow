@@ -1201,6 +1201,42 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
     remote_chat::refresh(&coordinator).await;
     remote_chat::refresh(&member).await;
     remote_chat::refresh(&coordinator).await;
+    let local = coordinator.registry.authenticate(&owner, now()).unwrap();
+    let peer_session = member.registry.authenticate(&member_owner, now()).unwrap();
+    for (app, key, receiver, sender) in [
+        (&coordinator_app, &owner, &local, &peer_session),
+        (&member_app, &member_owner, &peer_session, &local),
+    ] {
+        let body = json!({"server_id":sender.server_id,"user_id":sender.user.id,"project_id":receiver.project_id,"local_user":receiver.user.id});
+        assert_eq!(
+            call(
+                app,
+                "POST",
+                "/api/access/links",
+                Some(key),
+                body.clone(),
+                None
+            )
+            .await
+            .status(),
+            200
+        );
+        assert_eq!(
+            value(
+                call(
+                    app,
+                    "GET",
+                    "/api/access/links",
+                    Some(key),
+                    json!(null),
+                    None
+                )
+                .await
+            )
+            .await,
+            json!([body])
+        );
+    }
     for (source, target, origin_actor, target_actor) in [
         (&coordinator, &member, coordinator_actor, member_actor),
         (&member, &coordinator, member_actor, coordinator_actor),
@@ -1230,11 +1266,23 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
                 text: "Selected server only".into(),
             },
         };
-        source.host.execute(command.clone()).await.unwrap();
-        source.host.execute(command).await.unwrap();
+        let actor = if source.server_id() == local.server_id {
+            &local
+        } else {
+            &peer_session
+        };
+        for _ in 0..2 {
+            source
+                .host
+                .execute_while(command.clone(), Some(actor), || true)
+                .await
+                .unwrap();
+        }
         remote_chat::refresh(source).await;
         remote_chat::refresh(source).await;
         remote_chat::refresh(target).await;
+        remote_chat::refresh(source).await;
+        remote_chat::refresh(source).await;
         remote_chat::refresh(target).await;
 
         assert!(
@@ -1301,17 +1349,21 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
         .unwrap();
     coordinator
         .host
-        .execute(ControlRequest {
-            project_id: state.project_id.clone().unwrap(),
-            workspace_id: workspace_id.clone(),
-            request_id: format!("{}:foreign-command", now()),
-            expected_revision: state.revision,
-            action: ControlAction::SendChatAs {
-                target: selected.target,
-                sender: selected.sender,
-                text: "Reject this command in the wrong workspace".into(),
+        .execute_while(
+            ControlRequest {
+                project_id: state.project_id.clone().unwrap(),
+                workspace_id: workspace_id.clone(),
+                request_id: format!("{}:foreign-command", now()),
+                expected_revision: state.revision,
+                action: ControlAction::SendChatAs {
+                    target: selected.target,
+                    sender: selected.sender,
+                    text: "Reject this command in the wrong workspace".into(),
+                },
             },
-        })
+            Some(&local),
+            || true,
+        )
         .await
         .unwrap();
     remote_chat::refresh(&coordinator).await;
@@ -1338,17 +1390,21 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
     let pending = format!("{}:restart-pending", now());
     member
         .host
-        .execute(ControlRequest {
-            project_id: state.project_id.clone().unwrap(),
-            workspace_id: workspace_id.clone(),
-            request_id: pending.clone(),
-            expected_revision: state.revision,
-            action: ControlAction::SendChatAs {
-                target: selected.target,
-                sender: selected.sender,
-                text: "Survive an origin restart".into(),
+        .execute_while(
+            ControlRequest {
+                project_id: state.project_id.clone().unwrap(),
+                workspace_id: workspace_id.clone(),
+                request_id: pending.clone(),
+                expected_revision: state.revision,
+                action: ControlAction::SendChatAs {
+                    target: selected.target,
+                    sender: selected.sender,
+                    text: "Survive an origin restart".into(),
+                },
             },
-        })
+            Some(&peer_session),
+            || true,
+        )
         .await
         .unwrap();
     drop(member_app);
@@ -1370,6 +1426,19 @@ async fn remote_chat_routes_both_ways_and_returns_only_the_selected_workers_rece
     }));
     remote_chat::refresh(&reopened).await;
     remote_chat::refresh(&coordinator).await;
+    // A persisted command and the old link alone cannot dispatch work.
+    remote_chat::refresh(&coordinator).await;
+    assert!(
+        coordinator
+            .host
+            .client_execution
+            .lock()
+            .unwrap()
+            .claim(&workspace_id, coordinator_actor, 1, 10, now())
+            .unwrap()
+            .is_empty()
+    );
+    remote_chat::refresh(&reopened).await;
     remote_chat::refresh(&reopened).await;
     remote_chat::refresh(&coordinator).await;
     let claims = coordinator

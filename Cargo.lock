@@ -152,6 +152,7 @@ dependencies = [
  "cssparser",
  "getrandom 0.4.3",
  "naga 30.0.1",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.9.9",

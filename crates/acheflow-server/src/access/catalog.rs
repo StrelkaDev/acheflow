@@ -78,7 +78,17 @@ pub(super) async fn handle(
     let hint = workspace_quorum::chat_leader_hint(&access, workspace);
     peers.sort_by_key(|peer| Some(peer) != hint.as_ref());
     for peer in peers {
-        let actor = authorize()?.0;
+        let current = authorize()?;
+        let actor = match &target {
+            Some(id) => {
+                grant
+                    .for_target(id.clone())
+                    .filter(Principal::workspace_management)
+                    .ok_or_else(denied)?
+                    .0
+            }
+            None => current.0,
+        };
         let mut catalog = if peer == access.server_id() {
             if workspace_quorum::writable(&access) != Some(true) {
                 continue;

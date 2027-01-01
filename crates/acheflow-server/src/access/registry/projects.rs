@@ -312,6 +312,7 @@ impl Registry {
         }
         disk.audit(&actor, now, event, id.as_str());
         disk.validate_projects()?;
+        disk.advance_epochs(&inner.disk)?;
         persist(&self.path, &disk)?;
         inner.disk = disk;
         self.changes.send_replace(());

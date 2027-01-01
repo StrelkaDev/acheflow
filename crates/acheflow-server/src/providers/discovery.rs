@@ -70,6 +70,7 @@ impl Manager {
                     .collect();
                 Some(Instance {
                     version: task.version.clone(),
+                    route_api: Some(acheflow_media_api::discovery::ROUTE_API.into()),
                     host_id: host_id.into(),
                     instance_id: format!("provider.{id}"),
                     extension_id: id.clone(),

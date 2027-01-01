@@ -1,5 +1,6 @@
 mod audit;
 mod browser_login;
+pub(super) mod links;
 mod personal;
 pub(super) mod project_events;
 mod projects;
@@ -97,6 +98,10 @@ struct StoredInvite {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Disk {
+    #[serde(default)]
+    links: Vec<links::Link>,
+    #[serde(default)]
+    policy_epochs: BTreeMap<String, u64>,
     projects: BTreeMap<ProjectId, projects::Stored>,
     deleted_projects: BTreeSet<ProjectId>,
     #[serde(skip)]
@@ -376,6 +381,8 @@ impl Registry {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let owner_user = random(16)?;
                 let disk = Disk {
+                    links: vec![],
+                    policy_epochs: Default::default(),
                     projects: Default::default(),
                     deleted_projects: Default::default(),
                     version: STORE_VERSION,

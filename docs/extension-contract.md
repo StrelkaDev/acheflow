@@ -194,7 +194,8 @@ Local policy and the active project's shared executor rules can narrow access.
 Send an authenticated `POST /api/server-membership/extension-instances` with
 `{"version":1,"workspace_id":"<workspace-id>"}`. A standalone server returns
 local instances. Workspace members also query authenticated peers through
-the anchor transport. Unreachable peers are omitted. The response contains
+the anchor transport using [project account links](server-access.md#link-accounts-for-a-shared-project).
+Unreachable or unauthorized peers are omitted. The response contains
 `version`, `workspace_id` and an `instances` array. Each entry contains
 `host_id`, `instance_id`, `extension_id`, optional package `version`, opaque `generation`,
 `expires_at_ms` (Unix milliseconds) and the permitted `operations`.
@@ -214,6 +215,13 @@ Use the authenticated peer subscription endpoint
 `POST /api/server-membership/subscriptions/extensions`. The
 [wire types](../crates/acheflow-media-api/src/routes.rs) define the body.
 Copy the host, instance, generation and exact operation from discovery.
+For a provider endpoint, optional `release` and `api` fields constrain the
+package release and the host route service respectively using SemVer ranges.
+For example, `"release": "^2.1", "api": "^1"` requires both constraints.
+The instance advertises `route_api` separately from package `version`.
+Missing constrained versions fail closed. The host supports route API 1.x
+and checks operation schema 1 separately at dispatch. These routes expose
+only declared events and actions. Guest library calls remain host-local.
 For example, to read a provider's audience journal, send
 
 ```json

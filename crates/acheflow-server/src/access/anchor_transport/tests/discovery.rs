@@ -38,6 +38,24 @@ fn install(peer: &Access, id: &str, grant: CapabilityGrant) {
     local.client_capabilities.push(grant);
 }
 
+fn link_user(local: &Access, dir: &Directory, peer: &Access, token: &str) {
+    let owner = local.registry.authenticate(&dir.owner(), now()).unwrap();
+    let actor = peer.registry.authenticate(token, now()).unwrap();
+    local
+        .registry
+        .link(
+            &owner,
+            registry::links::Link {
+                server_id: actor.server_id,
+                user_id: actor.user.id,
+                project_id: test_project(),
+                local_user: Some(owner.user.id.clone()),
+            },
+            now(),
+        )
+        .unwrap();
+}
+
 async fn discover(origin: &Arc<Access>, token: &str, a: &Arc<Access>, b: &Arc<Access>) -> Snapshot {
     let app = origin.protect(origin.routes());
     let query = json!({"workspace_id":"live","version":1});
@@ -297,6 +315,14 @@ async fn network(case: Case) {
         .unwrap()
         .token
         .unwrap();
+    assert!(
+        discover(&origin, &viewer, &a, &b)
+            .await
+            .instances
+            .is_empty()
+    );
+    link_user(&a, &ad, &origin, &viewer);
+    link_user(&b, &bd, &origin, &viewer);
     let duplicates = discover(&origin, &viewer, &a, &b).await;
     assert_eq!(duplicates.instances.len(), 2, "{duplicates:?}");
     let [left, right] = duplicates.instances.as_slice() else {
@@ -466,6 +492,7 @@ async fn exercise_routes(
             [P::InteractiveView, P::InteractiveManage, P::ServerChatSend].into(),
             "operator",
         );
+        link_user(successor, next_dir, leader, &operator);
         let mut second = input.clone();
         second["rule"]["action_id"] = json!("withdrawn");
         let admitted = request(&app, Method::POST, routing::PATH, second, Some(&operator)).await;

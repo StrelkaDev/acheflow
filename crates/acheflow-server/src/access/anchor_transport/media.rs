@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 pub(in crate::access) const PATH: &str = "/api/server-membership/program-frame";
-pub(super) const PREFIX: &[u8] = b"acheflow-program-frame-v1\0";
+pub(super) const PREFIX: &[u8] = b"acheflow-program-frame-v2\0";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::access) struct Stream {
@@ -38,6 +38,10 @@ pub(in crate::access) async fn frame(
 ) -> Result<Response, Error> {
     let authorize = || grant.current().filter(allowed).ok_or_else(denied);
     let actor = authorize()?.0;
+    if actor.project_id != stream.project_id {
+        return Err(denied());
+    }
+    let epoch = access.registry.attest(&actor, now()).ok_or_else(denied)?;
     let transport = &access.anchor_transport;
     let trust = transport.trust(&access)?;
     let local = probes::active_proof(&access, &trust)?;
@@ -74,7 +78,9 @@ pub(in crate::access) async fn frame(
     })
     .await
     .map_err(|_| unavailable())??;
-    authorize()?;
+    if access.registry.attest(&authorize()?.0, now()) != Some(epoch) {
+        return Err(denied());
+    }
     chat::member(&transport.trust(&access)?, &peer, &workspace)?;
     if !access.host.owns(&workspace) || bytes.is_empty() {
         return Err(unavailable());
@@ -120,7 +126,11 @@ pub(super) async fn receive(
             if actor.server_id == header.sender_id
                 && actor.device.user_id == actor.user.id
                 && actor.device.expires_at_ms > now()
-                && allowed(&Principal(actor))
+                && actor.project_id == stream.project_id
+                && access
+                    .registry
+                    .project_peer(&actor, now())
+                    .is_some_and(|s| allowed(&Principal(s)))
                 && stream.workspace_id == header.workspace_id
                 && stream.server_id == local.claims.server_id
                 && access

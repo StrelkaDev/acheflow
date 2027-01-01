@@ -1561,3 +1561,57 @@ async fn contribution_lifecycle_with_independent_wasm_guests() {
     crate::workspace_extensions::suspend(&host).await;
     assert!(!owner().device.permissions.contains(&read));
 }
+
+#[test]
+fn linked_subjects_require_both_memberships_and_cannot_replay_a_retired_grant() {
+    use super::registry::links::Link;
+    use acheflow_media_api::access::PermissionRegistry;
+    let (_source_dir, source, owner) = setup();
+    let (dir, target, admin) = setup();
+    let invitation = source
+        .invite(&owner, permissions(&[P::StudioView, P::ChatRead]), NOW)
+        .unwrap();
+    let token = source
+        .pair(&invitation.code, "Viewer", "viewer", NOW)
+        .unwrap()
+        .token
+        .unwrap();
+    let actor = source.authenticate(&token, NOW).unwrap();
+    let epoch = source.attest(&actor, NOW).unwrap();
+    let local = PermissionRegistry::default().split("Viewer".into(), permissions(&[P::StudioView]));
+    let id = target.save_user(&admin, None, local.clone(), NOW).unwrap();
+    let link = Link {
+        server_id: actor.server_id.clone(),
+        user_id: actor.user.id.clone(),
+        project_id: actor.project_id.clone(),
+        local_user: Some(id.clone()),
+    };
+    assert!(target.project_peer(&actor, NOW).is_none());
+    target.link(&admin, link.clone(), NOW).unwrap();
+    drop(target);
+    let target = Registry::open(dir.path()).unwrap();
+    let projected = target.project_peer(&actor, NOW).unwrap();
+    assert_eq!(projected.device.permissions, permissions(&[P::StudioView]));
+    assert_eq!(projected.device.id, actor.device.id);
+    let mut other = actor.clone();
+    other.server_id = admin.server_id.clone();
+    assert!(target.project_peer(&other, NOW).is_none());
+    let mut gone = local.clone();
+    gone.projects.clear();
+    target
+        .save_user(&admin, Some(id.clone()), gone, NOW)
+        .unwrap();
+    target.save_user(&admin, Some(id), local, NOW).unwrap();
+    assert!(target.project_peer(&actor, NOW).is_none());
+    let user = source.directory(&owner, NOW).unwrap().users[&actor.user.id].clone();
+    let mut removed = user.clone();
+    removed.projects.clear();
+    source
+        .save_user(&owner, Some(actor.user.id.clone()), removed, NOW)
+        .unwrap();
+    assert!(source.attest(&actor, NOW).is_none());
+    source
+        .save_user(&owner, Some(actor.user.id.clone()), user, NOW)
+        .unwrap();
+    assert_ne!(source.attest(&actor, NOW).unwrap(), epoch);
+}
