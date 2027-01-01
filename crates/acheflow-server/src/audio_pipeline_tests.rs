@@ -195,6 +195,7 @@ async fn real_scene_mixer_multitrack_sources_and_live_destination_routes() {
             encoder: Some("libx264".into()),
             bitrate_kbps: 500,
             bitrate_mode: Default::default(),
+            audio_bitrate_kbps: 128,
             keyframe_interval_secs: 2,
             enabled: true,
             audio: OutputAudio {

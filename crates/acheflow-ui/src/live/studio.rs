@@ -726,7 +726,7 @@ fn StudioPreview(
         if let Some(profile)=active {
             div {class:"padded",
                     p {class:"form-help",
-                        {trf("{0} · {1} × {2} · {3} FPS · {4} · {5} {6} kbps", &[&profile.protocol.label(), &profile.resolution.width, &profile.resolution.height, &profile.fps, &profile.codec, &profile.bitrate_mode.label(), &profile.bitrate_kbps])}
+                        {trf("{0} · {1} × {2} · {3} FPS · {4} · {5} {6} kbps", &[&profile.protocol.label(), &profile.resolution.width, &profile.resolution.height, &profile.fps, &profile.codec, &profile.bitrate_mode.label(), &profile.bitrate_kbps.saturating_add(profile.audio_bitrate_kbps)])}
                     }
                     div {class:"row",
                         button {class:if show_encoded {"selected"}else{""},"aria-pressed":show_encoded.to_string(),onclick:move |_| {

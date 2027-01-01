@@ -355,6 +355,7 @@ impl RunningFormat {
                     resolution: output.resolution.clone(),
                     codec: output.codec.clone(),
                     bitrate_kbps: output.bitrate_kbps,
+                    audio_bitrate_kbps: output.audio_bitrate_kbps,
                     bitrate_mode: output.bitrate_mode,
                     fps: self.spec.fps,
                 })

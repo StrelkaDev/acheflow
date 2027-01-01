@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.1.24 — 2027-01-01
+
+- The layer editor shows connection status only for capture inputs. Arcade
+  and other generated layers no longer show a waiting message.
+- Studio and Relay transcoding now split a total stream bitrate between
+  adjustable AAC audio and an automatically calculated video rate. Upload
+  estimates show the separate 5% allowance for container and transport.
+- Arcade adds boss waves, synthwave ambience and local audio monitoring.
+- Fixed crashes in the Studio preview.
+
 ## 0.1.23 — 2027-01-01
 
 - On portrait phones, Moderation chat opens from a bottom bar with a tap

@@ -130,6 +130,9 @@ pub(crate) fn Budget(estimate: Estimate, limit: Option<u32>) -> Element {
             } else if estimate.known_kbps > 0 {
                 p {class:"form-help",{trf("Estimated upload for known outputs is {0} kbps.", &[&minimum])}}
             }
+            if estimate.known_kbps > 0 {
+                p {class:"form-help",{trf("Known streams: {0} kbps + 5% for container and transport.", &[&estimate.known_kbps])}}
+            }
             if estimate.unknown_outputs > 0 {
                 p {class:"form-help",{trf("The total upload is unknown for {0} stream-copy outputs without a source bitrate.", &[&estimate.unknown_outputs])}}
             }
@@ -143,6 +146,10 @@ mod tests {
 
     #[test]
     fn sums_multiple_outputs_and_tracks_unknown_bitrate_separately() {
+        assert_eq!(
+            Estimate::from_outputs([Some(12_000)]).with_overhead(),
+            12_600
+        );
         let estimate = Estimate::from_outputs([Some(6_160), Some(4_628), None, Some(4_628)]);
         assert_eq!(estimate.known_kbps, 15_416);
         assert_eq!(estimate.unknown_outputs, 1);

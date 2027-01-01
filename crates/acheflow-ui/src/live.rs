@@ -295,7 +295,23 @@ pub(crate) fn CommittedName(
     }}}
 }
 #[component]
+pub(crate) fn BitrateFields(
+    video: u32,
+    audio: u32,
+    #[props(default)] disabled: bool,
+    change: EventHandler<(u32, u32)>,
+) -> Element {
+    let total = video.saturating_add(audio);
+    rsx! {
+        NumberField {label:tr("Stream bitrate / limit (kbps)"),value:total,disabled,min:audio+100,max:audio+100000,change:move |value|change.call((value-audio,audio))}
+        NumberField {label:tr("AAC bitrate (kbps)"),value:audio,disabled,min:64.max(total.saturating_sub(100000)),max:320.min(total.saturating_sub(100)),change:move |value|change.call((total-value,value))}
+        p {class:"form-help",{trf("Calculated video bitrate: {0} kbps", &[&video])}}
+    }
+}
+
+#[component]
 pub(crate) fn NumberField(
+    #[props(default)] disabled: bool,
     label: &'static str,
     value: u32,
     change: EventHandler<u32>,
@@ -334,7 +350,7 @@ pub(crate) fn NumberField(
             }
         }
     };
-    rsx! {div {class:"field",label {"{label}",input {key:"{reset}",r#type:"text",inputmode:"numeric","aria-label":label,value:{let _=displayed();text.peek().clone()},"aria-invalid":error().to_string(),
+    rsx! {div {class:"field",label {"{label}",input {disabled,key:"{reset}",r#type:"text",inputmode:"numeric","aria-label":label,value:{let _=displayed();text.peek().clone()},"aria-invalid":error().to_string(),
         oninput:move |e|{text.set(e.value());if *error.peek(){error.set(false);}},
         onblur:move |_| {let mut commit=commit;commit();},
         onkeydown:move |e| {

@@ -214,6 +214,7 @@ fn output(name: &str, url: String, resolution: Resolution) -> Output {
         encoder: Some("libx264".into()),
         bitrate_kbps: 1600,
         bitrate_mode: BitrateMode::Vbr,
+        audio_bitrate_kbps: 128,
         keyframe_interval_secs: 1,
         enabled: true,
         audio: Default::default(),
@@ -488,3 +489,93 @@ async fn live_manual_av_trim() {
 
 #[path = "preview_load_tests.rs"]
 mod preview_load;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires FFmpeg, ffprobe, loopback RTMP and a GPU"]
+async fn arcade_stream_bitrate_split() {
+    let dir = capture_directory();
+    let mut workspace = Workspace::default();
+    workspace.add_source();
+    workspace.sources[0].kind = acheflow_media_api::visual::SourceKind::Arcade;
+    let scene = workspace.add_scene(Orientation::Horizontal);
+    workspace.add_layer(scene, workspace.sources[0].id);
+    let mut target = output(
+        "Local capture",
+        receiver_address().await,
+        Resolution {
+            width: 1920,
+            height: 1080,
+        },
+    );
+    if cfg!(target_os = "macos") {
+        target.codec = "hevc".into();
+        target.encoder = Some("hevc_videotoolbox".into());
+    }
+    target.bitrate_mode = BitrateMode::Cbr;
+    target.audio_bitrate_kbps = 192;
+    target.bitrate_kbps = 12000 - target.audio_bitrate_kbps;
+    workspace.horizontal.outputs.push(target);
+    let caps = crate::ffmpeg::discover().await;
+    let (runtime, server, _) =
+        pipeline_tests::server(workspace, Arc::new(tokio::sync::Mutex::new(caps))).await;
+    let _shutdown = runtime.shutdown.clone().drop_guard();
+    let mut workspace = runtime.saved_state().1.unwrap();
+    workspace.edit_revision = runtime.saved_state().0;
+    let target = &workspace.horizontal.outputs[0];
+    let file = dir.join("arcade.flv");
+    let sink = capture(&format!("{}/{}", target.url, target.key), &file);
+    let _ = live::start(
+        State(runtime.clone()),
+        Json(StartRequest {
+            workspace,
+            formats: vec![Orientation::Horizontal],
+            preview_only: false,
+            output: None,
+        }),
+    )
+    .await
+    .unwrap();
+    streaming(&runtime, Orientation::Horizontal).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    runtime.close().await;
+    finish_capture(sink, &file).await;
+    server.await.unwrap();
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=codec_type,size:format=duration,size",
+            "-of",
+            "json",
+        ])
+        .arg(&file)
+        .output()
+        .await
+        .unwrap();
+    assert!(probe.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    let seconds: f64 = data["format"]["duration"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(seconds > 6.);
+    let rate = |kind: &str| {
+        data["packets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["codec_type"] == kind)
+            .map(|p| p["size"].as_str().unwrap().parse::<f64>().unwrap())
+            .sum::<f64>()
+            * 0.008
+            / seconds
+    };
+    let (video, audio) = (rate("video"), rate("audio"));
+    let mux = std::fs::metadata(&file).unwrap().len() as f64 * 0.008 / seconds - video - audio;
+    eprintln!("Arcade {seconds:.2}s: video {video:.1}, AAC {audio:.1}, FLV overhead {mux:.1} kbps");
+    assert!((160.0..215.0).contains(&audio));
+    assert!((9500.0..14000.0).contains(&video));
+    assert!(mux > 0.);
+}

@@ -5957,6 +5957,7 @@ async fn saved_configuration_is_private_and_import_requires_all_apply_rights() {
             encoder: None,
             bitrate_kbps: 2500,
             bitrate_mode: Default::default(),
+            audio_bitrate_kbps: 128,
             keyframe_interval_secs: 2,
             enabled: false,
             audio: Default::default(),

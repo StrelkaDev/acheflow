@@ -356,7 +356,7 @@ fn ActiveRoute(
                         div {class:"field",key:"{index}",
                             p {class:"readonly-field","{output.destination}"}
                             if let Some(profile)=&output.transcode {
-                                p {class:"form-help",{trf("{0} · {1} × {2} · {3} FPS · {4} kbps · {5}", &[&codec_label(&profile.codec), &profile.resolution.width, &profile.resolution.height, &profile.fps, &profile.bitrate_kbps, &profile.bitrate_mode.label()])}}
+                                p {class:"form-help",{trf("{0} · {1} × {2} · {3} FPS · {4} kbps · {5}", &[&codec_label(&profile.codec), &profile.resolution.width, &profile.resolution.height, &profile.fps, &relay_encoded_rate(profile), &profile.bitrate_mode.label()])}}
                             } else { p {class:"form-help",{tr("Stream copy")}} }
                         }
                     }
@@ -678,9 +678,8 @@ fn TranscodeFields(
             choices:vec!["CBR".into(),"VBR".into()],disabled,
             change:move|value:String|profile.write().bitrate_mode=if value=="CBR" {BitrateMode::Cbr}else{BitrateMode::Vbr}}
         div {class:"relay-number-row",
-            TranscodeNumber {label:tr("Video bitrate (kbps)"),value:current.bitrate_kbps,disabled,onchange:move|value| profile.write().bitrate_kbps=value}
+            crate::live::BitrateFields {video:current.bitrate_kbps,audio:current.audio_bitrate_kbps,disabled,change:move|(video,audio)|{let mut p=profile.write();p.bitrate_kbps=video;p.audio_bitrate_kbps=audio;}}
             TranscodeNumber {label:tr("Keyframe interval (s)"),value:current.keyframe_interval_secs,disabled,onchange:move|value| profile.write().keyframe_interval_secs=value}
-            TranscodeNumber {label:tr("AAC bitrate (kbps)"),value:current.audio_bitrate_kbps,disabled,onchange:move|value| profile.write().audio_bitrate_kbps=value}
         }
         if let Err(message) = current.validate() {
             p {class:"field-error",role:"status",{tr_text(message)}}
@@ -941,9 +940,20 @@ mod tests {
 
         let mut doc = DioxusDocument::new(
             VirtualDom::new(app).with_root_context(harness.clone()),
-            DocumentConfig::default(),
+            DocumentConfig {
+                font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
+                    "../assets/DejaVuSans.woff2"
+                ))),
+                ..Default::default()
+            },
         );
         doc.initial_build();
+        doc.inner
+            .borrow_mut()
+            .set_viewport(blitz_traits::shell::Viewport {
+                window_size: (1200, 900),
+                ..Default::default()
+            });
         while doc.poll(None) {}
         assert!(polls.try_recv().is_err());
         harness.visible.get().unwrap().set(true);
@@ -1015,6 +1025,30 @@ mod tests {
                 .contains("Known outputs already exceed the server limit of 4000 kbps.")
         );
 
+        for (label, value, video) in [
+            ("Stream bitrate / limit (kbps)", "12000", 11872),
+            ("AAC bitrate (kbps)", "192", 11808),
+            ("Stream bitrate / limit (kbps)", "250", 11808),
+        ] {
+            let selector = format!("input[aria-label='{label}']");
+            {
+                let mut inner = doc.inner.borrow_mut();
+                let id = inner.query_selector(&selector).unwrap().unwrap();
+                inner.resolve(0.);
+                inner.set_focus_to(id);
+                inner.with_text_input(id, |mut e| e.select_all());
+            }
+            doc.handle_ui_event(UiEvent::Paste(value.into()));
+            while doc.poll(None) {}
+            activate(&mut doc, &selector);
+            let text = doc.inner.borrow().root_element().text_content();
+            assert!(
+                text.contains(&format!("Calculated video bitrate: {video} kbps")),
+                "{text}"
+            );
+            assert!(text.contains("12000 kbps + 5%"));
+        }
+
         let hardware = "button[aria-label='Hardware']";
         let software = "button[aria-label='Software (CPU)']";
         let selected = |doc: &DioxusDocument, selector: &str| {
@@ -1073,6 +1107,11 @@ mod tests {
                 .as_ref()
                 .and_then(|profile| profile.encoder.as_deref()),
             Some("h264_videotoolbox")
+        );
+        let profile = body.outputs[0].transcode.as_ref().unwrap();
+        assert_eq!(
+            (profile.bitrate_kbps, profile.audio_bitrate_kbps),
+            (11808, 192)
         );
         assert!(body.outputs[1].transcode.is_none());
         server.abort();

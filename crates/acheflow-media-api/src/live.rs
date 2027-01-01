@@ -162,7 +162,10 @@ pub struct OutputProfile {
     pub quality: String,
     pub codec: String,
     pub encoder: Option<String>,
+    /// Video component, retained for compatibility with saved profiles.
     pub bitrate_kbps: u32,
+    #[serde(default = "crate::live::default_audio_bitrate")]
+    pub audio_bitrate_kbps: u32,
     pub bitrate_mode: BitrateMode,
     pub keyframe_interval_secs: u32,
 }
@@ -179,6 +182,7 @@ impl OutputProfile {
             codec: output.codec.clone(),
             encoder: output.encoder.clone(),
             bitrate_kbps: output.bitrate_kbps,
+            audio_bitrate_kbps: output.audio_bitrate_kbps,
             bitrate_mode: output.bitrate_mode,
             keyframe_interval_secs: output.keyframe_interval_secs,
         }
@@ -194,6 +198,7 @@ impl OutputProfile {
         output.codec.clone_from(&self.codec);
         output.encoder.clone_from(&self.encoder);
         output.bitrate_kbps = self.bitrate_kbps;
+        output.audio_bitrate_kbps = self.audio_bitrate_kbps;
         output.bitrate_mode = self.bitrate_mode;
         output.keyframe_interval_secs = self.keyframe_interval_secs;
     }
@@ -299,6 +304,7 @@ impl FormatSettingsRequest {
                     codec,
                     encoder,
                     bitrate_kbps,
+                    audio_bitrate_kbps,
                     bitrate_mode,
                     keyframe_interval_secs,
                 } = profile.clone();
@@ -312,6 +318,7 @@ impl FormatSettingsRequest {
                     codec,
                     encoder,
                     bitrate_kbps,
+                    audio_bitrate_kbps,
                     bitrate_mode,
                     keyframe_interval_secs,
                     enabled: *enabled,
@@ -599,6 +606,9 @@ pub struct LiveStatus {
 }
 pub const SERVER_LOAD_HISTORY: usize = 240;
 pub const LIVE_AUDIO_BITRATE_KBPS: u32 = 128;
+pub(crate) fn default_audio_bitrate() -> u32 {
+    LIVE_AUDIO_BITRATE_KBPS
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaTelemetry {
@@ -759,7 +769,10 @@ pub struct OutputPreviewProfile {
     pub name: String,
     pub resolution: crate::workspace::Resolution,
     pub codec: String,
+    /// Video component, retained for compatibility with saved profiles.
     pub bitrate_kbps: u32,
+    #[serde(default = "crate::live::default_audio_bitrate")]
+    pub audio_bitrate_kbps: u32,
     pub bitrate_mode: crate::workspace::BitrateMode,
     pub fps: u32,
 }

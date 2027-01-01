@@ -823,6 +823,7 @@ async fn verify_moderator_disconnect(with_relay: bool) {
         encoder: Some("libx264".into()),
         bitrate_kbps: 800,
         bitrate_mode: Default::default(),
+        audio_bitrate_kbps: 128,
         keyframe_interval_secs: 1,
         enabled: true,
         audio: Default::default(),

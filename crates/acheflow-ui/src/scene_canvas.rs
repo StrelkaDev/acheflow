@@ -709,7 +709,7 @@ pub(crate) fn Canvas(
                     event.prevent_default();event.stop_propagation();
                     begin_drag(event,mounted,dragging,selection,DragStart::new(scene_id,&layer,layer_bounds(&layer,metrics.peek().get(index).copied()),&base,DragKind::Move));
                 }},
-                div {class:"layer-label",span {{p.sources.iter().find(|s|s.id==layer.source_id).map(|s|s.name.clone()).unwrap_or_else(||tr("Missing source").into())}}small {if state.as_ref().and_then(|s|s.sources.iter().find(|s|s.id==layer.source_id)).is_some_and(|s|s.connected){{tr("Connected")}}else{{tr("Waiting for input")}}}}
+                div {class:"layer-label",span {{p.sources.iter().find(|s|s.id==layer.source_id).map(|s|s.name.clone()).unwrap_or_else(||tr("Missing source").into())}}if let Some(label)=layer_input_label(&p,state.as_ref().map(|s|s.sources.as_slice()).unwrap_or_default(),layer.source_id){small {{tr(label)}}}}
                 if editable && selection()==Some(layer.id) {for corner in Corner::ALL {
                     {let source_aspect=source_aspect(&p,state.as_ref(),layer.source_id); rsx! {
                     button {class:format!("resize-handle {}",corner.class()),"aria-label":tr(corner.label()),title:tr(corner.label()),
@@ -832,6 +832,23 @@ impl DragStart {
     }
 }
 
+fn layer_input_label(
+    workspace: &Workspace,
+    inputs: &[acheflow_media_api::live::SourceStatus],
+    id: u32,
+) -> Option<&'static str> {
+    let source = workspace.sources.iter().find(|source| source.id == id)?;
+    if !source.kind.is_media_input() {
+        return None;
+    }
+    Some(match inputs.iter().find(|input| input.id == id) {
+        Some(input) if input.error.is_some() => "Source error",
+        Some(input) if input.connected => "Connected",
+        Some(_) => "Waiting for input",
+        None => "Inactive",
+    })
+}
+
 fn source_aspect(
     workspace: &Workspace,
     status: Option<&acheflow_media_api::live::LiveStatus>,
@@ -898,6 +915,7 @@ mod tests {
         struct Harness {
             project: Cell<Option<Signal<Workspace>>>,
             editing: Cell<Option<Signal<bool>>>,
+            status: Cell<Option<Signal<Option<acheflow_media_api::live::LiveStatus>>>>,
         }
         fn app() -> Element {
             let harness = consume_context::<Rc<Harness>>();
@@ -921,7 +939,9 @@ mod tests {
                     .to_vec();
                 workspace
             });
-            crate::live_client::use_live_client(project);
+            harness
+                .status
+                .set(Some(crate::live_client::use_live_client(project).status));
             crate::control_client::use_control_client(project);
             harness.project.set(Some(project));
             let editing = use_signal(|| false);
@@ -1000,6 +1020,38 @@ mod tests {
             active_pointers: Default::default(),
         };
         let project = harness.project.get().unwrap();
+        let mut model = project;
+        model.write().sources[0].kind = acheflow_media_api::visual::SourceKind::Arcade;
+        settle(&mut doc);
+        assert!(
+            doc.inner
+                .borrow()
+                .query_selector(".layer-label small")
+                .unwrap()
+                .is_none()
+        );
+        model.write().sources[0].kind = Default::default();
+        let mut status = harness.status.get().unwrap();
+        for connected in [true, false, true] {
+            status.set(Some(acheflow_media_api::live::LiveStatus{
+                workspace_id:Some(model.peek().id.clone()),project_id:Some(model.peek().project_id.clone()),
+                sources:serde_json::from_value(serde_json::json!([{"id":model.peek().sources[0].id,"connected":connected,"frames":42,"audio":true}])).unwrap(),
+                ..Default::default()
+            }));
+            settle(&mut doc);
+            let inner = doc.inner.borrow();
+            let label = inner.query_selector(".layer-label small").unwrap().unwrap();
+            assert_eq!(
+                inner.get_node(label).unwrap().text_content(),
+                tr(if connected {
+                    "Connected"
+                } else {
+                    "Waiting for input"
+                })
+            );
+        }
+        status.set(None);
+        settle(&mut doc);
         for (mods, ratio) in [
             (Modifiers::SHIFT, 2.),
             (Modifiers::SHIFT | Modifiers::ALT, 1.),
@@ -1044,6 +1096,35 @@ mod tests {
         let (viewing_preview, after) = preview_version(&doc);
         assert_eq!(viewing_preview, preview);
         assert!(after > before);
+    }
+
+    #[test]
+    fn layer_labels_follow_their_own_input_across_reconnects() {
+        let mut p = Workspace::default();
+        p.add_source();
+        p.add_source();
+        p.sources[0].kind = acheflow_media_api::visual::SourceKind::Arcade;
+        let arcade = p.sources[0].id;
+        let id = p.sources[1].id;
+        let mut inputs: [acheflow_media_api::live::SourceStatus; 1] = serde_json::from_value(
+            serde_json::json!([{"id":id,"connected":true,"frames":42,"audio":true}]),
+        )
+        .unwrap();
+        assert_eq!(layer_input_label(&p, &inputs, arcade), None);
+        assert_eq!(layer_input_label(&p, &[], id), Some("Inactive"));
+        for connected in [true, false, true] {
+            inputs[0].connected = connected;
+            assert_eq!(
+                layer_input_label(&p, &inputs, id),
+                Some(if connected {
+                    "Connected"
+                } else {
+                    "Waiting for input"
+                })
+            );
+        }
+        inputs[0].error = Some("test".into());
+        assert_eq!(layer_input_label(&p, &inputs, id), Some("Source error"));
     }
 
     #[test]

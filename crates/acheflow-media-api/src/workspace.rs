@@ -110,7 +110,10 @@ pub struct Output {
     pub codec: String,
     #[serde(default)]
     pub encoder: Option<String>,
+    /// Video component, retained for compatibility with saved profiles.
     pub bitrate_kbps: u32,
+    #[serde(default = "crate::live::default_audio_bitrate")]
+    pub audio_bitrate_kbps: u32,
     #[serde(default)]
     pub bitrate_mode: BitrateMode,
     #[serde(default = "default_keyframe_interval_secs")]
@@ -120,6 +123,10 @@ pub struct Output {
     pub audio: crate::audio::OutputAudio,
 }
 impl Output {
+    pub fn stream_bitrate_kbps(&self) -> u32 {
+        self.bitrate_kbps.saturating_add(self.audio_bitrate_kbps)
+    }
+
     pub fn same_encoder_config(&self, other: &Self) -> bool {
         self.protocol == other.protocol
             && self.url == other.url
@@ -128,6 +135,7 @@ impl Output {
             && self.codec == other.codec
             && self.encoder == other.encoder
             && self.bitrate_kbps == other.bitrate_kbps
+            && self.audio_bitrate_kbps == other.audio_bitrate_kbps
             && self.bitrate_mode == other.bitrate_mode
             && self.keyframe_interval_secs == other.keyframe_interval_secs
     }
@@ -140,6 +148,7 @@ impl Output {
                 .as_ref()
                 .is_none_or(|name| crate::valid_encoder_name(name))
             && (100..=100000).contains(&self.bitrate_kbps)
+            && (64..=320).contains(&self.audio_bitrate_kbps)
             && (1..=20).contains(&self.keyframe_interval_secs)
     }
 
@@ -148,7 +157,7 @@ impl Output {
             || !self.has_valid_video_profile()
             || !["Low", "Standard", "High", "Custom"].contains(&self.quality.as_str())
         {
-            return Err("Each output needs a name, valid resolution, compatible codec and encoder, bitrate (100–100000 kbps), and keyframe interval (1–20 seconds)".into());
+            return Err("Each output needs a name, valid resolution, compatible codec and encoder, video (100–100000 kbps), audio (64–320 kbps), and keyframe interval (1–20 seconds)".into());
         }
         match self.protocol {
             OutputProtocol::Rtmp
@@ -1292,6 +1301,7 @@ mod tests {
             encoder: None,
             bitrate_kbps: 4500,
             bitrate_mode: Default::default(),
+            audio_bitrate_kbps: 128,
             keyframe_interval_secs: 2,
             enabled: true,
             audio: Default::default(),
@@ -1356,6 +1366,30 @@ mod tests {
         assert!(p.validate().is_ok());
     }
     #[test]
+    fn legacy_video_rate_and_custom_aac_roundtrip() {
+        let old = serde_json::json!({"name":"test","url":"rtmp://example.com/live","key":"test-key","resolution":{"width":1280,"height":720},"quality":"Custom","codec":"h264","bitrate_kbps":12000,"enabled":true});
+        let mut out: Output = serde_json::from_value(old).unwrap();
+        assert_eq!(out.stream_bitrate_kbps(), 12128);
+        let mut profile = crate::live::OutputProfile::of(&out);
+        profile.audio_bitrate_kbps = 192;
+        profile.bitrate_kbps = 11808;
+        profile.apply(&mut out);
+        assert_eq!(out.stream_bitrate_kbps(), 12000);
+        assert!(out.validate().is_ok());
+        let saved = serde_json::to_value(&out).unwrap();
+        assert_eq!(serde_json::from_value::<Output>(saved).unwrap(), out);
+        let previous = out.clone();
+        for audio in [63, 321] {
+            out.audio_bitrate_kbps = audio;
+            assert!(!out.same_encoder_config(&previous));
+            assert!(out.validate().is_err());
+        }
+        out.audio_bitrate_kbps = 128;
+        out.bitrate_kbps = 99;
+        assert!(out.validate().is_err());
+    }
+
+    #[test]
     fn roundtrip_both_formats_and_scene_layers() {
         let mut p = Workspace::default();
         p.add_source();
@@ -1372,6 +1406,7 @@ mod tests {
             encoder: None,
             bitrate_kbps: 6000,
             bitrate_mode: Default::default(),
+            audio_bitrate_kbps: 128,
             keyframe_interval_secs: 2,
             enabled: true,
             audio: Default::default(),
@@ -1460,6 +1495,7 @@ mod tests {
             encoder: Some("hevc_videotoolbox".into()),
             bitrate_kbps: 4500,
             bitrate_mode: Default::default(),
+            audio_bitrate_kbps: 128,
             keyframe_interval_secs: 2,
             enabled: true,
             audio: Default::default(),

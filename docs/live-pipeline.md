@@ -42,7 +42,8 @@ support the codecs and tracks it receives.
    UDP port. The relay connects as an SRT caller.
 3. Enable **Transcode output** when the destination needs a different codec,
    resolution, frame rate or bitrate. Choose **Software (CPU)** or **Hardware**
-   and a server encoder, then set rate control, keyframe interval and AAC bitrate.
+   and a server encoder, then set rate control, keyframe interval,
+   total stream bitrate and AAC bitrate.
 4. Select **Start route**, then publish to the displayed source address. Use
    **Add source** to configure another input with its own outputs. **Stop route**
    closes that listener and its outgoing connections. **Stop all routes**
@@ -177,8 +178,16 @@ server clears the relay.
    encoder, resolution, bitrate and CBR/VBR mode. Settings cards expand/collapse and support removal. CBR uses matching
    min/target/max rates plus encoder-specific CBR switches (including x264 HRD
    and VideoToolbox constant bitrate); VBR retains a capped variable rate. Legacy
-   JSON without `bitrate_mode` defaults to VBR. The bitrate setting controls video;
-   outgoing traffic also includes AAC audio (128 kbps target) and FLV or MPEG-TS container bytes.
+   JSON without `bitrate_mode` defaults to VBR. **Stream bitrate / limit (kbps)** covers video
+   and audio together. Studio and Relay transcoding subtract **AAC bitrate (kbps)**
+   (64–320, default 128) to get the video target for CBR or ceiling for VBR.
+   For example, 12,000 total with 128 AAC leaves 11,872 for video. Changing
+   AAC keeps the total fixed. Video must stay within 100–100,000 kbps.
+   Live presets set totals of 2,500, 4,500 and 8,000 kbps. Saved profiles
+   retain the video component in `bitrate_kbps`. Older Live profiles without
+   `audio_bitrate_kbps` retain their video rate and add 128 to the displayed total.
+   The upload estimate adds 5% once (12,600 kbps in this example). Measured
+   muxed traffic varies with encoder output and container overhead.
    Each output has a **Keyframe interval (seconds)** setting (1–20, default 2).
    The encoder receives a GOP limit and periodic keyframe requests on the media
    timeline. Older JSON without `keyframe_interval_secs` uses 2 seconds. Use

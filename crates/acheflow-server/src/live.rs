@@ -1136,6 +1136,7 @@ mod tests {
             encoder: None,
             bitrate_kbps: 2000,
             bitrate_mode: Default::default(),
+            audio_bitrate_kbps: 128,
             keyframe_interval_secs: 2,
             enabled: true,
             audio: Default::default(),

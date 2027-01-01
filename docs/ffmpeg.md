@@ -53,7 +53,7 @@ The output picker uses encoders that accept the YUV420p frames supplied by
 Studio. FFmpeg entries that accept only hardware frames, such as Vulkan-only
 encoders, remain visible in the inventory. AAC remains the audio profile.
 For `libsvtav1`, Studio uses low-delay CBR or capped CRF for the VBR setting,
-using the configured bitrate as the limit in VBR.
+using the stream bitrate minus the AAC bitrate as the video limit in VBR.
 
 <a id="srt-input"></a>
 

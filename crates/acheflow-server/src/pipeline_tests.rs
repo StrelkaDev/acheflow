@@ -148,6 +148,7 @@ async fn format_settings_and_lifecycle_preserve_the_other_format() {
         encoder: None,
         bitrate_kbps: 1500,
         bitrate_mode: Default::default(),
+        audio_bitrate_kbps: 128,
         keyframe_interval_secs: 2,
         enabled: false,
         audio: acheflow_media_api::audio::OutputAudio {
@@ -482,6 +483,7 @@ async fn real_srt_output_delivers_encrypted_mpeg_ts_and_has_encoded_preview() {
         encoder: Some("libx264".into()),
         bitrate_kbps: 500,
         bitrate_mode: Default::default(),
+        audio_bitrate_kbps: 128,
         keyframe_interval_secs: 1,
         enabled: true,
         audio: Default::default(),
@@ -736,6 +738,7 @@ async fn output_pipeline(encoder: &str) {
         encoder: Some(encoder.into()),
         bitrate_kbps: 500,
         bitrate_mode: acheflow_media_api::workspace::BitrateMode::Cbr,
+        audio_bitrate_kbps: 128,
         keyframe_interval_secs: 2,
         enabled: true,
         audio: Default::default(),

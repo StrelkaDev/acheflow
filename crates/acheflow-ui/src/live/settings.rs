@@ -14,13 +14,7 @@ pub(super) fn Settings(mut project: Signal<Workspace>) -> Element {
             .into_iter()
             .flat_map(|orientation| &workspace.stream(orientation).outputs)
             .filter(|output| output.enabled)
-            .map(|output| {
-                Some(
-                    output
-                        .bitrate_kbps
-                        .saturating_add(acheflow_media_api::live::LIVE_AUDIO_BITRATE_KBPS),
-                )
-            }),
+            .map(|output| Some(output.stream_bitrate_kbps())),
     );
     let (capabilities, _) = use_capabilities(project);
     let snapshot = capabilities.read().clone();
@@ -90,7 +84,7 @@ fn StreamSettings(
         if running {
             p {class:"form-help", {tr("Stop this format in Studio to save its canvas or change its destination list.")}}
         }
-        div {class:"panel-heading",h2 {{tr("Restream outputs")}}button {class:"primary",disabled:running || busy || !can_add_output,onclick:move |_|{let size=project.read().stream(orientation).base.clone();project.write().stream_mut(orientation).outputs.push(Output{ protocol: Default::default(),name:"New destination".into(),url:String::new(),key:String::new(),resolution:size,quality:"Standard".into(),codec:"h264".into(),encoder:None,bitrate_kbps:4500, bitrate_mode: Default::default(),keyframe_interval_secs:2,enabled:true,audio:Default::default()});expanded.set(Some(project.peek().stream(orientation).outputs.len()-1));},{tr("+ Output")}}}
+        div {class:"panel-heading",h2 {{tr("Restream outputs")}}button {class:"primary",disabled:running || busy || !can_add_output,onclick:move |_|{let size=project.read().stream(orientation).base.clone();project.write().stream_mut(orientation).outputs.push(Output{ protocol: Default::default(),name:"New destination".into(),url:String::new(),key:String::new(),resolution:size,quality:"Standard".into(),codec:"h264".into(),encoder:None,bitrate_kbps:4500-acheflow_media_api::live::LIVE_AUDIO_BITRATE_KBPS,audio_bitrate_kbps:acheflow_media_api::live::LIVE_AUDIO_BITRATE_KBPS, bitrate_mode: Default::default(),keyframe_interval_secs:2,enabled:true,audio:Default::default()});expanded.set(Some(project.peek().stream(orientation).outputs.len()-1));},{tr("+ Output")}}}
         if !stream.outputs.is_empty() {
             div {class:"padded",crate::egress::Budget {estimate, limit}}
         }
@@ -106,7 +100,7 @@ fn StreamSettings(
                     button {class:"destination-toggle","aria-expanded":(expanded()==Some(index)).to_string(),onclick:move |_|expanded.set(if expanded()==Some(index){None}else{Some(index)}),
                         span {if expanded()==Some(index){"▾"}else{"▸"}} strong {"{out.name}"}
                     }
-                    span {class:"destination-summary",{trf("{0} × {1} · {2} · {3} kbps", &[&out.resolution.width, &out.resolution.height, &out.bitrate_mode.label(), &out.bitrate_kbps])}}
+                    span {class:"destination-summary",{trf("{0} × {1} · {2} · {3} kbps", &[&out.resolution.width, &out.resolution.height, &out.bitrate_mode.label(), &out.stream_bitrate_kbps()])}}
                     span {class:"badge","{out.protocol.label()}"}
                     span {class:"badge",if is_new {{tr("Unsaved")}} else if previous_enabled {{tr("Enabled")}}else{{tr("Disabled")}}}
                     button {disabled:running || busy || !can_edit_list,onclick:move |_|{
@@ -153,9 +147,9 @@ fn StreamSettings(
                     }
                     NumberField {label:tr("Output width"),value:out.resolution.width,change:move |v|project.write().stream_mut(orientation).outputs[index].resolution.width=v}
                     NumberField {label:tr("Output height"),value:out.resolution.height,change:move |v|project.write().stream_mut(orientation).outputs[index].resolution.height=v}
-                    Choice {label:tr("Quality"),value:out.quality.clone(),choices:["Low","Standard","High","Custom"].into_iter().map(String::from).collect(),localize_options:true,change:move |q:String|{let mut p=project.write();let out=&mut p.stream_mut(orientation).outputs[index];out.bitrate_kbps=match q.as_str(){"Low"=>2500,"High"=>8000,"Standard"=>4500,_=>out.bitrate_kbps};out.quality=q;}}
+                    Choice {label:tr("Quality"),value:out.quality.clone(),choices:["Low","Standard","High","Custom"].into_iter().map(String::from).collect(),localize_options:true,change:move |q:String|{let mut p=project.write();let out=&mut p.stream_mut(orientation).outputs[index];out.bitrate_kbps=match q.as_str(){"Low"=>2500,"High"=>8000,"Standard"=>4500,_=>out.stream_bitrate_kbps()}-out.audio_bitrate_kbps;out.quality=q;}}
                     Choice {label:tr("Bitrate mode"),value:out.bitrate_mode.label(),choices:vec!["CBR".into(),"VBR".into()],change:move |v:String|project.write().stream_mut(orientation).outputs[index].bitrate_mode=if v=="CBR"{BitrateMode::Cbr}else{BitrateMode::Vbr}}
-                    NumberField {label:tr("Video bitrate / limit (kbps)"),value:out.bitrate_kbps,min:100,max:100000,change:move |v|{let mut p=project.write();let out=&mut p.stream_mut(orientation).outputs[index];out.bitrate_kbps=v;out.quality="Custom".into();}}
+                    BitrateFields {video:out.bitrate_kbps,audio:out.audio_bitrate_kbps,change:move |(video,audio)|{let mut p=project.write();let out=&mut p.stream_mut(orientation).outputs[index];if out.stream_bitrate_kbps()!=video+audio{out.quality="Custom".into();}out.bitrate_kbps=video;out.audio_bitrate_kbps=audio;}}
                     NumberField {label:tr("Keyframe interval (seconds)"),value:out.keyframe_interval_secs,min:1,max:20,change:move |v|project.write().stream_mut(orientation).outputs[index].keyframe_interval_secs=v}
                     EncoderPicker {project,orientation,index,capabilities:capabilities.clone()}
                     Choice {label:tr("Output at next start"),disabled:busy || !can_edit_list || (is_saved && running),value:if previous_enabled {"Enabled"}else{"Disabled"},choices:vec!["Enabled".into(),"Disabled".into()],localize_options:true,change:move |v:String|{
