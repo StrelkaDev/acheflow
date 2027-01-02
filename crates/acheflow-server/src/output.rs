@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 mod diagnostics;
 mod encoder;
+mod power;
 mod transport;
 
 use diagnostics::*;
@@ -84,6 +85,8 @@ pub async fn start(
     .await?;
     Ok(tokio::spawn(async move {
         let _reservation = reservation;
+        // Keep the host awake across reconnect delays, until this output exits or is aborted.
+        let _awake = power::prevent_idle_sleep();
         let mut retries = 0;
         loop {
             let Some(failure) = attempt.await else { break };
